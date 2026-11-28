@@ -2,11 +2,13 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
 import ErpImageUpload from '@/components/erp/ErpImageUpload';
 import ErpImportarExcel from '@/components/erp/ErpImportarExcel';
+import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
 
 const FONDOS_ORIGINALES = [
   'linear-gradient(125deg, #EC008C 0%, #C6007E 55%, #7A1E86 100%)',
@@ -90,6 +92,17 @@ function marcaParaDB(valor) {
   return m === SIN_MARCA ? null : m;
 }
 
+function normalizarTemporadasArray(valor) {
+  if (!Array.isArray(valor)) return [];
+  return Array.from(
+    new Set(
+      valor
+        .map(t => String(t || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+}
+
 function tieneFotoReal(prod) {
   const url = String(prod?.imagen_url || '').trim();
   if (!url) return false;
@@ -98,13 +111,14 @@ function tieneFotoReal(prod) {
   return true;
 }
 
-function descomponerLeyendaBanner(leyenda = '', urlImg = '') {
+function descomponerLeyendaBanner(leyenda = '', urlImg = '', claveTemporada = '') {
   const partes = String(leyenda || '').split('|').map(s => s.trim());
   const tag = partes[0] || 'Promoción';
   const desc = partes[1] || '';
   let destino = partes[2] || '';
   if (!destino) {
-    destino = urlImg && urlImg.startsWith('#') ? urlImg : '#catalogo';
+    if (claveTemporada) destino = `#temporada:${claveTemporada}`;
+    else destino = urlImg && urlImg.startsWith('#') ? urlImg : '#catalogo';
   }
   return { tag, desc, destino };
 }
@@ -205,7 +219,7 @@ function evaluarVigenciaBanner(ban) {
 }
 
 export default function CatalogoAdminPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const hoyStr = isoAFechaInput(new Date().toISOString());
 
@@ -220,15 +234,16 @@ export default function CatalogoAdminPage() {
   const [modoVista, setModoVista] = useState('categorias');
   const [productos, setProductos] = useState([]);
   const [categorias, setCategorias] = useState([]);
+  const [temporadas, setTemporadas] = useState([]);
   const [banners, setBanners] = useState([]);
   const [bitacora, setBitacora] = useState([]);
   const [cargando, setCargando] = useState(true);
-  const [mensaje, setMensaje] = useState(null);
 
   // Filtros de productos publicados en Tienda Web
   const [busqueda, setBusqueda] = useState('');
   const [filtroCat, setFiltroCat] = useState('todas');
   const [filtroMarca, setFiltroMarca] = useState('todas');
+  const [filtroTemporada, setFiltroTemporada] = useState('todas');
   const [filtroStock, setFiltroStock] = useState('todos');
   const [filtroOferta, setFiltroOferta] = useState('todos');
   const [ordenPor, setOrdenPor] = useState('categoria');
@@ -239,14 +254,14 @@ export default function CatalogoAdminPage() {
   // Estado y filtros de pestaña Borradores
   const [busquedaBorradores, setBusquedaBorradores] = useState('');
   const [filtroCatBorradores, setFiltroCatBorradores] = useState('todas');
-  const [filtroCalidadBorradores, setFiltroCalidadBorradores] = useState('todos'); // 'todos' | 'listos' | 'con_foto' | 'sin_foto' | 'sin_stock'
+  const [filtroTempBorradores, setFiltroTempBorradores] = useState('todas');
+  const [filtroCalidadBorradores, setFiltroCalidadBorradores] = useState('todos');
   const [paginaBorradores, setPaginaBorradores] = useState(1);
   const [porPaginaBorradores, setPorPaginaBorradores] = useState(24);
   const [seleccionBorradores, setSeleccionBorradores] = useState([]);
   const [subiendoFotoId, setSubiendoFotoId] = useState(null);
   const [dragOverBorradorId, setDragOverBorradorId] = useState(null);
   const [publicandoMasivo, setPublicandoMasivo] = useState(false);
-  const [confirmandoEliminarBorradores, setConfirmandoEliminarBorradores] = useState(false);
   const [eliminandoBorradores, setEliminandoBorradores] = useState(false);
   const [prodPreviewWeb, setProdPreviewWeb] = useState(null);
 
@@ -263,12 +278,14 @@ export default function CatalogoAdminPage() {
   const [panelAbierto, setPanelAbierto] = useState(null);
   const [mostrarFormBanner, setMostrarFormBanner] = useState(false);
   const [bannerEditandoId, setBannerEditandoId] = useState(null);
+  const [eliminandoBannerId, setEliminandoBannerId] = useState(null);
 
-  // Motor de Descuentos Masivos con Vigencia Programada
+  // Motor de Descuentos Masivos con Vigencia Programada y Temporadas
   const [descMasivo, setDescMasivo] = useState({
     alcance: 'categoria',
     id_categoria: '',
     marca: 'Ricolino',
+    temporada: '',
     porcentaje: 10,
     modalidadVigencia: 'programado',
     fecha_inicio: hoyStr,
@@ -294,6 +311,7 @@ export default function CatalogoAdminPage() {
     descripcion: '',
     id_categoria: 1,
     marca: 'Ricolino',
+    temporadas: [],
     presentacion: 'Bolsa 1 kg',
     piezas_por_paquete: 0,
     etiqueta_web: 'normal',
@@ -314,6 +332,7 @@ export default function CatalogoAdminPage() {
     tag_corto: 'Promoción exclusiva',
     descripcion_banner: 'Aprovecha descuentos especiales en tus dulces favoritos por tiempo limitado.',
     destino: '#oferta',
+    clave_temporada: '',
     fecha_inicio: hoyStr,
     fecha_expiracion: '',
     imagen_banner_url: '',
@@ -332,11 +351,11 @@ export default function CatalogoAdminPage() {
 
   useEffect(() => {
     setPaginaActual(1);
-  }, [busqueda, filtroCat, filtroMarca, filtroStock, filtroOferta, ordenPor, porPagina]);
+  }, [busqueda, filtroCat, filtroMarca, filtroTemporada, filtroStock, filtroOferta, ordenPor, porPagina]);
 
   useEffect(() => {
     setPaginaBorradores(1);
-  }, [busquedaBorradores, filtroCatBorradores, filtroCalidadBorradores, porPaginaBorradores]);
+  }, [busquedaBorradores, filtroCatBorradores, filtroTempBorradores, filtroCalidadBorradores, porPaginaBorradores]);
 
   useEffect(() => {
     if (prodSeleccionado || prodPreviewWeb) {
@@ -437,6 +456,7 @@ export default function CatalogoAdminPage() {
     setProdSeleccionado({
       ...prod,
       marca: normalizarMarca(prod.marca),
+      temporadas: normalizarTemporadasArray(prod.temporadas),
       piezas_por_paquete: Number(prod.piezas_por_paquete || 0),
       etiqueta_web: prod.etiqueta_web || 'normal',
       publicado_web: prod.publicado_web !== false,
@@ -456,11 +476,12 @@ export default function CatalogoAdminPage() {
 
   async function cargarDatos() {
     setCargando(true);
-    const [{ data: cats }, { data: prods }, { data: bans }, { data: logs }] = await Promise.all([
+    const [{ data: cats }, { data: prods }, { data: bans }, { data: logs }, { data: temps }] = await Promise.all([
       supabase.from('tbl_categorias').select('*').order('id_categoria'),
       supabase.from('tbl_productos').select('*, tbl_categorias(nombre_categoria, slug)').order('id_producto'),
       supabase.from('tbl_promociones_banners').select('*').order('id_promocion'),
-      supabase.from('tbl_bitacora_auditoria').select('*').order('fecha_registro', { ascending: false }).limit(250)
+      supabase.from('tbl_bitacora_auditoria').select('*').order('fecha_registro', { ascending: false }).limit(250),
+      supabase.from('tbl_temporadas').select('*').order('fecha_inicio', { ascending: false })
     ]);
 
     if (cats) {
@@ -469,6 +490,14 @@ export default function CatalogoAdminPage() {
         setDescMasivo(prev => ({ ...prev, id_categoria: String(cats[0].id_categoria) }));
       }
     }
+
+    if (temps) {
+      setTemporadas(temps);
+      if (!descMasivo.temporada && temps.length > 0) {
+        setDescMasivo(prev => ({ ...prev, temporada: temps[0].clave }));
+      }
+    }
+
     if (prods) {
       setProductos(prods);
       const idsBorradoresVigentes = new Set(
@@ -486,15 +515,30 @@ export default function CatalogoAdminPage() {
     setCargando(false);
   }
 
-  function notificar(texto, tipo = 'exito') {
-    setMensaje({ texto, tipo, saliendo: false });
-    setTimeout(() => {
-      setMensaje(prev => (prev ? { ...prev, saliendo: true } : null));
-    }, 2900);
-    setTimeout(() => {
-      setMensaje(null);
-    }, 3200);
-  }
+  // Series únicas de temporadas creadas en /metricas
+  const seriesTemporadas = useMemo(() => {
+    const mapa = new Map();
+    temporadas.forEach(t => {
+      const clave = String(t.clave || '').trim().toLowerCase();
+      if (!clave) return;
+      const nombreLimpio = String(t.nombre || '').replace(/\s*\b20\d{2}\b\s*/g, ' ').trim() || t.nombre;
+      if (!mapa.has(clave)) {
+        mapa.set(clave, {
+          clave,
+          nombre: nombreLimpio,
+          etiqueta: `${nombreLimpio} (${t.anio})`,
+          color_hex: t.color_hex || '#3C1053'
+        });
+      }
+    });
+    return Array.from(mapa.values());
+  }, [temporadas]);
+
+  const nombreTemporada = clave => {
+    const k = String(clave || '').trim().toLowerCase();
+    const found = seriesTemporadas.find(s => s.clave === k);
+    return found ? found.nombre : clave;
+  };
 
   // Segmentación limpia del catálogo
   const productosPublicados = productos.filter(p => p.activo !== false && p.publicado_web !== false);
@@ -512,7 +556,7 @@ export default function CatalogoAdminPage() {
     );
   }, [productos]);
 
-  // Destinos de banners dinámicos
+  // Destinos de banners dinámicos (incluye #temporada:clave)
   const destinosBanner = useMemo(() => {
     const base = [
       { valor: '#oferta', etiqueta: 'Promoción: Productos con descuento activo (Buen Fin / Ofertas)' },
@@ -520,6 +564,11 @@ export default function CatalogoAdminPage() {
       { valor: '#pinata', etiqueta: 'Sección: Armador de Piñata interactivo' },
       { valor: '#aguinaldos', etiqueta: 'Sección: Armador de Aguinaldos (Bolsitas)' }
     ];
+
+    const deTemporadas = seriesTemporadas.map(s => ({
+      valor: `#temporada:${s.clave}`,
+      etiqueta: `Temporada: ${s.nombre}`
+    }));
 
     const deCategorias = categorias.map(c => ({
       valor: `#cat:${c.slug || c.nombre_categoria.toLowerCase()}`,
@@ -531,12 +580,33 @@ export default function CatalogoAdminPage() {
       etiqueta: `Marca: ${m}`
     }));
 
-    return [...base, ...deCategorias, ...deMarcas];
-  }, [categorias, marcasComerciales]);
+    return [...base, ...deTemporadas, ...deCategorias, ...deMarcas];
+  }, [categorias, marcasComerciales, seriesTemporadas]);
 
   const opcionesDestinoBanner = useMemo(
     () => destinosBanner.map(d => ({ value: d.valor, label: d.etiqueta })),
     [destinosBanner]
+  );
+
+  const opcionesTemporadaConTodas = useMemo(
+    () => [
+      { value: 'todas', label: 'Todas las temporadas' },
+      { value: '__sin_temporada__', label: 'Solo línea regular (sin temporada)' },
+      ...seriesTemporadas.map(s => ({
+        value: s.clave,
+        label: s.nombre
+      }))
+    ],
+    [seriesTemporadas]
+  );
+
+  const opcionesTemporadaSimple = useMemo(
+    () =>
+      seriesTemporadas.map(s => ({
+        value: s.clave,
+        label: s.nombre
+      })),
+    [seriesTemporadas]
   );
 
   const resolverImagenProducto = url => {
@@ -578,6 +648,12 @@ export default function CatalogoAdminPage() {
       const marcaNorm = normalizarMarca(p.marca);
       if (filtroMarca !== 'todas' && marcaNorm.toLowerCase() !== filtroMarca.toLowerCase()) return false;
 
+      const tempsProd = normalizarTemporadasArray(p.temporadas);
+      if (filtroTemporada !== 'todas') {
+        if (filtroTemporada === '__sin_temporada__' && tempsProd.length > 0) return false;
+        if (filtroTemporada !== '__sin_temporada__' && !tempsProd.includes(filtroTemporada)) return false;
+      }
+
       const stock = Number(p.stock_web || 0);
       if (filtroStock === 'disponible' && stock <= 0) return false;
       if (filtroStock === 'bajo' && (stock <= 0 || stock > 10)) return false;
@@ -596,7 +672,7 @@ export default function CatalogoAdminPage() {
       if (filtroOferta === 'nuevo' && p.etiqueta_web !== 'nuevo') return false;
 
       if (busqueda.trim()) {
-        const texto = `${p.codigo_barras} ${p.nombre_dulce} ${marcaNorm} ${p.presentacion || ''}`.toLowerCase();
+        const texto = `${p.codigo_barras} ${p.nombre_dulce} ${marcaNorm} ${p.presentacion || ''} ${tempsProd.join(' ')}`.toLowerCase();
         if (!texto.includes(busqueda.trim().toLowerCase())) return false;
       }
       return true;
@@ -619,6 +695,7 @@ export default function CatalogoAdminPage() {
     busqueda !== '' ||
     filtroCat !== 'todas' ||
     filtroMarca !== 'todas' ||
+    filtroTemporada !== 'todas' ||
     filtroStock !== 'todos' ||
     filtroOferta !== 'todos';
 
@@ -626,6 +703,7 @@ export default function CatalogoAdminPage() {
     setBusqueda('');
     setFiltroCat('todas');
     setFiltroMarca('todas');
+    setFiltroTemporada('todas');
     setFiltroStock('todos');
     setFiltroOferta('todos');
     setOrdenPor('categoria');
@@ -655,6 +733,12 @@ export default function CatalogoAdminPage() {
     .filter(p => {
       if (filtroCatBorradores !== 'todas' && String(p.id_categoria) !== String(filtroCatBorradores)) return false;
 
+      const tempsProd = normalizarTemporadasArray(p.temporadas);
+      if (filtroTempBorradores !== 'todas') {
+        if (filtroTempBorradores === '__sin_temporada__' && tempsProd.length > 0) return false;
+        if (filtroTempBorradores !== '__sin_temporada__' && !tempsProd.includes(filtroTempBorradores)) return false;
+      }
+
       const foto = tieneFotoReal(p);
       const stock = Number(p.stock_web || 0) > 0;
 
@@ -678,14 +762,12 @@ export default function CatalogoAdminPage() {
   const borradoresPaginados = borradoresFiltrados.slice(inicioBorradores, inicioBorradores + porPaginaBorradores);
 
   function toggleSeleccionBorrador(idProducto) {
-    setConfirmandoEliminarBorradores(false);
     setSeleccionBorradores(prev =>
       prev.includes(idProducto) ? prev.filter(x => x !== idProducto) : [...prev, idProducto]
     );
   }
 
   function seleccionarGrupoBorradores(tipo) {
-    setConfirmandoEliminarBorradores(false);
     if (tipo === 'ninguno') {
       setSeleccionBorradores([]);
       return;
@@ -697,7 +779,7 @@ export default function CatalogoAdminPage() {
     if (tipo === 'con_foto') {
       const ids = borradoresFiltrados.filter(p => tieneFotoReal(p)).map(p => p.id_producto);
       setSeleccionBorradores(ids);
-      if (ids.length === 0) notificar('Ningún borrador filtrado tiene fotografía todavía', 'error');
+      if (ids.length === 0) notificarError('Sin coincidencias', 'Ningún borrador filtrado tiene fotografía todavía.');
       return;
     }
     if (tipo === 'listos') {
@@ -705,7 +787,7 @@ export default function CatalogoAdminPage() {
         .filter(p => tieneFotoReal(p) && Number(p.stock_web || 0) > 0)
         .map(p => p.id_producto);
       setSeleccionBorradores(ids);
-      if (ids.length === 0) notificar('Aún no hay borradores con foto y stock PEPS mayor a 0', 'error');
+      if (ids.length === 0) notificarError('Sin coincidencias', 'Aún no hay borradores con foto y stock PEPS mayor a 0.');
     }
   }
 
@@ -728,7 +810,7 @@ export default function CatalogoAdminPage() {
     setPublicandoMasivo(false);
 
     if (error) {
-      notificar('Error al publicar en Tienda Web: ' + error.message, 'error');
+      notificarError('Error al publicar', error.message);
       return;
     }
 
@@ -749,10 +831,11 @@ export default function CatalogoAdminPage() {
       setProdPreviewWeb(null);
     }
 
-    notificar(
+    notificarExito(
+      esUno ? 'Producto publicado' : 'Borradores publicados',
       esUno
-        ? `"${listaProductos[0].nombre_dulce}" ya está visible en la tienda en línea`
-        : `${ids.length} productos publicados en la tienda en línea`
+        ? `"${listaProductos[0].nombre_dulce}" ya está visible en la tienda en línea.`
+        : `${ids.length} productos publicados en la tienda en línea.`
     );
     cargarDatos();
   }
@@ -775,12 +858,11 @@ export default function CatalogoAdminPage() {
       .eq('publicado_web', false);
 
     setEliminandoBorradores(false);
-    setConfirmandoEliminarBorradores(false);
 
     if (error) {
-      notificar(
-        'No se pudieron eliminar algunos borradores porque ya tienen historial en almacén o pedidos. Usa "Dar de baja" en su lugar.',
-        'error'
+      notificarError(
+        'No se pudieron eliminar',
+        'Algunos borradores tienen historial en almacén o pedidos. Usa "Dar de baja" en su lugar.'
       );
       return;
     }
@@ -795,7 +877,7 @@ export default function CatalogoAdminPage() {
     });
 
     setSeleccionBorradores([]);
-    notificar(`${ids.length} borrador(es) eliminados correctamente`);
+    notificarExito('Borradores eliminados', `${ids.length} borrador(es) eliminados correctamente.`);
     cargarDatos();
   }
 
@@ -840,9 +922,9 @@ export default function CatalogoAdminPage() {
         valor_nuevo: 'Fotografía cargada'
       });
 
-      notificar(`Foto guardada en "${prod.nombre_dulce}"`);
+      notificarExito('Fotografía guardada', `Se actualizó la imagen de "${prod.nombre_dulce}".`);
     } catch (err) {
-      notificar('Error al subir foto: ' + err.message, 'error');
+      notificarError('Error al subir foto', err.message);
     } finally {
       setSubiendoFotoId(null);
     }
@@ -858,6 +940,11 @@ export default function CatalogoAdminPage() {
     if (descMasivo.alcance === 'marca') {
       return productosPublicados.filter(p => normalizarMarca(p.marca).toLowerCase() === descMasivo.marca.toLowerCase());
     }
+    if (descMasivo.alcance === 'temporada') {
+      const tSel = String(descMasivo.temporada || '').trim().toLowerCase();
+      if (!tSel) return [];
+      return productosPublicados.filter(p => normalizarTemporadasArray(p.temporadas).includes(tSel));
+    }
     return [];
   };
 
@@ -869,12 +956,12 @@ export default function CatalogoAdminPage() {
       : Math.max(0, Math.min(90, Number(descMasivo.porcentaje || 0)));
 
     if (productosObjetivo.length === 0) {
-      notificar('No hay productos publicados dentro del criterio seleccionado', 'error');
+      notificarError('Sin productos objetivo', 'No hay productos publicados dentro del criterio seleccionado.');
       return;
     }
 
     if (pct > 0 && descMasivo.modalidadVigencia === 'programado' && !descMasivo.fecha_fin) {
-      notificar('Selecciona la fecha límite en que finalizará la promoción a las 23:59 hrs', 'error');
+      notificarError('Fecha límite requerida', 'Selecciona la fecha límite en que finalizará la promoción a las 23:59 hrs.');
       return;
     }
 
@@ -903,7 +990,7 @@ export default function CatalogoAdminPage() {
     setAplicandoDescuento(false);
 
     if (error) {
-      notificar('Error al aplicar descuento: ' + error.message, 'error');
+      notificarError('Error al aplicar descuento', error.message);
     } else {
       let etiquetaGrupo = 'Todo el catálogo publicado';
       if (descMasivo.alcance === 'categoria') {
@@ -911,6 +998,8 @@ export default function CatalogoAdminPage() {
         etiquetaGrupo = `Categoría ${c?.nombre_categoria || ''}`;
       } else if (descMasivo.alcance === 'marca') {
         etiquetaGrupo = `Marca ${descMasivo.marca}`;
+      } else if (descMasivo.alcance === 'temporada') {
+        etiquetaGrupo = `Temporada ${nombreTemporada(descMasivo.temporada)}`;
       } else if (descMasivo.alcance === 'filtrados') {
         etiquetaGrupo = 'Filtro personalizado';
       }
@@ -921,7 +1010,7 @@ export default function CatalogoAdminPage() {
 
       await registrarEnBitacora({
         tipo_accion: 'DESCUENTO_MASIVO',
-        id_referencia: descMasivo.alcance,
+        id_referencia: descMasivo.alcance === 'temporada' ? descMasivo.temporada : descMasivo.alcance,
         nombre_referencia: `${etiquetaGrupo} (${idsObjetivo.length} productos)`,
         descripcion_cambio: pct === 0
           ? `Restauró precios a regular (0% descuento) en ${idsObjetivo.length} productos`
@@ -930,10 +1019,12 @@ export default function CatalogoAdminPage() {
         valor_nuevo: pct === 0 ? '0% descuento' : `-${pct}%${isoFin ? ` hasta ${descMasivo.fecha_fin} 23:59` : ''}`
       });
 
-      const etiquetaAccion = pct === 0
-        ? `Se restauró el precio original en ${idsObjetivo.length} productos`
-        : `Descuento del ${pct}% guardado en ${idsObjetivo.length} productos${detalleVigencia}`;
-      notificar(etiquetaAccion);
+      notificarExito(
+        pct === 0 ? 'Precios restaurados' : 'Descuento aplicado',
+        pct === 0
+          ? `Se restauró el precio original en ${idsObjetivo.length} productos.`
+          : `Descuento del ${pct}% guardado en ${idsObjetivo.length} productos${detalleVigencia}.`
+      );
       cargarDatos();
     }
   }
@@ -961,6 +1052,8 @@ export default function CatalogoAdminPage() {
     const etiquetaNueva = prod.etiqueta_web || 'normal';
     const marcaNueva = normalizarMarca(prod.marca);
     const marcaOriginal = normalizarMarca(original.marca);
+    const tempsNuevas = normalizarTemporadasArray(prod.temporadas);
+    const tempsOriginales = normalizarTemporadasArray(original.temporadas);
     const publicadoNuevo = prod.publicado_web !== false;
     const publicadoOriginal = original.publicado_web !== false;
 
@@ -995,6 +1088,11 @@ export default function CatalogoAdminPage() {
       cambiosDetectados.push('Destacado en tienda');
       valoresAntes.push(`Etiqueta: ${original.etiqueta_web || 'normal'}`);
       valoresNuevos.push(`Etiqueta: ${etiquetaNueva}`);
+    }
+    if (tempsOriginales.join(',') !== tempsNuevas.join(',')) {
+      cambiosDetectados.push('Temporadas');
+      valoresAntes.push(tempsOriginales.length ? tempsOriginales.join(', ') : 'Línea regular');
+      valoresNuevos.push(tempsNuevas.length ? tempsNuevas.join(', ') : 'Línea regular');
     }
     if (publicadoOriginal !== publicadoNuevo) {
       cambiosDetectados.push('Visibilidad en tienda web');
@@ -1043,6 +1141,7 @@ export default function CatalogoAdminPage() {
         descripcion: prod.descripcion || '',
         id_categoria: Number(prod.id_categoria),
         marca: marcaParaDB(prod.marca),
+        temporadas: tempsNuevas,
         presentacion: prod.presentacion,
         piezas_por_paquete: piezasNum,
         etiqueta_web: etiquetaNueva,
@@ -1064,7 +1163,7 @@ export default function CatalogoAdminPage() {
     setGuardandoDetalle(false);
 
     if (error) {
-      notificar('Error al guardar cambios: ' + error.message, 'error');
+      notificarError('Error al guardar cambios', error.message);
     } else {
       if (cambiosDetectados.length > 0) {
         await registrarEnBitacora({
@@ -1079,7 +1178,7 @@ export default function CatalogoAdminPage() {
         });
       }
 
-      notificar(`Cambios guardados en "${prod.nombre_dulce}"`);
+      notificarExito('Cambios guardados', `Se actualizó "${prod.nombre_dulce}" correctamente.`);
       cerrarInspector();
       cargarDatos();
     }
@@ -1087,7 +1186,7 @@ export default function CatalogoAdminPage() {
 
   async function confirmarBajaProducto(prod) {
     if (!datosBaja.motivo) {
-      notificar('Selecciona un motivo para dar de baja el producto', 'error');
+      notificarError('Motivo requerido', 'Selecciona un motivo para dar de baja el producto.');
       return;
     }
 
@@ -1110,7 +1209,7 @@ export default function CatalogoAdminPage() {
     setGuardandoDetalle(false);
 
     if (error) {
-      notificar('Error al dar de baja: ' + error.message, 'error');
+      notificarError('Error al dar de baja', error.message);
     } else {
       await registrarEnBitacora({
         tipo_accion: 'BAJA_LOGICA',
@@ -1121,7 +1220,7 @@ export default function CatalogoAdminPage() {
         valor_nuevo: `Baja (${datosBaja.motivo})`
       });
 
-      notificar(`"${prod.nombre_dulce}" fue dado de baja y movido al apartado de Dados de Baja`);
+      notificarExito('Producto dado de baja', `"${prod.nombre_dulce}" se movió a Dados de Baja.`);
       cerrarInspector();
       cargarDatos();
     }
@@ -1144,7 +1243,7 @@ export default function CatalogoAdminPage() {
       .eq('id_producto', prod.id_producto);
 
     if (error) {
-      notificar('Error al republicar producto: ' + error.message, 'error');
+      notificarError('Error al republicar', error.message);
     } else {
       await registrarEnBitacora({
         tipo_accion: 'REACTIVACION',
@@ -1155,10 +1254,11 @@ export default function CatalogoAdminPage() {
         valor_nuevo: prod.publicado_web === false ? 'Activo en Borradores' : 'Activo en Tienda Web'
       });
 
-      notificar(
+      notificarExito(
+        'Producto reactivado',
         prod.publicado_web === false
-          ? `"${prod.nombre_dulce}" regresó a Borradores`
-          : `"${prod.nombre_dulce}" fue reactivado en Tienda Web`
+          ? `"${prod.nombre_dulce}" regresó a Borradores.`
+          : `"${prod.nombre_dulce}" ya está activo en la Tienda Web.`
       );
       if (desdeDrawer) cerrarInspector();
       cargarDatos();
@@ -1195,13 +1295,13 @@ export default function CatalogoAdminPage() {
       const urlPublica = await subirArchivoStorageConRespaldo(archivo, 'productos');
       if (esInspector && prodSeleccionado) {
         setProdSeleccionado(prev => ({ ...prev, imagen_url: urlPublica }));
-        notificar('Fotografía cargada · Presiona "Guardar Cambios"');
+        notificarExito('Fotografía cargada', 'Presiona "Guardar Cambios" para aplicarla.');
       } else {
         setNuevoProd(prev => ({ ...prev, imagen_url: urlPublica }));
-        notificar('Fotografía lista para el nuevo producto');
+        notificarExito('Fotografía lista', 'Quedará asignada al guardar el producto.');
       }
     } catch (err) {
-      notificar('Error al procesar la imagen: ' + err.message, 'error');
+      notificarError('Error al procesar imagen', err.message);
     }
   }
 
@@ -1210,6 +1310,7 @@ export default function CatalogoAdminPage() {
     const precioUnit = Number(nuevoProd.precio_unitario);
     const pctNum = Number(nuevoProd.porcentaje_descuento || 0);
     const piezasNum = Math.max(0, Math.round(Number(nuevoProd.piezas_por_paquete || 0)));
+    const tempsArr = normalizarTemporadasArray(nuevoProd.temporadas);
     const publicadoWeb = nuevoProd.publicado_web !== false;
     const ahoraIso = new Date().toISOString();
 
@@ -1219,6 +1320,7 @@ export default function CatalogoAdminPage() {
       descripcion: nuevoProd.descripcion,
       id_categoria: nuevoProd.id_categoria,
       marca: marcaParaDB(nuevoProd.marca),
+      temporadas: tempsArr,
       presentacion: nuevoProd.presentacion,
       piezas_por_paquete: piezasNum,
       etiqueta_web: nuevoProd.etiqueta_web || 'normal',
@@ -1238,21 +1340,22 @@ export default function CatalogoAdminPage() {
     }]);
 
     if (error) {
-      notificar('Error al crear producto: ' + error.message, 'error');
+      notificarError('Error al crear producto', error.message);
     } else {
       await registrarEnBitacora({
         tipo_accion: 'ALTA_PRODUCTO',
         id_referencia: nuevoProd.codigo_barras,
         nombre_referencia: nuevoProd.nombre_dulce,
-        descripcion_cambio: `Registró nuevo producto (${normalizarMarca(nuevoProd.marca)} · ${nuevoProd.presentacion}${piezasNum > 0 ? ` · ${piezasNum} pzas/paq` : ''}${publicadoWeb ? ' · Publicado en web' : ' · Borrador Solo SIGE Candy'})`,
+        descripcion_cambio: `Registró nuevo producto (${normalizarMarca(nuevoProd.marca)} · ${nuevoProd.presentacion}${tempsArr.length ? ` · Temps: ${tempsArr.join(', ')}` : ''}${publicadoWeb ? ' · Publicado en web' : ' · Borrador Solo SIGE Candy'})`,
         valor_anterior: 'Nuevo registro',
         valor_nuevo: `Precio: $${precioUnit.toFixed(2)} · Stock: ${nuevoProd.stock_web}`
       });
 
-      notificar(
+      notificarExito(
+        publicadoWeb ? 'Producto publicado' : 'Guardado en Borradores',
         publicadoWeb
-          ? `Producto "${nuevoProd.nombre_dulce}" publicado en la Tienda Web`
-          : `Producto "${nuevoProd.nombre_dulce}" guardado en Borradores`
+          ? `"${nuevoProd.nombre_dulce}" ya está en la Tienda Web.`
+          : `"${nuevoProd.nombre_dulce}" quedó listo en Borradores.`
       );
       setPanelAbierto(null);
       setNuevoProd({
@@ -1261,6 +1364,7 @@ export default function CatalogoAdminPage() {
         descripcion: '',
         id_categoria: categorias[0]?.id_categoria || 1,
         marca: 'Ricolino',
+        temporadas: [],
         presentacion: 'Bolsa 1 kg',
         piezas_por_paquete: 0,
         etiqueta_web: 'normal',
@@ -1288,12 +1392,12 @@ export default function CatalogoAdminPage() {
       setArchivoBannerNuevo(archivo);
       setPreviewBannerNuevo(urlTemporal);
       previsualizarBannerArriba('nuevo');
-      notificar('Imagen aplicada como fondo en la Vista Previa');
+      notificarExito('Vista previa actualizada', 'La imagen se aplicó como fondo en la vista previa.');
     } else {
       setArchivosBannersEdit(prev => ({ ...prev, [idPromocion]: archivo }));
       setPreviewsBannersEdit(prev => ({ ...prev, [idPromocion]: urlTemporal }));
       previsualizarBannerArriba(idPromocion);
-      notificar('Vista previa lista · Presiona "Guardar Cambios" en el banner');
+      notificarExito('Vista previa lista', 'Presiona "Guardar Cambios" en el banner para confirmar.');
     }
   }
 
@@ -1302,6 +1406,10 @@ export default function CatalogoAdminPage() {
     setSubiendoBanner(true);
 
     try {
+      const claveTemp =
+        nuevoBanner.clave_temporada ||
+        (nuevoBanner.destino?.startsWith('#temporada:') ? nuevoBanner.destino.slice(11) : null);
+
       let urlFondo = nuevoBanner.destino || '#catalogo';
       if (archivoBannerNuevo) {
         urlFondo = await subirArchivoStorageConRespaldo(archivoBannerNuevo, 'banners');
@@ -1332,6 +1440,7 @@ export default function CatalogoAdminPage() {
           porcentaje_descuento: Number(nuevoBanner.porcentaje_descuento || 0),
           imagen_banner_url: urlFondo,
           leyenda_exclusividad: leyendaCompleta,
+          clave_temporada: claveTemp || null,
           fecha_inicio: isoInicio,
           fecha_expiracion: isoExpira,
           estado: nuevoBanner.estado
@@ -1347,19 +1456,19 @@ export default function CatalogoAdminPage() {
         tipo_accion: 'EDICION_BANNER',
         id_referencia: insertado?.id_promocion || '',
         nombre_referencia: nuevoBanner.titulo,
-        descripcion_cambio: `Publicó nuevo banner (Vence: ${nuevoBanner.fecha_expiracion ? `${nuevoBanner.fecha_expiracion} 23:59` : 'Anual'})`,
+        descripcion_cambio: `Publicó nuevo banner${claveTemp ? ` (Temporada: ${nombreTemporada(claveTemp)})` : ''} · Vence: ${nuevoBanner.fecha_expiracion ? `${nuevoBanner.fecha_expiracion} 23:59` : 'Anual'}`,
         valor_anterior: 'Nuevo banner',
         valor_nuevo: `${nuevoBanner.titulo} → ${nombreDestino}`
       });
 
-      notificar('Nuevo Banner publicado en la tienda web');
+      notificarExito('Banner publicado', `"${nuevoBanner.titulo}" ya está disponible en portada.`);
       setArchivoBannerNuevo(null);
       setPreviewBannerNuevo('');
       setMostrarFormBanner(false);
       if (insertado) previsualizarBannerArriba(insertado.id_promocion);
       cargarDatos();
     } catch (err) {
-      notificar('Error al publicar banner: ' + err.message, 'error');
+      notificarError('Error al publicar banner', err.message);
     } finally {
       setSubiendoBanner(false);
     }
@@ -1375,10 +1484,14 @@ export default function CatalogoAdminPage() {
         urlFondo = await subirArchivoStorageConRespaldo(archivoPendiente, 'banners');
       }
 
-      const { destino } = descomponerLeyendaBanner(ban.leyenda_exclusividad, ban.imagen_banner_url);
+      const { destino } = descomponerLeyendaBanner(ban.leyenda_exclusividad, ban.imagen_banner_url, ban.clave_temporada);
       if (!esUrlImagenFondo(urlFondo)) {
         urlFondo = destino || '#catalogo';
       }
+
+      const claveTemp =
+        ban.clave_temporada ||
+        (destino?.startsWith('#temporada:') ? destino.slice(11) : null);
 
       const { error } = await supabase
         .from('tbl_promociones_banners')
@@ -1386,6 +1499,7 @@ export default function CatalogoAdminPage() {
           titulo: ban.titulo,
           porcentaje_descuento: Number(ban.porcentaje_descuento || 0),
           leyenda_exclusividad: ban.leyenda_exclusividad,
+          clave_temporada: claveTemp || null,
           imagen_banner_url: urlFondo,
           fecha_inicio: ban.fecha_inicio,
           fecha_expiracion: ban.fecha_expiracion,
@@ -1404,7 +1518,7 @@ export default function CatalogoAdminPage() {
         valor_nuevo: `${ban.titulo} (${ban.estado})`
       });
 
-      notificar(`Cambios guardados en Banner "${ban.titulo}"`);
+      notificarExito('Banner actualizado', `Cambios guardados en "${ban.titulo}".`);
       setArchivosBannersEdit(prev => {
         const copia = { ...prev };
         delete copia[ban.id_promocion];
@@ -1413,21 +1527,22 @@ export default function CatalogoAdminPage() {
       setBannerEditandoId(null);
       cargarDatos();
     } catch (err) {
-      notificar('Error al actualizar banner: ' + err.message, 'error');
+      notificarError('Error al actualizar banner', err.message);
     } finally {
       setSubiendoBanner(false);
     }
   }
 
   async function eliminarBanner(ban) {
-    const { error } = await supabase
-      .from('tbl_promociones_banners')
-      .delete()
-      .eq('id_promocion', ban.id_promocion);
+    setEliminandoBannerId(ban.id_promocion);
+    try {
+      const { error } = await supabase
+        .from('tbl_promociones_banners')
+        .delete()
+        .eq('id_promocion', ban.id_promocion);
 
-    if (error) {
-      notificar('Error al eliminar banner: ' + error.message, 'error');
-    } else {
+      if (error) throw new Error(error.message);
+
       await registrarEnBitacora({
         tipo_accion: 'ELIMINACION_BANNER',
         id_referencia: ban.id_promocion,
@@ -1437,11 +1552,15 @@ export default function CatalogoAdminPage() {
         valor_nuevo: 'Eliminado'
       });
 
-      notificar(`Banner "${ban.titulo}" eliminado correctamente`);
+      notificarExito('Banner eliminado', `Se eliminó "${ban.titulo}" correctamente.`);
       if (bannerEnSimulador === ban.id_promocion) {
         setBannerEnSimulador('nuevo');
       }
-      cargarDatos();
+      await cargarDatos();
+    } catch (err) {
+      notificarError('Error al eliminar banner', err.message);
+    } finally {
+      setEliminandoBannerId(null);
     }
   }
 
@@ -1457,14 +1576,14 @@ export default function CatalogoAdminPage() {
       return copia;
     });
 
-    const { destino } = descomponerLeyendaBanner(ban.leyenda_exclusividad, ban.imagen_banner_url);
+    const { destino } = descomponerLeyendaBanner(ban.leyenda_exclusividad, ban.imagen_banner_url, ban.clave_temporada);
 
     await supabase
       .from('tbl_promociones_banners')
       .update({ imagen_banner_url: destino || '#catalogo' })
       .eq('id_promocion', ban.id_promocion);
 
-    notificar('Fondo de color original restaurado');
+    notificarExito('Fondo restaurado', 'Se volvió al degradado corporativo original.');
     cargarDatos();
   }
 
@@ -1520,6 +1639,24 @@ export default function CatalogoAdminPage() {
     }
   ];
 
+  function renderBadgesTemporadas(prod) {
+    const temps = normalizarTemporadasArray(prod.temporadas);
+    if (!temps.length) return null;
+    return (
+      <>
+        {temps.map(clave => (
+          <span
+            key={clave}
+            className="erp-badge erp-badge--marca"
+            style={{ fontSize: 9.5, padding: '1px 6px' }}
+          >
+            {nombreTemporada(clave)}
+          </span>
+        ))}
+      </>
+    );
+  }
+
   /* ─────────── RENDER DE TARJETAS DE PRODUCTOS PUBLICADOS ─────────── */
   function renderTarjetaProductoCompacta(p) {
     const vig = evaluarVigenciaDescuento(p);
@@ -1561,6 +1698,7 @@ export default function CatalogoAdminPage() {
             {p.etiqueta_web === 'nuevo' && (
               <span className="erp-badge erp-badge--uva" style={{ fontSize: 9.5, padding: '1px 6px' }}>Nuevo</span>
             )}
+            {renderBadgesTemporadas(p)}
           </div>
           <h3 className="erp-prod-row-card__name" title={p.nombre_dulce}>
             {p.nombre_dulce}
@@ -1651,6 +1789,7 @@ export default function CatalogoAdminPage() {
               {p.etiqueta_web === 'nuevo' && (
                 <span className="erp-badge erp-badge--verde" style={{ fontSize: 10, padding: '2px 7px' }}>Nuevo</span>
               )}
+              {renderBadgesTemporadas(p)}
             </div>
             <h3 style={{ fontSize: 15, fontWeight: 700, color: 'var(--texto)', lineHeight: 1.28, marginBottom: 2 }}>
               {p.nombre_dulce}
@@ -1810,7 +1949,7 @@ export default function CatalogoAdminPage() {
     const b = idx >= 0 ? banners[idx] : banners[0];
 
     if (b) {
-      const { tag, desc, destino } = descomponerLeyendaBanner(b.leyenda_exclusividad, b.imagen_banner_url);
+      const { tag, desc, destino } = descomponerLeyendaBanner(b.leyenda_exclusividad, b.imagen_banner_url, b.clave_temporada);
       const urlActiva = previewsBannersEdit[b.id_promocion] || b.imagen_banner_url;
       const etqDest = destinosBanner.find(d => d.valor === destino)?.etiqueta || 'Catálogo completo';
       return {
@@ -1859,7 +1998,7 @@ export default function CatalogoAdminPage() {
           </span>
           <h1 className="erp-page-title">Gestión de Catálogo, Borradores y Auditoría</h1>
           <p className="erp-page-subtitle">
-            Control de productos publicados en Tienda Web, bandeja de preparación de borradores, promociones y bitácora.
+            Control de productos publicados en Tienda Web, bandeja de preparación de borradores, temporadas, promociones y bitácora.
           </p>
         </div>
 
@@ -1876,10 +2015,7 @@ export default function CatalogoAdminPage() {
           <button
             type="button"
             className={tab === 'borradores' ? 'activo' : ''}
-            onClick={() => {
-              setTab('borradores');
-              setConfirmandoEliminarBorradores(false);
-            }}
+            onClick={() => setTab('borradores')}
           >
             <ErpIcon name="clipboard" size={15} />
             <span>Borradores ({productosBorradores.length})</span>
@@ -1916,7 +2052,7 @@ export default function CatalogoAdminPage() {
         </div>
       </div>
 
-      {/* PANEL COMPARTIDO DE IMPORTACIÓN DESDE EXCEL (disponible en Tienda Web y Borradores) */}
+      {/* PANEL COMPARTIDO DE IMPORTACIÓN DESDE EXCEL */}
       {(tab === 'productos' || tab === 'borradores') && (
         <div className={`erp-collapse ${panelAbierto === 'importar_excel' ? 'abierto' : ''}`}>
           <div className="erp-collapse__inner">
@@ -1928,7 +2064,9 @@ export default function CatalogoAdminPage() {
               onImportSuccess={() => {
                 cargarDatos();
               }}
-              onNotificar={notificar}
+              onNotificar={(txt, tipo) =>
+                tipo === 'error' ? notificarError('Error en importación', txt) : notificarExito('Importación completada', txt)
+              }
               onCerrar={() => setPanelAbierto(null)}
             />
           </div>
@@ -2035,6 +2173,7 @@ export default function CatalogoAdminPage() {
                       options={[
                         { value: 'categoria', label: 'Categoría completa' },
                         { value: 'marca', label: 'Marca comercial' },
+                        { value: 'temporada', label: 'Temporada / Evento' },
                         { value: 'todos', label: 'Todos los publicados en Tienda Web', badge: productosPublicados.length },
                         { value: 'filtrados', label: 'Productos filtrados actualmente', badge: productosFiltrados.length }
                       ]}
@@ -2061,6 +2200,18 @@ export default function CatalogoAdminPage() {
                         onChange={val => setDescMasivo({ ...descMasivo, marca: val })}
                         searchPlaceholder="Buscar marca..."
                         options={opcionesMarcaProducto}
+                      />
+                    </div>
+                  )}
+
+                  {descMasivo.alcance === 'temporada' && (
+                    <div>
+                      <label className="erp-label">2. Temporada objetivo:</label>
+                      <ErpSelect
+                        value={descMasivo.temporada}
+                        onChange={val => setDescMasivo({ ...descMasivo, temporada: val })}
+                        searchPlaceholder="Buscar temporada..."
+                        options={opcionesTemporadaSimple}
                       />
                     </div>
                   )}
@@ -2248,6 +2399,34 @@ export default function CatalogoAdminPage() {
                     />
                   </div>
 
+                  {/* Temporadas del nuevo producto */}
+                  {seriesTemporadas.length > 0 && (
+                    <div style={{ gridColumn: '1 / -1', background: '#FAF8FC', border: '1px solid var(--linea)', borderRadius: 10, padding: '10px 14px' }}>
+                      <label className="erp-label" style={{ marginBottom: 6 }}>
+                        Temporadas o eventos aplicables (opcional)
+                      </label>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        {seriesTemporadas.map(s => {
+                          const activa = normalizarTemporadasArray(nuevoProd.temporadas).includes(s.clave);
+                          return (
+                            <button
+                              key={s.clave}
+                              type="button"
+                              onClick={() => {
+                                const actual = normalizarTemporadasArray(nuevoProd.temporadas);
+                                const sig = activa ? actual.filter(x => x !== s.clave) : [...actual, s.clave];
+                                setNuevoProd({ ...nuevoProd, temporadas: sig });
+                              }}
+                              className={`erp-preset-chip ${activa ? 'activo' : ''}`}
+                            >
+                              {activa ? '✓ ' : '+ '}{s.nombre}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div style={{ gridColumn: '1 / -1' }}>
                     <label className="erp-label">Descripción para la Tienda Web</label>
                     <textarea
@@ -2321,6 +2500,16 @@ export default function CatalogoAdminPage() {
                   onChange={setFiltroMarca}
                   searchPlaceholder="Buscar marca..."
                   options={opcionesMarcaConTodas}
+                />
+              </div>
+
+              <div>
+                <label className="erp-label">Temporada</label>
+                <ErpSelect
+                  value={filtroTemporada}
+                  onChange={setFiltroTemporada}
+                  searchPlaceholder="Buscar temporada..."
+                  options={opcionesTemporadaConTodas}
                 />
               </div>
 
@@ -2721,7 +2910,6 @@ export default function CatalogoAdminPage() {
       {/* ══════════ PESTAÑA 2: BORRADORES (MESA DE PREPARACIÓN PRE-WEB) ══════════ */}
       {tab === 'borradores' && (
         <div className="erp-anim-2">
-          {/* Tarjetas resumen clicables como filtros de control de calidad */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 12, marginBottom: 16 }}>
             <button
               type="button"
@@ -2796,11 +2984,10 @@ export default function CatalogoAdminPage() {
             </button>
           </div>
 
-          {/* Barra de herramientas y filtros de Borradores */}
           <div className="erp-card" style={{ padding: '16px 20px', marginBottom: 16 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
               <div style={{ display: 'flex', gap: 12, flex: 1, minWidth: 280, flexWrap: 'wrap' }}>
-                <div style={{ flex: 1, minWidth: 210, maxWidth: 320 }}>
+                <div style={{ flex: 1, minWidth: 190, maxWidth: 280 }}>
                   <label className="erp-label">Buscar en borradores</label>
                   <div style={{ position: 'relative' }}>
                     <input
@@ -2816,7 +3003,7 @@ export default function CatalogoAdminPage() {
                   </div>
                 </div>
 
-                <div style={{ width: 220 }}>
+                <div style={{ width: 200 }}>
                   <label className="erp-label">Categoría</label>
                   <ErpSelect
                     value={filtroCatBorradores}
@@ -2826,7 +3013,17 @@ export default function CatalogoAdminPage() {
                   />
                 </div>
 
-                <div style={{ width: 230 }}>
+                <div style={{ width: 200 }}>
+                  <label className="erp-label">Temporada</label>
+                  <ErpSelect
+                    value={filtroTempBorradores}
+                    onChange={setFiltroTempBorradores}
+                    searchPlaceholder="Buscar temporada..."
+                    options={opcionesTemporadaConTodas}
+                  />
+                </div>
+
+                <div style={{ width: 215 }}>
                   <label className="erp-label">Estado de preparación</label>
                   <ErpSelect
                     value={filtroCalidadBorradores}
@@ -2852,7 +3049,6 @@ export default function CatalogoAdminPage() {
               </button>
             </div>
 
-            {/* Accesos rápidos de selección múltiple */}
             {borradoresFiltrados.length > 0 && (
               <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--linea)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2900,7 +3096,6 @@ export default function CatalogoAdminPage() {
             )}
           </div>
 
-          {/* Barra contextual de acciones en lote cuando hay borradores seleccionados */}
           {seleccionBorradores.length > 0 && (
             <div
               className="erp-card erp-anim-1"
@@ -2927,61 +3122,34 @@ export default function CatalogoAdminPage() {
                 </span>
               </div>
 
-              {!confirmandoEliminarBorradores ? (
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    disabled={publicandoMasivo || eliminandoBorradores}
-                    onClick={() => setConfirmandoEliminarBorradores(true)}
-                    className="erp-btn erp-btn--secundario"
-                    style={{ color: '#C8320A', borderColor: '#F7C5B8', padding: '7px 13px', fontSize: 12 }}
-                  >
-                    <ErpIcon name="trash" size={14} />
-                    <span>Eliminar borradores</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={publicandoMasivo || eliminandoBorradores}
-                    onClick={() => publicarBorradores(borradoresSeleccionadosObjs)}
-                    className="erp-btn erp-btn--primario"
-                    style={{ background: '#00A650', padding: '7px 16px', fontSize: 12.5 }}
-                  >
-                    <ErpIcon name="check" size={14} />
-                    <span>
-                      {publicandoMasivo
-                        ? 'Publicando...'
-                        : `Publicar ${seleccionBorradores.length} en Tienda Web`}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: '#C8320A' }}>
-                    ¿Eliminar {seleccionBorradores.length} borrador(es) de forma permanente?
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <ErpConfirmDelete
+                  etiqueta={`Eliminar (${seleccionBorradores.length})`}
+                  pregunta={`¿Eliminar ${seleccionBorradores.length} borrador(es)?`}
+                  textoConfirmar="Sí, eliminar"
+                  nota="Se eliminarán los borradores seleccionados sin publicar."
+                  cargando={eliminandoBorradores}
+                  disabled={publicandoMasivo}
+                  onConfirm={eliminarBorradoresSeleccionados}
+                />
+                <button
+                  type="button"
+                  disabled={publicandoMasivo || eliminandoBorradores}
+                  onClick={() => publicarBorradores(borradoresSeleccionadosObjs)}
+                  className="erp-btn erp-btn--primario"
+                  style={{ background: '#00A650', padding: '7px 16px', fontSize: 12.5 }}
+                >
+                  <ErpIcon name="check" size={14} />
+                  <span>
+                    {publicandoMasivo
+                      ? 'Publicando...'
+                      : `Publicar ${seleccionBorradores.length} en Tienda Web`}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmandoEliminarBorradores(false)}
-                    className="erp-btn erp-btn--secundario"
-                    style={{ padding: '6px 12px', fontSize: 12 }}
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={eliminandoBorradores}
-                    onClick={eliminarBorradoresSeleccionados}
-                    className="erp-btn"
-                    style={{ background: '#C8320A', color: '#fff', padding: '6px 14px', fontSize: 12 }}
-                  >
-                    {eliminandoBorradores ? 'Eliminando...' : 'Sí, eliminar'}
-                  </button>
-                </div>
-              )}
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Lista de Borradores */}
           {cargando ? (
             <div className="erp-card" style={{ textAlign: 'center', padding: 48, color: 'var(--texto-2)' }}>
               Cargando bandeja de borradores...
@@ -3042,7 +3210,6 @@ export default function CatalogoAdminPage() {
                         transition: 'border-color 0.15s, background 0.15s'
                       }}
                     >
-                      {/* Cabecera de tarjeta: checkbox + código + estado general */}
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', minWidth: 0 }}>
                           <input
@@ -3062,7 +3229,6 @@ export default function CatalogoAdminPage() {
                         </span>
                       </div>
 
-                      {/* Cuerpo: Zona de foto rápida (clic o drag & drop) + datos del producto */}
                       <div style={{ display: 'flex', gap: 13, alignItems: 'stretch' }}>
                         <label
                           onDragOver={e => {
@@ -3146,6 +3312,7 @@ export default function CatalogoAdminPage() {
                                   {marcaTxt}
                                 </span>
                               )}
+                              {renderBadgesTemporadas(p)}
                             </div>
 
                             <h3
@@ -3174,7 +3341,6 @@ export default function CatalogoAdminPage() {
                         </div>
                       </div>
 
-                      {/* Semáforo de preparación */}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                         <span
                           style={{
@@ -3216,7 +3382,6 @@ export default function CatalogoAdminPage() {
                         </span>
                       </div>
 
-                      {/* Acciones directas de la tarjeta */}
                       <div style={{ display: 'flex', gap: 8, paddingTop: 10, borderTop: '1px solid var(--linea)' }}>
                         <button
                           type="button"
@@ -3480,18 +3645,41 @@ export default function CatalogoAdminPage() {
 
                   <div className="erp-banner-config-box">
                     <div className="erp-banner-config-box__title">
-                      <span>2. Destino del Clic y Vigencia (23:59 hrs)</span>
+                      <span>2. Temporada, Destino del Clic y Vigencia</span>
                     </div>
 
                     <div>
                       <label className="erp-label">Al hacer clic en el banner, llevar a: *</label>
                       <ErpSelect
                         value={nuevoBanner.destino}
-                        onChange={val => setNuevoBanner({ ...nuevoBanner, destino: val })}
-                        searchPlaceholder="Buscar destino, categoría o marca..."
+                        onChange={val => {
+                          const tempDetectada = val.startsWith('#temporada:') ? val.slice(11) : nuevoBanner.clave_temporada;
+                          setNuevoBanner({ ...nuevoBanner, destino: val, clave_temporada: tempDetectada });
+                        }}
+                        searchPlaceholder="Buscar destino, temporada, categoría o marca..."
                         options={opcionesDestinoBanner}
                       />
                     </div>
+
+                    {seriesTemporadas.length > 0 && (
+                      <div>
+                        <label className="erp-label">Vincular a Temporada (opcional)</label>
+                        <ErpSelect
+                          value={nuevoBanner.clave_temporada || ''}
+                          onChange={val =>
+                            setNuevoBanner(prev => ({
+                              ...prev,
+                              clave_temporada: val,
+                              destino: val && (!prev.destino || prev.destino === '#catalogo') ? `#temporada:${val}` : prev.destino
+                            }))
+                          }
+                          options={[
+                            { value: '', label: 'Sin temporada específica' },
+                            ...opcionesTemporadaSimple
+                          ]}
+                        />
+                      </div>
+                    )}
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                       <div>
@@ -3530,7 +3718,8 @@ export default function CatalogoAdminPage() {
             {banners.map((b, idx) => {
               const { tag: tagActual, desc: descActual, destino: destinoActual } = descomponerLeyendaBanner(
                 b.leyenda_exclusividad,
-                b.imagen_banner_url
+                b.imagen_banner_url,
+                b.clave_temporada
               );
 
               const urlFondoActiva = previewsBannersEdit[b.id_promocion] || b.imagen_banner_url;
@@ -3570,6 +3759,11 @@ export default function CatalogoAdminPage() {
                     <div style={{ minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
                         <span className="erp-badge erp-badge--uva">{tagActual}</span>
+                        {b.clave_temporada && (
+                          <span className="erp-badge erp-badge--marca">
+                            {nombreTemporada(b.clave_temporada)}
+                          </span>
+                        )}
                         <span className={`erp-badge ${vigenciaBan.clase}`}>
                           <span className="erp-badge__dot" />
                           {vigenciaBan.etiqueta}
@@ -3701,7 +3895,7 @@ export default function CatalogoAdminPage() {
 
                           <div className="erp-banner-config-box">
                             <div className="erp-banner-config-box__title">
-                              <span>2. Destino del Clic y Vigencia Automática</span>
+                              <span>2. Temporada, Destino del Clic y Vigencia</span>
                             </div>
 
                             <div>
@@ -3709,18 +3903,52 @@ export default function CatalogoAdminPage() {
                               <ErpSelect
                                 value={destinoActual}
                                 onChange={val => {
+                                  const tempAuto = val.startsWith('#temporada:') ? val.slice(11) : b.clave_temporada;
                                   setBanners(prev =>
                                     prev.map((item, i) =>
                                       i === idx
-                                        ? { ...item, leyenda_exclusividad: componerLeyendaBanner(tagActual, descActual, val) }
+                                        ? {
+                                            ...item,
+                                            clave_temporada: tempAuto || null,
+                                            leyenda_exclusividad: componerLeyendaBanner(tagActual, descActual, val)
+                                          }
                                         : item
                                     )
                                   );
                                 }}
-                                searchPlaceholder="Buscar destino, categoría o marca..."
+                                searchPlaceholder="Buscar destino, temporada, categoría o marca..."
                                 options={opcionesDestinoBanner}
                               />
                             </div>
+
+                            {seriesTemporadas.length > 0 && (
+                              <div>
+                                <label className="erp-label">Temporada vinculada</label>
+                                <ErpSelect
+                                  value={b.clave_temporada || ''}
+                                  onChange={val => {
+                                    setBanners(prev =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              clave_temporada: val || null,
+                                              leyenda_exclusividad:
+                                                val && (!destinoActual || destinoActual === '#catalogo')
+                                                  ? componerLeyendaBanner(tagActual, descActual, `#temporada:${val}`)
+                                                  : item.leyenda_exclusividad
+                                            }
+                                          : item
+                                      )
+                                    );
+                                  }}
+                                  options={[
+                                    { value: '', label: 'Sin temporada específica' },
+                                    ...opcionesTemporadaSimple
+                                  ]}
+                                />
+                              </div>
+                            )}
 
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                               <div>
@@ -3763,16 +3991,15 @@ export default function CatalogoAdminPage() {
                           </div>
                         </div>
 
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--linea)' }}>
-                          <button
-                            type="button"
-                            onClick={() => eliminarBanner(b)}
-                            className="erp-btn erp-btn--secundario"
-                            style={{ color: '#C8320A', borderColor: '#F7C5B8', padding: '8px 14px', fontSize: 12 }}
-                          >
-                            <ErpIcon name="trash" size={14} />
-                            <span>Eliminar Banner</span>
-                          </button>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--linea)', flexWrap: 'wrap', gap: 10 }}>
+                          <ErpConfirmDelete
+                            etiqueta="Eliminar Banner"
+                            pregunta="¿Eliminar banner?"
+                            textoConfirmar="Sí, eliminar"
+                            nota={`Se eliminará "${b.titulo}" de la portada.`}
+                            cargando={eliminandoBannerId === b.id_promocion}
+                            onConfirm={() => eliminarBanner(b)}
+                          />
 
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button
@@ -3994,7 +4221,6 @@ export default function CatalogoAdminPage() {
                 <button type="button" onClick={() => setProdPreviewWeb(null)} className="cerrar">✕</button>
               </div>
 
-              {/* Tarjeta simulada estilo TiendaCandy */}
               <div
                 style={{
                   border: '1px solid #ECE6F2',
@@ -4242,6 +4468,36 @@ export default function CatalogoAdminPage() {
                   onChange={e => setProdSeleccionado({ ...prodSeleccionado, descripcion: e.target.value })}
                 />
               </div>
+
+              {/* TEMPORADAS ASIGNADAS AL PRODUCTO */}
+              {seriesTemporadas.length > 0 && (
+                <div style={{ background: '#FAF8FC', border: '1px solid var(--linea)', borderRadius: 12, padding: 14 }}>
+                  <label className="erp-label" style={{ marginBottom: 8 }}>
+                    Temporadas o Eventos (opcional)
+                  </label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
+                    {seriesTemporadas.map(s => {
+                      const tempsActuales = normalizarTemporadasArray(prodSeleccionado.temporadas);
+                      const activa = tempsActuales.includes(s.clave);
+                      return (
+                        <button
+                          key={s.clave}
+                          type="button"
+                          onClick={() => {
+                            const sig = activa
+                              ? tempsActuales.filter(x => x !== s.clave)
+                              : [...tempsActuales, s.clave];
+                            setProdSeleccionado({ ...prodSeleccionado, temporadas: sig });
+                          }}
+                          className={`erp-preset-chip ${activa ? 'activo' : ''}`}
+                        >
+                          {activa ? '✓ ' : '+ '}{s.nombre}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* CONFIGURACIÓN PARA AGUINALDOS Y DESTACADO WEB */}
               <div style={{ background: '#F7F5FA', border: '1px solid var(--linea)', borderRadius: 12, padding: 14, display: 'grid', gap: 12 }}>
@@ -4502,17 +4758,6 @@ export default function CatalogoAdminPage() {
               </button>
             </footer>
           </aside>
-        </div>
-      )}
-
-      {/* MENSAJE FLOTANTE INFERIOR */}
-      {mensaje && (
-        <div className={`erp-toast erp-toast--${mensaje.tipo} ${mensaje.saliendo ? 'saliendo' : ''}`}>
-          <span className="erp-toast__icon">
-            <ErpIcon name={mensaje.tipo === 'error' ? 'alert' : 'check'} size={14} />
-          </span>
-          <span>{mensaje.texto}</span>
-          <div className="erp-toast__bar" />
         </div>
       )}
     </div>

@@ -107,6 +107,8 @@ export default function TiendaCandy() {
     ];
 
     let BANNERS = [...BANNERS_RESPALDO];
+    let TEMPORADAS_MAP = {};
+    const nombreTemporada = clave => TEMPORADAS_MAP[String(clave || '').trim().toLowerCase()] || clave;
 
     const MARCAS = [
       {archivo:'GAPSA.png',      nombre:'Gapsa',           color:'#E30613'},
@@ -164,9 +166,14 @@ export default function TiendaCandy() {
     }
 
     /* ─────────── CATÁLOGO Y FILTROS ─────────── */
-    const filtro = { cat:'todos', texto:'', rango:null, oferta:false, nuevo:false, orden:'relevancia', pagina:1 };
+    const filtro = { cat:'todos', texto:'', rango:null, oferta:false, nuevo:false, temporada:null, orden:'relevancia', pagina:1 };
 
     function coincide(p){
+      if (filtro.temporada) {
+        const temps = Array.isArray(p.temporadas) ? p.temporadas : [];
+        const objetivo = String(filtro.temporada).trim().toLowerCase();
+        if (!temps.some(t => String(t).trim().toLowerCase() === objetivo)) return false;
+      }
       if (filtro.cat !== 'todos' && p.cat !== filtro.cat) return false;
       if (filtro.oferta && !p.antes) return false;
       if (filtro.nuevo && p.etiqueta !== 'nuevo') return false;
@@ -237,7 +244,11 @@ export default function TiendaCandy() {
 
       $('#rejilla').innerHTML = pagina.map(tarjeta).join('');
       $('#vacio').hidden = lista.length > 0;
-      $('#migas-cat').textContent = filtro.cat==='todos' ? 'Todos los productos' : nombreCat(filtro.cat);
+      $('#migas-cat').textContent = filtro.temporada
+        ? `Temporada: ${nombreTemporada(filtro.temporada)}`
+        : filtro.cat === 'todos'
+        ? 'Todos los productos'
+        : nombreCat(filtro.cat);
 
       $('#conteo').innerHTML = lista.length
         ? `<b>${lista.length}</b> ${lista.length===1?'producto':'productos'}` +
@@ -245,6 +256,7 @@ export default function TiendaCandy() {
         : '';
 
       const chips = [];
+      if (filtro.temporada) chips.push({k:'temporada', t:`Temporada: ${nombreTemporada(filtro.temporada)}`});
       if (filtro.texto)  chips.push({k:'texto', t:`“${filtro.texto}”`});
       if (filtro.cat!=='todos') chips.push({k:'cat', t:nombreCat(filtro.cat)});
       if (filtro.rango)  chips.push({k:'rango', t:(RANGOS.find(r=>r.id===filtro.rango)||{}).nombre});
@@ -256,7 +268,7 @@ export default function TiendaCandy() {
 
       pintarPaginas(paginas);
       pintarFiltros();
-      $$('#catnav-links button').forEach(b => b.setAttribute('aria-current', b.dataset.cat === filtro.cat));
+      $$('#catnav-links button').forEach(b => b.setAttribute('aria-current', b.dataset.cat === filtro.cat && !filtro.temporada));
     }
 
     function pintarPaginas(total){
@@ -309,7 +321,7 @@ export default function TiendaCandy() {
     $('#f-oferta').addEventListener('change', e=>{ filtro.oferta=e.target.checked; filtro.pagina=1; pintarCatalogo(); }, { signal });
     $('#f-nuevo').addEventListener('change',  e=>{ filtro.nuevo =e.target.checked; filtro.pagina=1; pintarCatalogo(); }, { signal });
     $('#f-limpiar').addEventListener('click', ()=>{
-      Object.assign(filtro,{cat:'todos',texto:'',rango:null,oferta:false,nuevo:false,pagina:1});
+      Object.assign(filtro,{cat:'todos',texto:'',rango:null,oferta:false,nuevo:false,temporada:null,pagina:1});
       $('#q').value=''; pintarCatalogo(); cerrarFiltros();
     }, { signal });
     $('#orden').addEventListener('change', e=>{ filtro.orden=e.target.value; filtro.pagina=1; pintarCatalogo(); }, { signal });
@@ -320,6 +332,7 @@ export default function TiendaCandy() {
       if (k==='texto'){ filtro.texto=''; $('#q').value=''; }
       else if (k==='cat') filtro.cat='todos';
       else if (k==='rango') filtro.rango=null;
+      else if (k==='temporada') filtro.temporada=null;
       else filtro[k]=false;
       filtro.pagina=1; pintarCatalogo();
     }, { signal });
@@ -620,11 +633,13 @@ export default function TiendaCandy() {
           return;
         }
 
-        Object.assign(filtro, { cat: 'todos', texto: '', rango: null, oferta: false, nuevo: false, pagina: 1 });
+        Object.assign(filtro, { cat: 'todos', texto: '', rango: null, oferta: false, nuevo: false, temporada: null, pagina: 1 });
         $('#q').value = '';
 
         if (dest === '#oferta') {
           filtro.oferta = true;
+        } else if (dest.startsWith('#temporada:')) {
+          filtro.temporada = dest.slice(11);
         } else if (dest.startsWith('#cat:')) {
           filtro.cat = dest.slice(5);
         } else if (dest.startsWith('#marca:')) {
@@ -662,9 +677,9 @@ export default function TiendaCandy() {
       const f = e.target.closest('[data-ficha]');
       if(f){ location.hash = `#/producto/${f.dataset.ficha}`; return; }
       const ic = e.target.closest('[data-ir-cat]');
-      if(ic){ e.preventDefault(); filtro.cat=ic.dataset.irCat; filtro.pagina=1; location.hash='#/'; pintarCatalogo(); setTimeout(irArriba,80); return; }
+      if(ic){ e.preventDefault(); filtro.cat=ic.dataset.irCat; filtro.temporada=null; filtro.pagina=1; location.hash='#/'; pintarCatalogo(); setTimeout(irArriba,80); return; }
       const io = e.target.closest('[data-ir-oferta]');
-      if(io){ filtro.oferta=true; filtro.cat='todos'; filtro.pagina=1; pintarCatalogo(); irArriba(); }
+      if(io){ filtro.oferta=true; filtro.cat='todos'; filtro.temporada=null; filtro.pagina=1; pintarCatalogo(); irArriba(); }
     }, { signal });
 
     /* ─────────── BUSCADOR ─────────── */
@@ -1942,17 +1957,32 @@ export default function TiendaCandy() {
       try {
         const ahora = new Date();
 
-        const [{ data: prodsDB }, { data: ventasDB }] = await Promise.all([
+        const [{ data: prodsDB }, { data: ventasDB }, { data: tempsDB }] = await Promise.all([
           supabase
             .from('tbl_productos')
             .select('*, tbl_categorias(slug)')
             .order('id_producto'),
           supabase
             .from('vw_mas_vendidos')
-            .select('id_producto, codigo_barras, total_vendido')
+            .select('id_producto, codigo_barras, total_vendido'),
+          supabase
+            .from('tbl_temporadas')
+            .select('clave, nombre')
+            .order('fecha_inicio', { ascending: false })
         ]);
 
         if (signal.aborted) return;
+
+        if (tempsDB) {
+          const mapaTemp = {};
+          tempsDB.forEach(t => {
+            const k = String(t.clave || '').trim().toLowerCase();
+            if (k && !mapaTemp[k]) {
+              mapaTemp[k] = String(t.nombre || '').replace(/\s*\b20\d{2}\b\s*/g, ' ').trim() || t.nombre;
+            }
+          });
+          TEMPORADAS_MAP = mapaTemp;
+        }
 
         const mapaVentas = new Map();
         if (ventasDB) {
@@ -2019,6 +2049,7 @@ export default function TiendaCandy() {
               descuentoPct: descPct,
               cat: db.tbl_categorias?.slug || 'gomitas',
               etiqueta: etiquetaReal,
+              temporadas: Array.isArray(db.temporadas) ? db.temporadas : [],
               ventasReales:
                 mapaVentas.get(`id:${db.id_producto}`) ??
                 mapaVentas.get(`cod:${String(idProd).trim()}`) ??
@@ -2067,7 +2098,14 @@ export default function TiendaCandy() {
           if (bannersVigentes.length > 0) {
             BANNERS = bannersVigentes.map((b, i) => {
               const partes = (b.leyenda_exclusividad || '').split('|').map(s => s.trim());
-              const destinoGuardado = partes[2] || (b.imagen_banner_url?.startsWith('#') ? b.imagen_banner_url : '#catalogo');
+              const destinoGuardado =
+                partes[2] ||
+                (b.clave_temporada
+                  ? `#temporada:${b.clave_temporada}`
+                  : b.imagen_banner_url?.startsWith('#')
+                  ? b.imagen_banner_url
+                  : '#catalogo');
+
               return {
                 clase: `banner--${(i % 3) + 1}`,
                 tag: partes[0] || 'Promoción',
@@ -2157,6 +2195,7 @@ export default function TiendaCandy() {
       .channel('cambios-erp-tienda')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_productos' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_promociones_banners' }, () => dispararSync())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_temporadas' }, () => dispararSync())
       .subscribe((status) => {
         console.log('[TiendaCandy Realtime]:', status);
       });

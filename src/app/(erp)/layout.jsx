@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { registrarCierreSesion } from '@/lib/erp/auditoria';
+import { notificarError, notificarExito } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
+import ErpToastHost from '@/components/erp/ErpToastHost';
 
 const MODULOS_OPERACION = [
   { href: '/dashboard', nombre: 'Panel Ejecutivo', icono: 'dashboard', roles: ['admin', 'almacen_2norte', 'cajero_sucursal', 'asesor_crm'] },
@@ -43,13 +45,14 @@ const ICONOS_DISPONIBLES = [
 export default function ErpLayout({ children }) {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const [usuario, setUsuario] = useState(null);
   const [modulosDinamicos, setModulosDinamicos] = useState([]);
   const [horaPuebla, setHoraPuebla] = useState('');
   const [antesDeCorte, setAntesDeCorte] = useState(true);
   const [modalAbierto, setModalAbierto] = useState(false);
+  const [cerrandoModal, setCerrandoModal] = useState(false);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
   const [nuevoModulo, setNuevoModulo] = useState({
@@ -107,7 +110,25 @@ export default function ErpLayout({ children }) {
     return () => {
       supabase.removeChannel(canal);
     };
-  }, [pathname]);
+  }, [pathname, router, supabase]);
+
+  function cerrarModalModulo() {
+    if (cerrandoModal) return;
+    setCerrandoModal(true);
+    setTimeout(() => {
+      setModalAbierto(false);
+      setCerrandoModal(false);
+    }, 200);
+  }
+
+  useEffect(() => {
+    if (!modalAbierto) return;
+    const alEscape = e => {
+      if (e.key === 'Escape') cerrarModalModulo();
+    };
+    document.addEventListener('keydown', alEscape);
+    return () => document.removeEventListener('keydown', alEscape);
+  }, [modalAbierto, cerrandoModal]);
 
   async function cargarModulosDinamicos() {
     const { data } = await supabase
@@ -132,8 +153,10 @@ export default function ErpLayout({ children }) {
       .map(c => c.trim())
       .filter(Boolean);
 
+    const nombreCreado = nuevoModulo.nombre_modulo.trim();
+
     const { error } = await supabase.from('tbl_modulos_erp').insert([{
-      nombre_modulo: nuevoModulo.nombre_modulo,
+      nombre_modulo: nombreCreado,
       slug,
       area_departamento: nuevoModulo.area_departamento,
       icono: nuevoModulo.icono || 'folder',
@@ -143,7 +166,7 @@ export default function ErpLayout({ children }) {
     }]);
 
     if (!error) {
-      setModalAbierto(false);
+      cerrarModalModulo();
       setNuevoModulo({
         nombre_modulo: '',
         area_departamento: 'Operaciones',
@@ -152,9 +175,10 @@ export default function ErpLayout({ children }) {
         campos_texto: 'Empresa, Responsable, Teléfono, Estatus'
       });
       await cargarModulosDinamicos();
+      notificarExito('Área creada', `El módulo "${nombreCreado}" ya está disponible en el menú.`);
       router.push(`/modulo/${slug}`);
     } else {
-      alert('Error al crear el módulo: ' + error.message);
+      notificarError('Error al crear módulo', error.message);
     }
   }
 
@@ -194,6 +218,41 @@ export default function ErpLayout({ children }) {
 
   return (
     <div className="erp-shell">
+      <style>{`
+        .erp-layout-overlay {
+          position: fixed;
+          inset: 0;
+          background: rgba(24, 10, 34, 0.55);
+          backdrop-filter: blur(4px);
+          z-index: 110;
+          display: grid;
+          place-items: center;
+          padding: 16px;
+          animation: erpLayFadeIn 0.2s ease forwards;
+        }
+        .erp-layout-overlay.saliendo {
+          animation: erpLayFadeOut 0.2s ease forwards;
+        }
+        .erp-layout-modal {
+          width: min(520px, 100%);
+          margin: 0;
+          animation: erpLayModalIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .erp-layout-modal.saliendo {
+          animation: erpLayModalOut 0.2s cubic-bezier(0.4, 0, 1, 1) forwards;
+        }
+        @keyframes erpLayFadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes erpLayFadeOut { from { opacity: 1; } to { opacity: 0; } }
+        @keyframes erpLayModalIn {
+          from { opacity: 0; transform: translateY(12px) scale(0.97); }
+          to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes erpLayModalOut {
+          from { opacity: 1; transform: translateY(0) scale(1); }
+          to   { opacity: 0; transform: translateY(12px) scale(0.97); }
+        }
+      `}</style>
+
       <aside className="erp-sidebar">
         <div className="erp-sidebar__brand">
           <img src="/img/LOGO CANDY.png" alt="Dulcerías Candy" onError={e => { e.currentTarget.src = '/img/ICONO.png'; }} />
@@ -268,7 +327,10 @@ export default function ErpLayout({ children }) {
 
           {usuario.rol === 'admin' && (
             <button
-              onClick={() => setModalAbierto(true)}
+              onClick={() => {
+                setCerrandoModal(false);
+                setModalAbierto(true);
+              }}
               className="erp-nav__link"
               style={{
                 marginTop: 10,
@@ -284,7 +346,7 @@ export default function ErpLayout({ children }) {
         </nav>
 
         <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 12, marginTop: 12 }}>
-          <a href="/" target="_blank" className="erp-nav__link" style={{ color: 'rgba(255,255,255,0.8)' }}>
+          <a href="/" target="_blank" rel="noopener noreferrer" className="erp-nav__link" style={{ color: 'rgba(255,255,255,0.8)' }}>
             <ErpIcon name="store" size={16} />
             <span style={{ flex: 1 }}>Tienda en Línea</span>
             <ErpIcon name="external" size={13} style={{ opacity: 0.6 }} />
@@ -302,7 +364,7 @@ export default function ErpLayout({ children }) {
       </aside>
 
       <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        <header className="erp-topbar">
+        <header className="erp-topbar" style={{ zIndex: 60 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             <span style={{ color: 'var(--tenue)', fontWeight: 500 }}>SIGE Candy</span>
             <span style={{ color: 'var(--linea-2)' }}>/</span>
@@ -352,14 +414,21 @@ export default function ErpLayout({ children }) {
       </div>
 
       {modalAbierto && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(24, 10, 34, 0.55)', backdropFilter: 'blur(4px)', zIndex: 100, display: 'grid', placeItems: 'center', padding: 16 }}>
-          <form onSubmit={crearModuloDinamico} className="erp-card erp-anim-1" style={{ width: 'min(520px, 100%)', margin: 0 }}>
+        <div
+          className={`erp-layout-overlay ${cerrandoModal ? 'saliendo' : ''}`}
+          onClick={cerrarModalModulo}
+        >
+          <form
+            onSubmit={crearModuloDinamico}
+            onClick={e => e.stopPropagation()}
+            className={`erp-card erp-layout-modal ${cerrandoModal ? 'saliendo' : ''}`}
+          >
             <div className="erp-card__header">
               <div className="erp-card__title">
                 <ErpIcon name="plus" size={18} style={{ color: 'var(--marca)' }} />
                 <span>Registrar Nueva Área o Módulo en SIGE Candy</span>
               </div>
-              <button type="button" onClick={() => setModalAbierto(false)} className="cerrar">✕</button>
+              <button type="button" onClick={cerrarModalModulo} className="cerrar">✕</button>
             </div>
 
             <div style={{ display: 'grid', gap: 14 }}>
@@ -424,7 +493,7 @@ export default function ErpLayout({ children }) {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 22, paddingTop: 14, borderTop: '1px solid var(--linea)' }}>
-              <button type="button" onClick={() => setModalAbierto(false)} className="erp-btn erp-btn--secundario">
+              <button type="button" onClick={cerrarModalModulo} className="erp-btn erp-btn--secundario">
                 Cancelar
               </button>
               <button type="submit" className="erp-btn erp-btn--primario">
@@ -435,6 +504,8 @@ export default function ErpLayout({ children }) {
           </form>
         </div>
       )}
+
+      <ErpToastHost />
     </div>
   );
 }
