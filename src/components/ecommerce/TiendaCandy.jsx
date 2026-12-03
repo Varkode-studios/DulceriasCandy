@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import MiCuentaPanel from '@/components/ecommerce/MiCuentaPanel';
 import {
   registrarMetricaWeb,
   registrarVisitaUnica,
@@ -10,6 +11,12 @@ import {
 
 export default function TiendaCandy() {
   const sincronizarRef = useRef(null);
+  const [seccionCuenta, setSeccionCuenta] = useState(null);
+  const accionesCuentaRef = useRef({
+    agregarAlCarrito: null,
+    actualizarUsuario: null,
+    cerrarSesion: null
+  });
 
   useEffect(() => {
     const ac = new AbortController();
@@ -453,6 +460,22 @@ export default function TiendaCandy() {
 
     function router(){
       const h = location.hash;
+      const mCuenta = h.match(/^#\/cuenta(?:\/([a-z0-9_-]+))?$/i);
+      if (mCuenta) {
+        if (!usuario) {
+          location.hash = '#/';
+          abrirCuenta('entrar', false);
+          return;
+        }
+        $('#vista-tienda').hidden = true;
+        $('#vista-producto').hidden = true;
+        setSeccionCuenta(mCuenta[1] || 'inicio');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      setSeccionCuenta(null);
+
       const m = h.match(/^#\/producto\/(.+)$/);
       if (m){
         const p = PRODUCTOS.find(x=>String(x.id)===String(m[1]));
@@ -585,17 +608,26 @@ export default function TiendaCandy() {
     $('#abrir-carrito').addEventListener('click', abrirCarrito, { signal });
     $('#movil-abrir').addEventListener('click', abrirCarrito, { signal });
     $('#carrito-cerrar').addEventListener('click', cerrarCarrito, { signal });
-    $('#carrito-ir').addEventListener('click', ()=>{ cerrarCarrito(); irArriba(); }, { signal });
+    $('#carrito-ir').addEventListener('click', ()=>{
+      cerrarCarrito();
+      if (location.hash.startsWith('#/')) location.hash = '#/';
+      setTimeout(irArriba, 60);
+    }, { signal });
     $('#velo').addEventListener('click', ()=>{ cerrarCarrito(); cerrarFiltros(); }, { signal });
     $('#pagar').addEventListener('click', ()=>{ cerrarCarrito(); abrirPago(); }, { signal });
 
     document.addEventListener('keydown', e=>{
       if(e.key!=='Escape') return;
+      cerrarMenuCuenta();
       if(!$('#carrito').hidden) cerrarCarrito();
       else if($('#filtros').classList.contains('on')){ cerrarFiltros(); $('#velo').hidden=true; }
     }, { signal });
 
     document.addEventListener('click', e=>{
+      if (!e.target.closest('.cuenta-menu-wrap')) {
+        cerrarMenuCuenta();
+      }
+
       const btnWaCotizar = e.target.closest('[data-wa-cotizar]');
       if (btnWaCotizar) {
         const refId = btnWaCotizar.dataset.waCotizar;
@@ -679,7 +711,12 @@ export default function TiendaCandy() {
       const ic = e.target.closest('[data-ir-cat]');
       if(ic){ e.preventDefault(); filtro.cat=ic.dataset.irCat; filtro.temporada=null; filtro.pagina=1; location.hash='#/'; pintarCatalogo(); setTimeout(irArriba,80); return; }
       const io = e.target.closest('[data-ir-oferta]');
-      if(io){ filtro.oferta=true; filtro.cat='todos'; filtro.temporada=null; filtro.pagina=1; pintarCatalogo(); irArriba(); }
+      if(io){
+        filtro.oferta=true; filtro.cat='todos'; filtro.temporada=null; filtro.pagina=1;
+        if (location.hash.startsWith('#/')) location.hash = '#/';
+        pintarCatalogo();
+        setTimeout(irArriba, 80);
+      }
     }, { signal });
 
     /* ─────────── BUSCADOR ─────────── */
@@ -723,7 +760,7 @@ export default function TiendaCandy() {
       pintarSug();
       filtro.texto = input.value;
       filtro.pagina = 1;
-      if(!$('#vista-producto').hidden) location.hash='#/';
+      if (location.hash.startsWith('#/')) location.hash = '#/';
       pintarCatalogo();
 
       clearTimeout(busquedaTimer);
@@ -758,12 +795,26 @@ export default function TiendaCandy() {
         if(sugI>=0 && it[sugI]){ e.preventDefault(); location.hash=`#/producto/${it[sugI].dataset.id}`; cerrarSug(); }
       }
     }, { signal });
-    $('#form-busqueda').addEventListener('submit', e=>{ e.preventDefault(); filtro.texto = input.value; cerrarSug(); if(!$('#vista-producto').hidden) location.hash='#/'; pintarCatalogo(); irArriba(); }, { signal });
+    $('#form-busqueda').addEventListener('submit', e=>{
+      e.preventDefault();
+      filtro.texto = input.value;
+      cerrarSug();
+      if (location.hash.startsWith('#/')) location.hash = '#/';
+      pintarCatalogo();
+      setTimeout(irArriba, 60);
+    }, { signal });
     sug.addEventListener('click', e=>{
       const it = e.target.closest('.sug__it');
       if(it){ location.hash=`#/producto/${it.dataset.id}`; cerrarSug(); return; }
       const ch = e.target.closest('.sug__chip');
-      if(ch){ input.value=ch.dataset.txt; filtro.texto=ch.dataset.txt; cerrarSug(); if(!$('#vista-producto').hidden) location.hash='#/'; pintarCatalogo(); irArriba(); }
+      if(ch){
+        input.value=ch.dataset.txt;
+        filtro.texto=ch.dataset.txt;
+        cerrarSug();
+        if (location.hash.startsWith('#/')) location.hash = '#/';
+        pintarCatalogo();
+        setTimeout(irArriba, 60);
+      }
     }, { signal });
     document.addEventListener('click', e=>{ if(!e.target.closest('.buscador')) cerrarSug(); }, { signal });
 
@@ -1099,10 +1150,51 @@ export default function TiendaCandy() {
     $('#wa-cta').href   = waLink(M_GENERAL);
     $('#wa-nohay').href = waLink('¡Hola! 👋 Busqué un producto en su tienda en línea y no lo encontré. ¿Lo manejan?');
     $('#wa-fab').href   = waLink(M_GENERAL);
+    if ($('#wa-dd-ayuda')) $('#wa-dd-ayuda').href = waLink('¡Hola! 👋 Necesito ayuda con mi cuenta o pedido.');
 
     /* ─────────── MI CUENTA (SUPABASE AUTH + tbl_clientes) ─────────── */
     const LLAVE_SESION  = 'candy_sesion_v1';
     const LLAVE_ENTREGA = 'candy_entrega_v1';
+
+    let configPlus = {
+      plus_min_pedidos: 10,
+      plus_min_monto: 5000,
+      plus_envio_gratis: true,
+      plus_envio_gratis_minimo: 400,
+      plus_descuento_pct: 0
+    };
+
+    async function cargarConfigPlus() {
+      try {
+        const { data } = await supabase
+          .from('tbl_config_clientes')
+          .select('*')
+          .eq('id', 1)
+          .maybeSingle();
+        if (data && !signal.aborted) {
+          configPlus = {
+            plus_min_pedidos: Number(data.plus_min_pedidos ?? 10),
+            plus_min_monto: Number(data.plus_min_monto ?? 5000),
+            plus_envio_gratis: Boolean(data.plus_envio_gratis ?? true),
+            plus_envio_gratis_minimo: Number(data.plus_envio_gratis_minimo ?? 400),
+            plus_descuento_pct: Number(data.plus_descuento_pct ?? 0)
+          };
+        }
+      } catch (_) {}
+    }
+
+    function mapearClienteSesion(cli) {
+      return {
+        id_cliente: cli.id_cliente || null,
+        nombre: cli.nombre_completo || cli.nombre || '',
+        correo: cli.correo || '',
+        tel: cli.telefono || cli.tel || '',
+        tipo_cliente: cli.tipo_cliente || 'menudeo',
+        es_miembro_plus: Boolean(cli.es_miembro_plus),
+        saldo_a_favor: Number(cli.saldo_a_favor || 0),
+        acepta_promos_wa: Boolean(cli.acepta_promos_wa)
+      };
+    }
 
     const API = {
       async iniciar({ correo, clave }) {
@@ -1128,6 +1220,11 @@ export default function TiendaCandy() {
           .maybeSingle();
 
         if (clienteDB) {
+          if (clienteDB.activo === false) {
+            await supabase.auth.signOut();
+            throw new Error('Tu cuenta se encuentra desactivada. Escríbenos por WhatsApp para recibir apoyo.');
+          }
+
           if (clienteDB.direccion_calle || clienteDB.sucursal_preferida) {
             guardarJSON(LLAVE_ENTREGA, {
               nombre: clienteDB.nombre_completo,
@@ -1140,71 +1237,63 @@ export default function TiendaCandy() {
               sucursal: clienteDB.sucursal_preferida || ''
             });
           }
-          return {
-            id_cliente: clienteDB.id_cliente,
-            nombre: clienteDB.nombre_completo,
-            correo: clienteDB.correo,
-            tel: clienteDB.telefono || ''
-          };
+          return mapearClienteSesion(clienteDB);
         }
 
         const nombreFallback = authUser.user_metadata?.nombre_completo || correo.split('@')[0];
         const telFallback = authUser.user_metadata?.telefono || '';
-        await supabase.from('tbl_clientes').upsert([{
+        const { data: nuevoPerfil } = await supabase
+          .from('tbl_clientes')
+          .upsert([{
+            id_cliente: authUser.id,
+            nombre_completo: nombreFallback,
+            correo: authUser.email,
+            telefono: telFallback,
+            tipo_cliente: 'menudeo',
+            es_miembro_plus: false,
+            saldo_a_favor: 0,
+            activo: true
+          }])
+          .select('*')
+          .single();
+
+        return mapearClienteSesion(nuevoPerfil || {
           id_cliente: authUser.id,
           nombre_completo: nombreFallback,
           correo: authUser.email,
           telefono: telFallback
-        }]);
-
-        return {
-          id_cliente: authUser.id,
-          nombre: nombreFallback,
-          correo: authUser.email,
-          tel: telFallback
-        };
+        });
       },
 
       async registrar({ nombre, correo, tel, clave, promos }) {
-        const { data, error } = await supabase.auth.signUp({
-          email: correo,
-          password: clave,
-          options: {
-            data: {
-              nombre_completo: nombre,
-              telefono: tel,
-              acepta_promos_wa: promos
-            }
-          }
+        const res = await fetch('/api/clientes/registro', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nombre, correo, tel, clave, promos })
         });
-        if (error) {
-          if (/already registered/i.test(error.message)) {
-            throw new Error('Ese correo ya tiene una cuenta registrada. Inicia sesión.');
-          }
-          throw new Error(error.message);
+        const payload = await res.json().catch(() => ({}));
+
+        if (!res.ok) {
+          throw new Error(payload.error || 'No se pudo crear tu cuenta en este momento.');
         }
 
-        if (data.user) {
-          await supabase.from('tbl_clientes').upsert([{
-            id_cliente: data.user.id,
-            nombre_completo: nombre,
-            correo,
-            telefono: tel,
-            acepta_promos_wa: Boolean(promos)
-          }]);
+        const { error: errLogin } = await supabase.auth.signInWithPassword({
+          email: correo,
+          password: clave
+        });
+        if (errLogin) {
+          throw new Error('Tu cuenta se creó, pero no pudimos iniciar sesión automáticamente. Intenta entrar con tu correo y contraseña.');
         }
 
         return {
-          id_cliente: data.user?.id || null,
-          nombre,
-          correo,
-          tel
+          ...mapearClienteSesion(payload.cliente || { nombre_completo: nombre, correo, telefono: tel }),
+          correo_enviado: Boolean(payload.correo_enviado)
         };
       },
 
       async recuperar(correo) {
         const { error } = await supabase.auth.resetPasswordForEmail(correo, {
-          redirectTo: window.location.origin
+          redirectTo: `${window.location.origin}/mi-cuenta?modo=nueva-clave`
         });
         if (error) throw new Error(error.message);
       },
@@ -1216,7 +1305,7 @@ export default function TiendaCandy() {
 
     let usuario = (() => {
       const u = leerJSON(LLAVE_SESION, null);
-      return u && u.nombre && u.correo ? u : null;
+      return u && u.nombre && u.correo ? mapearClienteSesion(u) : null;
     })();
 
     const dlg = $('#cuenta');
@@ -1323,12 +1412,57 @@ export default function TiendaCandy() {
       }
     }
 
+    function cerrarMenuCuenta() {
+      const dd = $('#cuenta-dropdown');
+      if (dd) dd.hidden = true;
+      $('#abrir-cuenta')?.setAttribute('aria-expanded', 'false');
+    }
+
     function abrirCuenta(v = 'entrar', desdeCheckout = false){
-      if (usuario) v = 'perfil';
+      if (usuario) {
+        const dd = $('#cuenta-dropdown');
+        if (dd) {
+          const abrir = dd.hidden;
+          dd.hidden = !abrir;
+          $('#abrir-cuenta')?.setAttribute('aria-expanded', String(abrir));
+          const ddSaldo = $('#dd-saldo-txt');
+          if (ddSaldo) ddSaldo.textContent = dinero(usuario.saldo_a_favor || 0);
+        } else {
+          location.hash = '#/cuenta/inicio';
+        }
+        return;
+      }
       if (!desdeCheckout) pendienteIrAPago = false;
       if (!dlg.open){ dlg.showModal(); document.body.style.overflow = 'hidden'; }
       vistaCuenta(v);
     }
+
+    async function ejecutarCerrarSesion(silencioso = false) {
+      cerrarMenuCuenta();
+      await API.salir();
+      usuario = null;
+      try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+      pintarCuenta();
+      if (dlg.open) dlg.close();
+      if (location.hash.startsWith('#/cuenta')) {
+        location.hash = '#/';
+      }
+      if (!silencioso) avisar('Cerraste sesión. ¡Vuelve pronto!', '👋');
+    }
+
+    accionesCuentaRef.current = {
+      agregarAlCarrito: (codigo, nombre, cant = 1) => {
+        agregar(codigo, cant, false, 'mi_cuenta');
+      },
+      actualizarUsuario: cli => {
+        if (!cli) return;
+        usuario = mapearClienteSesion(cli);
+        guardarJSON(LLAVE_SESION, usuario);
+        pintarCuenta();
+      },
+      cerrarSesion: ejecutarCerrarSesion
+    };
+
     dlg.addEventListener('close', () => {
       pendienteIrAPago = false;
       if ($('#carrito').hidden && !dlgPago.open) document.body.style.overflow = '';
@@ -1339,6 +1473,13 @@ export default function TiendaCandy() {
       $('#perfil-nombre').textContent = usuario.nombre;
       $('#perfil-correo').textContent = usuario.correo;
       $('#perfil-tel').textContent    = usuario.tel ? telBonito(usuario.tel) : '—';
+      if ($('#perfil-saldo')) $('#perfil-saldo').textContent = dinero(usuario.saldo_a_favor || 0);
+      if ($('#perfil-nivel')) {
+        const etiquetas = [];
+        if (usuario.es_miembro_plus) etiquetas.push('⭐ Miembro Plus');
+        etiquetas.push(usuario.tipo_cliente === 'mayorista' ? 'Cliente Mayorista' : 'Cliente Menudeo');
+        $('#perfil-nivel').textContent = etiquetas.join(' · ');
+      }
     }
 
     function pintarCuenta(){
@@ -1349,13 +1490,20 @@ export default function TiendaCandy() {
       $('#abrir-cuenta').setAttribute('aria-label',
         usuario ? `Mi cuenta (${usuario.nombre})` : 'Iniciar sesión o crear cuenta');
 
+      const ddSaldo = $('#dd-saldo-txt');
+      if (ddSaldo) ddSaldo.textContent = dinero(usuario?.saldo_a_favor || 0);
+
+      const badgeSaldo = usuario && Number(usuario.saldo_a_favor || 0) > 0
+        ? ` · Saldo a favor: <b>${dinero(usuario.saldo_a_favor)}</b>`
+        : '';
+
       $('#carrito-cuenta').innerHTML = usuario
-        ? `<span aria-hidden="true">👤</span> Pedido a nombre de <b>${escapar(usuario.nombre)}</b>`
+        ? `<span aria-hidden="true">👤</span> Pedido a nombre de <b>${escapar(usuario.nombre)}</b>${usuario.es_miembro_plus ? ' · <b>⭐ Plus</b>' : ''}${badgeSaldo}`
         : `Para finalizar tu compra te pediremos <button type="button" class="link" data-abrir-cuenta>iniciar sesión o crear una cuenta</button>.`;
     }
 
     function entrar(u, saludo){
-      usuario = { id_cliente: u.id_cliente || null, nombre: u.nombre, correo: u.correo, tel: u.tel || '' };
+      usuario = mapearClienteSesion(u);
       guardarJSON(LLAVE_SESION, usuario);
       pintarCuenta();
 
@@ -1370,6 +1518,22 @@ export default function TiendaCandy() {
     }
 
     $('#abrir-cuenta').addEventListener('click', () => abrirCuenta('entrar', false), { signal });
+
+    $('#cuenta-dropdown')?.addEventListener('click', e => {
+      const btnSec = e.target.closest('[data-cuenta-sec]');
+      if (btnSec) {
+        cerrarMenuCuenta();
+        location.hash = `#/cuenta/${btnSec.dataset.cuentaSec}`;
+        return;
+      }
+      if (e.target.closest('#dd-salir')) {
+        ejecutarCerrarSesion(false);
+        return;
+      }
+      if (e.target.closest('a')) {
+        cerrarMenuCuenta();
+      }
+    }, { signal });
 
     dlg.addEventListener('click', e => {
       if (e.target === dlg || e.target.closest('[data-cerrar-cuenta]')){ dlg.close(); return; }
@@ -1422,7 +1586,13 @@ export default function TiendaCandy() {
         clave:  d.clave,
         promos: $('#c-promos').checked
       }));
-      if (r.ok){ f.reset(); entrar(r.valor, `¡Bienvenido, ${primerNombre(r.valor.nombre)}! Tu cuenta está lista`); }
+      if (r.ok){
+        f.reset();
+        const textoBienvenida = r.valor.correo_enviado
+          ? `¡Bienvenido a la Familia Candy, ${primerNombre(r.valor.nombre)}! Revisa tu correo`
+          : `¡Bienvenido a la Familia Candy, ${primerNombre(r.valor.nombre)}!`;
+        entrar(r.valor, textoBienvenida);
+      }
     }, { signal });
 
     $('#form-recuperar').addEventListener('submit', async e => {
@@ -1439,31 +1609,54 @@ export default function TiendaCandy() {
     }, { signal });
 
     $('#perfil-pedido').addEventListener('click', () => { dlg.close(); abrirCarrito(); }, { signal });
-    $('#cerrar-sesion').addEventListener('click', async () => {
-      await API.salir();
-      usuario = null;
-      try{ localStorage.removeItem(LLAVE_SESION); }catch(_){}
-      pintarCuenta();
-      dlg.close();
-      avisar('Cerraste sesión. ¡Vuelve pronto!', '👋');
-    }, { signal });
+    $('#cerrar-sesion').addEventListener('click', () => ejecutarCerrarSesion(false), { signal });
 
     (async () => {
+      await cargarConfigPlus();
       try {
-        const { data: authData } = await supabase.auth.getUser();
-        if (signal.aborted || !authData?.user) return;
-        const { data: cli } = await supabase
-          .from('tbl_clientes')
-          .select('*')
-          .eq('id_cliente', authData.user.id)
-          .maybeSingle();
-        if (signal.aborted || !cli) return;
-        usuario = {
-          id_cliente: cli.id_cliente,
-          nombre: cli.nombre_completo,
-          correo: cli.correo,
-          tel: cli.telefono || ''
-        };
+        const { data: sessData } = await supabase.auth.getSession();
+        if (signal.aborted) return;
+
+        const token = sessData?.session?.access_token;
+        if (!token) {
+          if (usuario) {
+            usuario = null;
+            try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+            pintarCuenta();
+            if (location.hash.startsWith('#/cuenta')) {
+              location.hash = '#/';
+            }
+          }
+          const qs = new URLSearchParams(window.location.search);
+          const vista = qs.get('cuenta');
+          if (vista === 'entrar' || vista === 'crear') {
+            window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+            setTimeout(() => abrirCuenta(vista, false), 120);
+          }
+          return;
+        }
+
+        const res = await fetch('/api/clientes/perfil', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store'
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (signal.aborted) return;
+
+        if (!res.ok || !payload.cliente) {
+          if (res.status === 401 || res.status === 403) {
+            await supabase.auth.signOut();
+            usuario = null;
+            try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+            pintarCuenta();
+            if (location.hash.startsWith('#/cuenta')) {
+              location.hash = '#/';
+            }
+          }
+          return;
+        }
+
+        usuario = mapearClienteSesion(payload.cliente);
         guardarJSON(LLAVE_SESION, usuario);
         pintarCuenta();
       } catch (_) {}
@@ -1564,10 +1757,13 @@ export default function TiendaCandy() {
 
       const { folio, codigo_qr } = generarFolioYQR();
       const turno_surtido = calcularTurnoSurtido();
+      const cubiertoConSaldo = resumen.aPagar <= 0 && resumen.saldoAplicado > 0;
+      const metodoFinal = cubiertoConSaldo ? 'saldo_a_favor' : metodo;
+      const estadoPagoFinal = (cubiertoConSaldo || metodo === 'tarjeta') ? 'pagado' : 'pendiente';
 
-      const numLimpio = tarjeta ? soloDigitos(tarjeta.num) : '';
-      const marca = tarjeta ? marcaTarjeta(numLimpio) : null;
-      const ultimos = tarjeta ? numLimpio.slice(-4) : null;
+      const numLimpio = !cubiertoConSaldo && tarjeta ? soloDigitos(tarjeta.num) : '';
+      const marca = !cubiertoConSaldo && tarjeta ? marcaTarjeta(numLimpio) : null;
+      const ultimos = !cubiertoConSaldo && tarjeta ? numLimpio.slice(-4) : null;
 
       const { data: pedidoCreado, error: errPedido } = await supabase
         .from('tbl_pedidos')
@@ -1584,12 +1780,15 @@ export default function TiendaCandy() {
           direccion_colonia: cliente.tipo === 'domicilio' ? cliente.colonia : null,
           direccion_cp: cliente.tipo === 'domicilio' ? cliente.cp : null,
           direccion_referencias: cliente.tipo === 'domicilio' ? (cliente.ref || null) : null,
-          metodo_pago: metodo,
-          estado_pago: metodo === 'tarjeta' ? 'pagado' : 'pendiente',
+          metodo_pago: metodoFinal,
+          estado_pago: estadoPagoFinal,
           tarjeta_marca: marca,
           tarjeta_ultimos4: ultimos,
           subtotal: resumen.subtotal,
           descuento_mayoreo: resumen.descuento,
+          descuento_plus: resumen.descuentoPlus || 0,
+          envio_gratis_plus: Boolean(resumen.aplicaEnvioGratisPlus),
+          saldo_aplicado: resumen.saldoAplicado || 0,
           costo_envio: resumen.envio,
           total: resumen.aPagar,
           estado_pedido: 'recibido',
@@ -1624,26 +1823,89 @@ export default function TiendaCandy() {
         throw new Error('Tu pedido se creó pero hubo un problema guardando el detalle: ' + errDetalle.message);
       }
 
+      let subioAPlus = false;
+
       if (usuario.id_cliente) {
+        const saldoAnterior = Number(usuario.saldo_a_favor || 0);
+        const nuevoSaldo = resumen.saldoAplicado > 0
+          ? Number(Math.max(0, saldoAnterior - resumen.saldoAplicado).toFixed(2))
+          : saldoAnterior;
+
+        const updateCliente = { telefono: cliente.tel };
+        if (cliente.tipo === 'domicilio') {
+          updateCliente.direccion_calle = cliente.calle;
+          updateCliente.direccion_colonia = cliente.colonia;
+          updateCliente.direccion_cp = cliente.cp;
+          updateCliente.direccion_referencias = cliente.ref || null;
+        } else {
+          updateCliente.sucursal_preferida = cliente.sucursal;
+        }
+        if (resumen.saldoAplicado > 0) {
+          updateCliente.saldo_a_favor = nuevoSaldo;
+        }
+
+        if (!usuario.es_miembro_plus) {
+          const { data: historial } = await supabase
+            .from('tbl_pedidos')
+            .select('total, saldo_aplicado, estado_pedido')
+            .eq('id_cliente', usuario.id_cliente);
+
+          const validos = (historial || []).filter(p => {
+            const est = String(p.estado_pedido || '').toLowerCase();
+            return est !== 'cancelado' && est !== 'rechazado';
+          });
+          const totalCompras = validos.length;
+          const montoAcum = validos.reduce(
+            (acc, p) => acc + Number(p.total || 0) + Number(p.saldo_aplicado || 0),
+            0
+          );
+
+          if (
+            totalCompras >= Number(configPlus.plus_min_pedidos || 10) &&
+            montoAcum >= Number(configPlus.plus_min_monto || 5000)
+          ) {
+            updateCliente.es_miembro_plus = true;
+            subioAPlus = true;
+          }
+        }
+
         await supabase
           .from('tbl_clientes')
-          .update({
-            telefono: cliente.tel,
-            direccion_calle: cliente.tipo === 'domicilio' ? cliente.calle : undefined,
-            direccion_colonia: cliente.tipo === 'domicilio' ? cliente.colonia : undefined,
-            direccion_cp: cliente.tipo === 'domicilio' ? cliente.cp : undefined,
-            direccion_referencias: cliente.tipo === 'domicilio' ? cliente.ref : undefined,
-            sucursal_preferida: cliente.tipo === 'sucursal' ? cliente.sucursal : undefined
-          })
+          .update(updateCliente)
           .eq('id_cliente', usuario.id_cliente);
+
+        if (resumen.saldoAplicado > 0) {
+          await supabase.from('tbl_movimientos_saldo').insert([{
+            id_cliente: usuario.id_cliente,
+            tipo: 'cargo',
+            motivo: 'uso_en_pedido',
+            descripcion: `Aplicado en pedido web ${folio}`,
+            monto: resumen.saldoAplicado,
+            saldo_anterior: saldoAnterior,
+            saldo_nuevo: nuevoSaldo,
+            folio_pedido: folio,
+            registrado_por: 'Cliente Web'
+          }]);
+        }
+
+        usuario = {
+          ...usuario,
+          tel: cliente.tel,
+          saldo_a_favor: nuevoSaldo,
+          es_miembro_plus: usuario.es_miembro_plus || subioAPlus
+        };
+        guardarJSON(LLAVE_SESION, usuario);
+        pintarCuenta();
       }
 
       return {
         folio: pedidoCreado.folio,
         codigo_qr: pedidoCreado.codigo_qr,
         turno_surtido,
+        metodoFinal,
         marca,
-        ultimos
+        ultimos,
+        subioAPlus
       };
     }
 
@@ -1655,8 +1917,39 @@ export default function TiendaCandy() {
 
     function cuentas(){
       const t = totales();
-      const envio = tipoEntrega() === 'sucursal' ? 0 : CONFIG.costoEnvio;
-      return { ...t, envio, aPagar: Number((t.total + envio).toFixed(2)) };
+      const esPlus = Boolean(usuario?.es_miembro_plus);
+      const pctPlus = esPlus ? Number(configPlus.plus_descuento_pct || 0) : 0;
+      const descuentoPlus = pctPlus > 0 ? Number((t.total * (pctPlus / 100)).toFixed(2)) : 0;
+      const baseTrasPlus = Number(Math.max(0, t.total - descuentoPlus).toFixed(2));
+
+      const esDomicilio = tipoEntrega() === 'domicilio';
+      const aplicaEnvioGratisPlus =
+        esDomicilio &&
+        esPlus &&
+        Boolean(configPlus.plus_envio_gratis) &&
+        baseTrasPlus >= Number(configPlus.plus_envio_gratis_minimo || 0);
+
+      const envio = !esDomicilio || aplicaEnvioGratisPlus ? 0 : CONFIG.costoEnvio;
+      const totalAntesSaldo = Number((baseTrasPlus + envio).toFixed(2));
+
+      const saldoDisponible = Math.max(0, Number(usuario?.saldo_a_favor || 0));
+      const usarSaldo = Boolean($('#p-usar-saldo')?.checked) && saldoDisponible > 0;
+      const saldoAplicado = usarSaldo ? Number(Math.min(saldoDisponible, totalAntesSaldo).toFixed(2)) : 0;
+      const aPagar = Number(Math.max(0, totalAntesSaldo - saldoAplicado).toFixed(2));
+
+      return {
+        ...t,
+        esPlus,
+        pctPlus,
+        descuentoPlus,
+        aplicaEnvioGratisPlus,
+        envio,
+        totalAntesSaldo,
+        saldoDisponible,
+        usarSaldo,
+        saldoAplicado,
+        aPagar
+      };
     }
 
     function pintarResumen(){
@@ -1671,19 +1964,58 @@ export default function TiendaCandy() {
       $('#pr-sub').textContent       = dinero(c.subtotal);
       $('#pr-off').textContent       = '−' + dinero(c.descuento);
       $('#pr-fila-off').hidden       = !c.hayDescuento;
-      $('#pr-envio').textContent     = c.envio ? dinero(c.envio) : 'Gratis';
+
+      if ($('#pr-fila-plus')) {
+        $('#pr-fila-plus').hidden = !(c.descuentoPlus > 0);
+        $('#pr-plus-lbl').textContent = `Descuento Miembro Plus (${c.pctPlus}%)`;
+        $('#pr-plus').textContent = '−' + dinero(c.descuentoPlus);
+      }
+
+      if ($('#pr-fila-saldo')) {
+        $('#pr-fila-saldo').hidden = !(c.saldoAplicado > 0);
+        $('#pr-saldo').textContent = '−' + dinero(c.saldoAplicado);
+      }
+
+      $('#pr-envio').textContent = c.envio
+        ? dinero(c.envio)
+        : (c.aplicaEnvioGratisPlus ? 'Gratis (Plus)' : 'Gratis');
       $('#pr-envio').classList.toggle('gratis', !c.envio);
       $('#pr-total').textContent     = dinero(c.aPagar);
       $('#pr-total-sum').textContent = dinero(c.aPagar);
-      $('#op-envio-txt').textContent = `${dinero(CONFIG.costoEnvio)} · ciudad de Puebla`;
+
+      if (c.esPlus && configPlus.plus_envio_gratis) {
+        $('#op-envio-txt').textContent =
+          `Gratis Miembro Plus desde ${dinero(configPlus.plus_envio_gratis_minimo)} · si no, ${dinero(CONFIG.costoEnvio)}`;
+      } else {
+        $('#op-envio-txt').textContent = `${dinero(CONFIG.costoEnvio)} · ciudad de Puebla`;
+      }
+
+      pintarBloqueSaldo(c);
       pintarBotonPago();
+    }
+
+    function pintarBloqueSaldo(c) {
+      const bloque = $('#bloque-saldo-favor');
+      if (!bloque) return;
+      bloque.hidden = !(c.saldoDisponible > 0);
+      if (c.saldoDisponible > 0) {
+        $('#p-saldo-disp').textContent = dinero(c.saldoDisponible);
+        $('#p-saldo-nota').textContent = c.usarSaldo
+          ? `Se descontarán ${dinero(c.saldoAplicado)} de tu pedido.`
+          : 'Activa esta casilla para aplicarlo a tu compra actual.';
+      }
     }
 
     function pintarBotonPago(){
       const btn = $('#pago-btn');
       if (btn.disabled) return;
+      const c = cuentas();
+      if (c.aPagar <= 0 && c.saldoAplicado > 0) {
+        btn.textContent = 'Confirmar pedido con Saldo a Favor';
+        return;
+      }
       btn.textContent = metodoPago() === 'tarjeta'
-        ? `Pagar ${dinero(cuentas().aPagar)}`
+        ? `Pagar ${dinero(c.aPagar)}`
         : 'Confirmar pedido';
     }
 
@@ -1710,10 +2042,15 @@ export default function TiendaCandy() {
     }
 
     function pintarMetodo(){
+      const c = cuentas();
+      const cubierto100 = c.aPagar <= 0 && c.saldoAplicado > 0;
+      if ($('#bloque-metodos-pago')) $('#bloque-metodos-pago').hidden = cubierto100;
+      if ($('#info-saldo-total')) $('#info-saldo-total').hidden = !cubierto100;
+
       const m = metodoPago();
-      $('#bloque-tarjeta').hidden = m !== 'tarjeta';
-      $('#info-spei').hidden      = m !== 'spei';
-      $('#info-efectivo').hidden  = m !== 'efectivo';
+      $('#bloque-tarjeta').hidden = cubierto100 || m !== 'tarjeta';
+      $('#info-spei').hidden      = cubierto100 || m !== 'spei';
+      $('#info-efectivo').hidden  = cubierto100 || m !== 'efectivo';
       pintarBotonPago();
     }
 
@@ -1743,11 +2080,10 @@ export default function TiendaCandy() {
       }
     }
 
-    function abrirPago(){
+    async function abrirPago(){
       const t = totales();
       if (t.piezas === 0){ avisar('Tu pedido está vacío', '🛒'); return; }
 
-      // Candado obligatorio: iniciar sesión o registrarse antes de finalizar la compra
       if (!usuario) {
         pendienteIrAPago = true;
         registrarMetricaWeb(supabase, {
@@ -1760,6 +2096,35 @@ export default function TiendaCandy() {
         abrirCuenta('entrar', true);
         return;
       }
+
+      if (usuario.id_cliente) {
+        try {
+          const [{ data: cliFresh }] = await Promise.all([
+            supabase
+              .from('tbl_clientes')
+              .select('saldo_a_favor, es_miembro_plus, tipo_cliente, activo')
+              .eq('id_cliente', usuario.id_cliente)
+              .maybeSingle(),
+            cargarConfigPlus()
+          ]);
+          if (cliFresh) {
+            if (cliFresh.activo === false) {
+              avisar('Tu cuenta fue desactivada. Contáctanos por WhatsApp.', '⚠️');
+              return;
+            }
+            usuario = {
+              ...usuario,
+              saldo_a_favor: Number(cliFresh.saldo_a_favor || 0),
+              es_miembro_plus: Boolean(cliFresh.es_miembro_plus),
+              tipo_cliente: cliFresh.tipo_cliente || usuario.tipo_cliente
+            };
+            guardarJSON(LLAVE_SESION, usuario);
+            pintarCuenta();
+          }
+        } catch (_) {}
+      }
+
+      if ($('#p-usar-saldo')) $('#p-usar-saldo').checked = false;
 
       registrarMetricaWeb(supabase, {
         tipo_evento: 'inicio_checkout',
@@ -1787,6 +2152,10 @@ export default function TiendaCandy() {
         if (!$('#pago-btn').disabled) dlgPago.close();
         return;
       }
+      if (e.target.closest('a[href^="#/cuenta"]')) {
+        dlgPago.close();
+        return;
+      }
       const ir = e.target.closest('[data-paso-ir]');
       if (ir) irPaso(+ir.dataset.pasoIr);
     }, { signal });
@@ -1796,6 +2165,10 @@ export default function TiendaCandy() {
     dlgPago.addEventListener('change', e => {
       if (e.target.name === 'entrega') pintarEntrega();
       if (e.target.name === 'metodo')  pintarMetodo();
+      if (e.target.id === 'p-usar-saldo') {
+        pintarResumen();
+        pintarMetodo();
+      }
     }, { signal });
 
     dlgPago.addEventListener('input', e => {
@@ -1836,8 +2209,8 @@ export default function TiendaCandy() {
         : 'Solo disponible si recoges en sucursal';
       $('#info-efectivo').textContent =
         `Apartamos tu pedido y lo pagas en la sucursal ${entregaActual.sucursal} al recogerlo.`;
-      pintarMetodo();
       pintarResumen();
+      pintarMetodo();
       irPaso(2);
     }, { signal });
 
@@ -1882,15 +2255,18 @@ export default function TiendaCandy() {
     $('#pago-metodo').addEventListener('submit', async e => {
       e.preventDefault();
       const f = e.currentTarget;
-      const metodo = metodoPago();
-      const d = validar(f); if (!d) return;
       const c = cuentas();
+      const cubierto100 = c.aPagar <= 0 && c.saldoAplicado > 0;
+      const metodo = cubierto100 ? 'saldo_a_favor' : metodoPago();
+      const d = validar(f); if (!d) return;
 
       const datos = {
         cliente: entregaActual,
         metodo,
         resumen: c,
-        tarjeta: metodo === 'tarjeta' ? { num: d.num, titular: d.titular, venc: d.venc, cvv: d.cvv } : null
+        tarjeta: !cubierto100 && metodo === 'tarjeta'
+          ? { num: d.num, titular: d.titular, venc: d.venc, cvv: d.cvv }
+          : null
       };
 
       const r = await conEspera(f, () => enviarPedido(datos));
@@ -1902,7 +2278,7 @@ export default function TiendaCandy() {
       terminar(r.valor, metodo, c);
     }, { signal });
 
-    function terminar({ folio, codigo_qr, turno_surtido, marca, ultimos }, metodo, c){
+    function terminar({ folio, codigo_qr, turno_surtido, metodoFinal, marca, ultimos, subioAPlus }, metodo, c){
       const ent = entregaActual;
       guardarJSON(LLAVE_ENTREGA, { ...ent });
 
@@ -1913,10 +2289,13 @@ export default function TiendaCandy() {
       $('#listo-t').textContent = `¡Gracias, ${primerNombre(ent.nombre)}!`;
       $('#listo-folio').textContent = folio;
 
+      const mFinal = metodoFinal || metodo;
       let pagoHtml = '';
-      if (metodo === 'tarjeta'){
+      if (mFinal === 'saldo_a_favor') {
+        pagoHtml = `<p><span aria-hidden="true">💰</span><span>Cubriste el total de tu pedido usando <b>${dinero(c.saldoAplicado)}</b> de tu <b>Saldo a Favor</b>.</span></p>`;
+      } else if (mFinal === 'tarjeta'){
         pagoHtml = `<p><span aria-hidden="true">💳</span><span>Cobramos <b>${dinero(c.aPagar)}</b> a tu ${escapar(NOMBRE_MARCA[marca] || 'tarjeta')}${ultimos ? ` terminación <b>${escapar(ultimos)}</b>` : ''}.</span></p>`;
-      } else if (metodo === 'spei'){
+      } else if (mFinal === 'spei'){
         pagoHtml = `<div class="spei">
           <p class="spei__t">Transfiere <b>${dinero(c.aPagar)}</b> en las próximas 24 horas:</p>
           <dl>
@@ -1930,15 +2309,23 @@ export default function TiendaCandy() {
         pagoHtml = `<p><span aria-hidden="true">💵</span><span>Pagas <b>${dinero(c.aPagar)}</b> en efectivo al recoger en la sucursal.</span></p>`;
       }
 
+      const saldoParcialHtml = c.saldoAplicado > 0 && mFinal !== 'saldo_a_favor'
+        ? `<p><span aria-hidden="true">💰</span><span>Se descontaron <b>${dinero(c.saldoAplicado)}</b> de tu Saldo a Favor.</span></p>`
+        : '';
+
+      const plusNuevoHtml = subioAPlus
+        ? `<p><span aria-hidden="true">⭐</span><span><b>¡Felicidades! Alcanzaste el nivel Miembro Plus.</b> Consulta tu tarjeta digital y beneficios en <a href="#/cuenta/plus" class="link">Candy Plus</a>.</span></p>`
+        : '';
+
       const entregaHtml = ent.tipo === 'sucursal'
-        ? `<p><span aria-hidden="true">🏪</span><span>Recógelo en la sucursal <b>${escapar(ent.sucursal)}</b> presentando tu código de entrega <b>${escapar(codigo_qr)}</b>.</span></p>`
+        ? `<p><span aria-hidden="true">🏪</span><span>Recógelo en la sucursal <b>${escapar(ent.sucursal)}</b> presentando tu código de entrega <b>${escapar(codigo_qr)}</b> (también disponible en <a href="#/cuenta/pedidos" class="link">Mis Pedidos</a>).</span></p>`
         : `<p><span aria-hidden="true">🚚</span><span>Lo llevamos a <b>${escapar(ent.calle)}, ${escapar(ent.colonia)}</b>.</span></p>`;
 
       const corteHtml = turno_surtido === 'siguiente_dia'
         ? `<p><span aria-hidden="true">🕓</span><span>Tu pedido entró después del corte de las <b>4:30 PM</b>, por lo que se surtirá a primera hora del <b>siguiente día hábil</b>.</span></p>`
         : `<p><span aria-hidden="true">⚡</span><span>Tu pedido entró antes del corte de las <b>4:30 PM</b> y ya está en cola de surtido de hoy.</span></p>`;
 
-      $('#listo-detalle').innerHTML = pagoHtml + entregaHtml + corteHtml +
+      $('#listo-detalle').innerHTML = pagoHtml + saldoParcialHtml + plusNuevoHtml + entregaHtml + corteHtml +
         `<p class="listo__correo">Te mandamos la confirmación a <b>${escapar(ent.correo)}</b>.</p>`;
       $('#listo-ayuda').href = waLink(`¡Hola! 👋 Tengo una duda con mi pedido ${folio}.`);
 
@@ -2159,6 +2546,30 @@ export default function TiendaCandy() {
     pintarCarrito();
     pintarCuenta();
 
+    const qsInicial = new URLSearchParams(window.location.search);
+    const vistaCuentaInicial = qsInicial.get('cuenta');
+    const catInicial = qsInicial.get('cat');
+    const qInicial = qsInicial.get('q');
+    const ofertaInicial = qsInicial.get('oferta');
+    const abrirInicial = qsInicial.get('abrir');
+
+    if (catInicial) filtro.cat = catInicial;
+    if (qInicial) {
+      filtro.texto = qInicial;
+      if ($('#q')) $('#q').value = qInicial;
+    }
+    if (ofertaInicial === '1') filtro.oferta = true;
+
+    if (catInicial || qInicial || ofertaInicial || abrirInicial || vistaCuentaInicial) {
+      window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+    }
+
+    if (!usuario && (vistaCuentaInicial === 'entrar' || vistaCuentaInicial === 'crear')) {
+      setTimeout(() => abrirCuenta(vistaCuentaInicial, false), 150);
+    } else if (abrirInicial === 'carrito') {
+      setTimeout(() => abrirCarrito(), 150);
+    }
+
     try{
       const g = JSON.parse(localStorage.getItem(LLAVE_PINATA)||'{}');
       Object.entries(g).forEach(([id,c])=>{ if(PRODUCTOS.some(p=>p.id===id)&&c>0) pinata[id]=c; });
@@ -2281,11 +2692,54 @@ export default function TiendaCandy() {
               <span className="acc__txt"><small>¿Dudas?</small><b>Escríbenos</b></span>
             </a>
 
-            <button className="acc" id="abrir-cuenta" aria-haspopup="dialog" aria-label="Iniciar sesión o crear cuenta">
-              <svg className="ico-user" id="cuenta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 100-10 5 5 0 000 10zm0 2c-4.4 0-8 2.24-8 5v3h16v-3c0-2.76-3.6-5-8-5z"/></svg>
-              <span className="acc__avatar" id="cuenta-avatar" aria-hidden="true" hidden></span>
-              <span className="acc__txt"><small id="cuenta-saludo">Hola, inicia sesión</small><b>Mi cuenta</b></span>
-            </button>
+            <div className="cuenta-menu-wrap" style={{ position: 'relative' }}>
+              <button
+                className="acc"
+                id="abrir-cuenta"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Iniciar sesión o crear cuenta"
+              >
+                <svg className="ico-user" id="cuenta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 100-10 5 5 0 000 10zm0 2c-4.4 0-8 2.24-8 5v3h16v-3c0-2.76-3.6-5-8-5z"/></svg>
+                <span className="acc__avatar" id="cuenta-avatar" aria-hidden="true" hidden></span>
+                <span className="acc__txt"><small id="cuenta-saludo">Hola, inicia sesión</small><b>Mi cuenta</b></span>
+              </button>
+
+              <div className="cuenta-dd" id="cuenta-dropdown" role="menu" hidden>
+                <button type="button" className="cuenta-dd__it" data-cuenta-sec="pedidos" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><polyline points="3.27 6.96 12 12.01 20.73 6.96" /><line x1="12" y1="22.08" x2="12" y2="12" /></svg>
+                  <span>Pedidos</span>
+                </button>
+
+                <button type="button" className="cuenta-dd__it" data-cuenta-sec="plus" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" /></svg>
+                  <span>Candy Plus</span>
+                </button>
+
+                <button type="button" className="cuenta-dd__it" data-cuenta-sec="saldo" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="5" width="20" height="14" rx="2.5" /><path d="M16 10h6v4h-6a2 2 0 0 1 0-4z" /></svg>
+                  <span>Saldo a Favor</span>
+                  <b id="dd-saldo-txt" className="cuenta-dd__saldo">$0.00</b>
+                </button>
+
+                <button type="button" className="cuenta-dd__it" data-cuenta-sec="inicio" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
+                  <span>Mi cuenta</span>
+                </button>
+
+                <a id="wa-dd-ayuda" className="cuenta-dd__it" href="#" target="_blank" rel="noopener noreferrer" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
+                  <span>Ayuda</span>
+                </a>
+
+                <div className="cuenta-dd__sep" />
+
+                <button type="button" id="dd-salir" className="cuenta-dd__it cuenta-dd__it--salir" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
+                  <span>Cerrar sesión</span>
+                </button>
+              </div>
+            </div>
 
             <button className="acc acc--cart" id="abrir-carrito">
               <span className="acc__ico" aria-hidden="true">
@@ -2619,6 +3073,27 @@ export default function TiendaCandy() {
         </div>
 
         <div id="vista-producto" hidden></div>
+
+        {seccionCuenta && (
+          <MiCuentaPanel
+            seccion={seccionCuenta}
+            onCambiarSeccion={sec => {
+              window.location.hash = `#/cuenta/${sec}`;
+            }}
+            onAgregarCarrito={(codigo, nombre, cant) => {
+              accionesCuentaRef.current.agregarAlCarrito?.(codigo, nombre, cant);
+            }}
+            onActualizarUsuario={cli => {
+              accionesCuentaRef.current.actualizarUsuario?.(cli);
+            }}
+            onCerrarSesion={silencioso => {
+              accionesCuentaRef.current.cerrarSesion?.(silencioso);
+            }}
+            onIrATienda={hashDestino => {
+              window.location.hash = hashDestino || '#/';
+            }}
+          />
+        )}
       </main>
 
       {/* PIE DE PÁGINA */}
@@ -2878,11 +3353,14 @@ export default function TiendaCandy() {
                   <div><dt>Nombre</dt><dd id="perfil-nombre"></dd></div>
                   <div><dt>Correo</dt><dd id="perfil-correo"></dd></div>
                   <div><dt>Celular</dt><dd id="perfil-tel"></dd></div>
+                  <div><dt>Membresía</dt><dd id="perfil-nivel">Cliente Menudeo</dd></div>
+                  <div><dt>Saldo a favor</dt><dd id="perfil-saldo" style={{ fontWeight: 800, color: '#007A3B' }}>$0.00</dd></div>
                 </dl>
               </div>
-              <p className="cuenta__ok">Tus datos se llenan solos cada vez que pagues un pedido.</p>
+              <p className="cuenta__ok">Consulta tu historial de pedidos, código QR de entrega, direcciones y tarjeta Plus en tu perfil.</p>
               <div className="cuenta__acciones">
-                <button type="button" className="btn btn--primario btn--bloque" id="perfil-pedido">Ver mi pedido</button>
+                <a href="#/cuenta/inicio" className="btn btn--primario btn--bloque" onClick={() => document.getElementById('cuenta')?.close()}>Ir a Mi Cuenta completa</a>
+                <button type="button" className="btn btn--secundario btn--bloque" id="perfil-pedido">Ver mi pedido</button>
                 <button type="button" className="btn btn--fantasma btn--bloque" id="cerrar-sesion">Cerrar sesión</button>
               </div>
             </div>
@@ -2925,7 +3403,9 @@ export default function TiendaCandy() {
               <div className="pr__filas">
                 <div className="fila"><span>Productos</span><span id="pr-sub"></span></div>
                 <div className="fila fila--off" id="pr-fila-off" hidden><span>Descuento 5%</span><span id="pr-off"></span></div>
+                <div className="fila fila--off" id="pr-fila-plus" hidden><span id="pr-plus-lbl">Descuento Miembro Plus</span><span id="pr-plus"></span></div>
                 <div className="fila"><span>Envío</span><span id="pr-envio"></span></div>
+                <div className="fila fila--off" id="pr-fila-saldo" hidden><span>Saldo a favor aplicado</span><span id="pr-saldo"></span></div>
                 <div className="fila fila--total"><span>Total</span><span id="pr-total"></span></div>
               </div>
             </details>
@@ -3015,7 +3495,31 @@ export default function TiendaCandy() {
 
                 <div className="pago__entrega-res" id="pago-entrega-res"></div>
 
-                <fieldset className="pago__bloque">
+                <div
+                  id="bloque-saldo-favor"
+                  hidden
+                  style={{
+                    background: '#F4EFFA',
+                    border: '1px solid #DEC8EA',
+                    borderRadius: 12,
+                    padding: '12px 14px',
+                    marginBottom: 14
+                  }}
+                >
+                  <label className="fcheck" style={{ margin: 0 }}>
+                    <input type="checkbox" id="p-usar-saldo" />
+                    <span>
+                      Usar mi <b>Saldo a Favor (<span id="p-saldo-disp">$0.00</span>)</b>
+                    </span>
+                  </label>
+                  <p id="p-saldo-nota" style={{ margin: '5px 0 0 26px', fontSize: 12, color: '#5A5363' }}></p>
+                </div>
+
+                <div className="pago__info" id="info-saldo-total" hidden>
+                  Tu Saldo a Favor cubre el 100% de este pedido. Solo haz clic en confirmar para generar tu folio.
+                </div>
+
+                <fieldset className="pago__bloque" id="bloque-metodos-pago">
                   <legend>¿Cómo quieres pagar?</legend>
                   <div className="opciones opciones--lista">
                     <label className="opcion">
@@ -3101,6 +3605,157 @@ export default function TiendaCandy() {
           </div>
         </div>
       </dialog>
+
+      <style>{`
+        .cuenta-dd {
+          position: absolute;
+          top: calc(100% + 12px);
+          right: 0;
+          width: 244px;
+          background: #FFFFFF;
+          color: #22182C;
+          border-radius: 16px;
+          border: 1px solid #EAE0F2;
+          padding: 8px;
+          box-shadow: 0 18px 42px rgba(42, 12, 62, 0.22);
+          z-index: 150;
+          transform-origin: top right;
+          animation: cuentaDdIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .cuenta-dd[hidden] { display: none; }
+        .cuenta-dd::before {
+          content: '';
+          position: absolute;
+          top: -6px;
+          right: 28px;
+          width: 12px;
+          height: 12px;
+          background: #FFFFFF;
+          border-left: 1px solid #EAE0F2;
+          border-top: 1px solid #EAE0F2;
+          transform: rotate(45deg);
+        }
+        @keyframes cuentaDdIn {
+          from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+          to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .cuenta-dd__it {
+          width: 100%;
+          border: none;
+          background: transparent;
+          color: #2E243A;
+          padding: 10px 12px;
+          border-radius: 10px;
+          font-size: 13.5px;
+          font-weight: 600;
+          text-decoration: none;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          gap: 11px;
+          text-align: left;
+          transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease;
+        }
+        .cuenta-dd__it:hover {
+          background: #FFF2F9;
+          color: #EC008C;
+          transform: translateX(2px);
+        }
+        .cuenta-dd__svg,
+        .cuenta-dd__svg * {
+          fill: none !important;
+          stroke: currentColor !important;
+          flex-shrink: 0;
+        }
+        .cuenta-dd__saldo {
+          margin-left: auto;
+          font-size: 11.5px;
+          font-weight: 800;
+          color: #007A3B;
+          background: #E8F7EF;
+          padding: 2px 8px;
+          border-radius: 99px;
+        }
+        .cuenta-dd__sep {
+          height: 1px;
+          background: #EFE7F5;
+          margin: 6px 4px;
+        }
+        .cuenta-dd__it--salir:hover {
+          background: #FFF3F1;
+          color: #C8320A;
+        }
+          #avisos {
+          position: fixed;
+          top: 96px;
+          right: 20px;
+          bottom: auto;
+          left: auto;
+          transform: none;
+          z-index: 240;
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 10px;
+          pointer-events: none;
+        }
+        #avisos .aviso {
+          position: relative;
+          overflow: hidden;
+          display: inline-flex;
+          align-items: center;
+          gap: 11px;
+          max-width: min(370px, calc(100vw - 32px));
+          padding: 12px 18px 14px;
+          border-radius: 15px;
+          background: linear-gradient(135deg, #3C1053 0%, #5B1677 100%);
+          color: #FFFFFF;
+          font-size: 13.5px;
+          font-weight: 700;
+          line-height: 1.35;
+          border: 1.5px solid rgba(254, 221, 0, 0.5);
+          box-shadow: 0 18px 36px rgba(42, 10, 62, 0.34), 0 0 0 1px rgba(236, 0, 140, 0.28);
+          pointer-events: auto;
+          animation: candyAvisoIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        #avisos .aviso > span:first-child {
+          width: 30px;
+          height: 30px;
+          border-radius: 10px;
+          background: rgba(254, 221, 0, 0.18);
+          border: 1px solid rgba(254, 221, 0, 0.42);
+          display: grid;
+          place-items: center;
+          font-size: 15px;
+          flex-shrink: 0;
+        }
+        #avisos .aviso::after {
+          content: '';
+          position: absolute;
+          left: 0;
+          bottom: 0;
+          height: 3.5px;
+          width: 100%;
+          background: linear-gradient(90deg, #FEDD00 0%, #EC008C 100%);
+          transform-origin: left;
+          animation: candyAvisoBar 2.6s linear forwards;
+        }
+        #avisos .aviso.sale {
+          animation: candyAvisoOut 0.22s ease forwards;
+        }
+        @keyframes candyAvisoIn {
+          from { opacity: 0; transform: translateX(22px) scale(0.96); }
+          to   { opacity: 1; transform: translateX(0) scale(1); }
+        }
+        @keyframes candyAvisoOut {
+          from { opacity: 1; transform: translateX(0) scale(1); }
+          to   { opacity: 0; transform: translateX(18px) scale(0.96); }
+        }
+        @keyframes candyAvisoBar {
+          from { transform: scaleX(1); }
+          to   { transform: scaleX(0); }
+        }
+      `}</style>
     </>
   );
 }

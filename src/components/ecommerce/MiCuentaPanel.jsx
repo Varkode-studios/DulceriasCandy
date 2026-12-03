@@ -1,0 +1,3227 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import { createClient } from '@/lib/supabase/client';
+
+const WHATSAPP_TIENDA = '522214349590';
+const LLAVE_ENTREGA = 'candy_entrega_v1';
+const LLAVE_PINATA = 'candy_pinata_v2';
+const LLAVE_BOLSA = 'candy_aguinaldo_v1';
+
+const SUCURSALES = [
+  { zona: 'Central de Abasto', lista: ['Corporativo Candy'] },
+  {
+    zona: 'Centro Histórico',
+    lista: [
+      '12 Poniente 114, Junior',
+      '12 Poniente 119',
+      '8 Poniente 318',
+      '10 Poniente 109',
+      '2 Norte y 8 Oriente',
+      '14 Poniente 310-B'
+    ]
+  },
+  { zona: 'Sur de Puebla', lista: ['11 Sur 9515, Club de Golf'] }
+];
+
+const REGIMENES_SAT = [
+  { value: '601', label: '601 · General de Ley Personas Morales' },
+  { value: '605', label: '605 · Sueldos y Salarios e Ingresos Asimilados' },
+  { value: '606', label: '606 · Arrendamiento' },
+  { value: '612', label: '612 · Personas Físicas con Actividades Empresariales y Profesionales' },
+  { value: '616', label: '616 · Sin obligaciones fiscales' },
+  { value: '621', label: '621 · Incorporación Fiscal' },
+  { value: '626', label: '626 · Régimen Simplificado de Confianza (RESICO)' }
+];
+
+const USOS_CFDI_SAT = [
+  { value: 'G01', label: 'G01 · Adquisición de mercancías' },
+  { value: 'G03', label: 'G03 · Gastos en general' },
+  { value: 'S01', label: 'S01 · Sin efectos fiscales' },
+  { value: 'CP01', label: 'CP01 · Pagos' }
+];
+
+const ETIQUETA_ESTADO_PEDIDO = {
+  recibido: { texto: 'Recibido', bg: '#F4EFFA', color: '#3C1053', paso: 1 },
+  en_surtido: { texto: 'En surtido', bg: '#FEF3C7', color: '#92400E', paso: 2 },
+  listo_recoger: { texto: 'Listo para recoger', bg: '#E0F2FE', color: '#0369A1', paso: 3 },
+  en_camino: { texto: 'En camino', bg: '#E0F2FE', color: '#0369A1', paso: 3 },
+  entregado: { texto: 'Entregado', bg: '#E8F7EF', color: '#007A3B', paso: 4 },
+  completado: { texto: 'Completado', bg: '#E8F7EF', color: '#007A3B', paso: 4 },
+  cancelado: { texto: 'Cancelado', bg: '#FDECE8', color: '#C8320A', paso: 0 },
+  rechazado: { texto: 'Rechazado', bg: '#FDECE8', color: '#C8320A', paso: 0 }
+};
+
+const ETIQUETA_MOTIVO_SALDO = {
+  garantia_24h: 'Garantía por producto dañado (24 h)',
+  producto_agotado: 'Bonificación por producto agotado',
+  ajuste_manual: 'Abono / ajuste administrativo',
+  uso_en_pedido: 'Aplicado en compra web'
+};
+
+const NOMBRES_SECCION = {
+  inicio: 'Inicio',
+  pedidos: 'Pedidos',
+  plus: 'Candy Plus',
+  saldo: 'Saldo a Favor',
+  mensajes: 'Mensajes',
+  reordenar: 'Volver a pedir',
+  listas: 'Piñata y aguinaldos',
+  config_inicio: 'Configuración de la cuenta',
+  contacto: 'Información de contacto y contraseña',
+  direcciones: 'Direcciones y sucursal',
+  facturacion: 'Facturación y autofactura',
+  pagos: 'Pago y Saldo a Favor',
+  comunicaciones: 'Comunicaciones y promociones'
+};
+
+function dineroMX(n) {
+  return '$' + Number(n || 0).toLocaleString('es-MX', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+}
+
+function formatoFecha(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('es-MX', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function formatoFechaLarga(iso) {
+  if (!iso) return 'Fecha reciente';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return 'Fecha reciente';
+  return d.toLocaleDateString('es-MX', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long'
+  });
+}
+
+function soloDigitos(v) {
+  return String(v || '').replace(/\D/g, '');
+}
+
+function telEnmascarado(tel) {
+  const d = soloDigitos(tel);
+  if (d.length < 4) return 'Sin celular registrado';
+  return `(xxx)-xxx-${d.slice(-4)}`;
+}
+
+function waLink(msg) {
+  return `https://wa.me/${WHATSAPP_TIENDA}?text=${encodeURIComponent(msg)}`;
+}
+
+function codigoSocioMembresia(uuid = '') {
+  const limpio = String(uuid || '').replace(/[^a-f0-9]/gi, '').toUpperCase();
+  const base = (limpio + '74195208').slice(0, 8);
+  return `CANDY-${base.slice(0, 4)}-${base.slice(4, 8)}`;
+}
+
+function miembroDesde(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  if (isNaN(d.getTime())) return '2026';
+  return d.toLocaleDateString('es-MX', { month: 'short', year: 'numeric' }).toUpperCase();
+}
+
+function resolverImg(url) {
+  if (!url) return '/img/ICONO.png';
+  if (url.startsWith('http') || url.startsWith('data:') || url.startsWith('/')) return url;
+  return `/${url}`;
+}
+
+function Icono({ name, size = 18 }) {
+  const props = {
+    className: 'wmc-svg',
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: '1.85',
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': 'true'
+  };
+
+  switch (name) {
+    case 'user':
+      return <svg {...props}><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>;
+    case 'bag':
+      return <svg {...props}><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" /><line x1="3" y1="6" x2="21" y2="6" /><path d="M16 10a4 4 0 0 1-8 0" /></svg>;
+    case 'box':
+      return <svg {...props}><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><polyline points="3.27 6.96 12 12.01 20.73 6.96" /><line x1="12" y1="22.08" x2="12" y2="12" /></svg>;
+    case 'star':
+      return <svg {...props}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" /></svg>;
+    case 'wallet':
+      return <svg {...props}><rect x="2" y="5" width="20" height="14" rx="2.5" /><path d="M16 10h6v4h-6a2 2 0 0 1 0-4z" /></svg>;
+    case 'mail':
+      return <svg {...props}><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" /><polyline points="22,6 12,13 2,6" /></svg>;
+    case 'gear':
+      return <svg {...props}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>;
+    case 'pin':
+      return <svg {...props}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>;
+    case 'card':
+      return <svg {...props}><rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" /></svg>;
+    case 'file':
+      return <svg {...props}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>;
+    case 'bell':
+      return <svg {...props}><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>;
+    case 'repeat':
+      return <svg {...props}><polyline points="17 1 21 5 17 9" /><path d="M3 11V9a4 4 0 0 1 4-4h14" /><polyline points="7 23 3 19 7 15" /><path d="M21 13v2a4 4 0 0 1-4 4H3" /></svg>;
+    case 'truck':
+      return <svg {...props}><rect x="1" y="3" width="15" height="13" /><polygon points="16 8 20 8 23 11 23 16 16 16 16 8" /><circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" /></svg>;
+    case 'tag':
+      return <svg {...props}><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><line x1="7" y1="7" x2="7.01" y2="7" /></svg>;
+    case 'gift':
+      return <svg {...props}><polyline points="20 12 20 22 4 22 4 12" /><rect x="2" y="7" width="20" height="5" /><line x1="12" y1="22" x2="12" y2="7" /><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" /><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" /></svg>;
+    case 'lock':
+      return <svg {...props}><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>;
+    case 'logout':
+      return <svg {...props}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>;
+    case 'chevron-right':
+      return <svg {...props}><polyline points="9 18 15 12 9 6" /></svg>;
+    case 'chevron-down':
+      return <svg {...props}><polyline points="6 9 12 15 18 9" /></svg>;
+    case 'search':
+      return <svg {...props}><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>;
+    case 'qr':
+      return <svg {...props}><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 19v2" /></svg>;
+    case 'shield':
+      return <svg {...props}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>;
+    case 'check':
+      return <svg {...props}><polyline points="20 6 9 17 4 12" /></svg>;
+    default:
+      return null;
+  }
+}
+
+export default function MiCuentaPanel({
+  seccion = 'inicio',
+  onCambiarSeccion,
+  onAgregarCarrito,
+  onActualizarUsuario,
+  onCerrarSesion,
+  onIrATienda
+}) {
+  const supabase = useMemo(() => createClient(), []);
+  const seccionActiva = NOMBRES_SECCION[seccion] ? seccion : 'inicio';
+
+  const [cargando, setCargando] = useState(true);
+  const [cliente, setCliente] = useState(null);
+  const [pedidos, setPedidos] = useState([]);
+  const [detallesPorPedido, setDetallesPorPedido] = useState({});
+  const [movimientosSaldo, setMovimientosSaldo] = useState([]);
+  const [catalogoStock, setCatalogoStock] = useState([]);
+  const [facturas, setFacturas] = useState([]);
+  const [mensajesLeidos, setMensajesLeidos] = useState([]);
+  const [configPlus, setConfigPlus] = useState({
+    plus_min_pedidos: 10,
+    plus_min_monto: 5000,
+    plus_envio_gratis: true,
+    plus_envio_gratis_minimo: 400,
+    plus_descuento_pct: 0
+  });
+
+  const [resumenListas, setResumenListas] = useState({ pinataPiezas: 0, bolsaPiezas: 0, nBolsas: 20 });
+  const [grupoCuentaAbierto, setGrupoCuentaAbierto] = useState(true);
+  const [grupoConfigAbierto, setGrupoConfigAbierto] = useState(true);
+
+  const [busquedaPedidos, setBusquedaPedidos] = useState('');
+  const [filtroPedidos, setFiltroPedidos] = useState('todo');
+  const [pedidoExpandido, setPedidoExpandido] = useState(null);
+  const [pedidoQR, setPedidoQR] = useState(null);
+  const [cerrandoQR, setCerrandoQR] = useState(false);
+  const [reordenModal, setReordenModal] = useState(null); // { folio, agregados: [], agotados: [{ nombre, recomendaciones: [] }] }
+  const [facturaVista, setFacturaVista] = useState(null);
+  const [aviso, setAviso] = useState(null);
+
+  // Formularios
+  const [formPerfil, setFormPerfil] = useState({
+    nombre_completo: '',
+    telefono: '',
+    acepta_promos_wa: false
+  });
+  const [formDir, setFormDir] = useState({
+    direccion_calle: '',
+    direccion_colonia: '',
+    direccion_cp: '',
+    direccion_referencias: '',
+    sucursal_preferida: 'Corporativo Candy'
+  });
+  const [formFiscal, setFormFiscal] = useState({
+    rfc: '',
+    razon_social: '',
+    regimen_fiscal: '612',
+    uso_cfdi: 'G03',
+    cp_fiscal: '',
+    correo_facturacion: ''
+  });
+  const [folioAutofactura, setFolioAutofactura] = useState('');
+  const [facturandoId, setFacturandoId] = useState(null);
+  const [formClave, setFormClave] = useState({ nueva: '', confirmar: '' });
+  const [verNuevaClave, setVerNuevaClave] = useState(false);
+  const [verConfClave, setVerConfClave] = useState(false);
+  const [guardandoPerfil, setGuardandoPerfil] = useState(false);
+  const [guardandoDir, setGuardandoDir] = useState(false);
+  const [guardandoFiscal, setGuardandoFiscal] = useState(false);
+  const [guardandoClave, setGuardandoClave] = useState(false);
+
+  function mostrarAviso(titulo, mensaje = '', tipo = 'exito') {
+    const id = Date.now();
+    setAviso({ id, titulo, mensaje, tipo, saliendo: false });
+    setTimeout(() => {
+      setAviso(prev => (prev?.id === id ? { ...prev, saliendo: true } : prev));
+    }, 3400);
+    setTimeout(() => {
+      setAviso(prev => (prev?.id === id ? null : prev));
+    }, 3650);
+  }
+
+  function leerListasLocales() {
+    try {
+      const pin = JSON.parse(localStorage.getItem(LLAVE_PINATA) || '{}');
+      const pinPzas = Object.values(pin).reduce((a, b) => a + (Number(b) > 0 ? Number(b) : 0), 0);
+      const bol = JSON.parse(localStorage.getItem(LLAVE_BOLSA) || '{}');
+      const bolPzas = Object.values(bol.items || {}).reduce((a, b) => a + (Number(b) > 0 ? Number(b) : 0), 0);
+      setResumenListas({ pinataPiezas: pinPzas, bolsaPiezas: bolPzas, nBolsas: Number(bol.n || 20) });
+    } catch (_) {}
+  }
+
+  async function obtenerTokenActivo() {
+    const { data: sessData } = await supabase.auth.getSession();
+    if (sessData?.session?.access_token) return sessData.session.access_token;
+    const { data: refData } = await supabase.auth.refreshSession();
+    return refData?.session?.access_token || null;
+  }
+
+  useEffect(() => {
+    leerListasLocales();
+    let cancelado = false;
+
+    async function cargar() {
+      setCargando(true);
+      try {
+        const token = await obtenerTokenActivo();
+        if (cancelado) return;
+
+        if (!token) {
+          if (onCerrarSesion) onCerrarSesion(true);
+          return;
+        }
+
+        const res = await fetch('/api/clientes/perfil', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store'
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (cancelado) return;
+
+        if (!res.ok || !payload.cliente) {
+          if (res.status === 401 || res.status === 403) {
+            if (onCerrarSesion) onCerrarSesion(true);
+          }
+          setCargando(false);
+          return;
+        }
+
+        const cliData = payload.cliente;
+        setCliente(cliData);
+        if (onActualizarUsuario) onActualizarUsuario(cliData);
+
+        try {
+          const guardados = JSON.parse(
+            localStorage.getItem(`candy_msgs_leidos_${cliData.id_cliente}`) || '[]'
+          );
+          if (Array.isArray(guardados)) setMensajesLeidos(guardados);
+        } catch (_) {}
+
+        setFormPerfil({
+          nombre_completo: cliData.nombre_completo || '',
+          telefono: cliData.telefono || '',
+          acepta_promos_wa: Boolean(cliData.acepta_promos_wa)
+        });
+        setFormDir({
+          direccion_calle: cliData.direccion_calle || '',
+          direccion_colonia: cliData.direccion_colonia || '',
+          direccion_cp: cliData.direccion_cp || '',
+          direccion_referencias: cliData.direccion_referencias || '',
+          sucursal_preferida: cliData.sucursal_preferida || 'Corporativo Candy'
+        });
+        setFormFiscal({
+          rfc: cliData.rfc || '',
+          razon_social: cliData.razon_social || '',
+          regimen_fiscal: cliData.regimen_fiscal || '612',
+          uso_cfdi: cliData.uso_cfdi || 'G03',
+          cp_fiscal: cliData.cp_fiscal || cliData.direccion_cp || '',
+          correo_facturacion: cliData.correo_facturacion || cliData.correo || ''
+        });
+
+        if (payload.configPlus) {
+          setConfigPlus({
+            plus_min_pedidos: Number(payload.configPlus.plus_min_pedidos ?? 10),
+            plus_min_monto: Number(payload.configPlus.plus_min_monto ?? 5000),
+            plus_envio_gratis: Boolean(payload.configPlus.plus_envio_gratis ?? true),
+            plus_envio_gratis_minimo: Number(payload.configPlus.plus_envio_gratis_minimo ?? 400),
+            plus_descuento_pct: Number(payload.configPlus.plus_descuento_pct ?? 0)
+          });
+        }
+
+        setMovimientosSaldo(payload.movimientosSaldo || []);
+        setPedidos(payload.pedidos || []);
+        setDetallesPorPedido(payload.detallesPorPedido || {});
+        setCatalogoStock(payload.catalogoStock || []);
+        setFacturas(payload.facturas || []);
+      } catch (err) {
+        console.error('[MiCuentaPanel]:', err);
+      } finally {
+        if (!cancelado) setCargando(false);
+      }
+    }
+
+    cargar();
+    return () => { cancelado = true; };
+  }, [supabase]);
+
+  // Mapa rápido de disponibilidad y buscador de recomendaciones similares
+  const mapaCatalogo = useMemo(() => {
+    const porCodigo = new Map();
+    const porNombre = new Map();
+    catalogoStock.forEach(p => {
+      porCodigo.set(String(p.codigo_barras).trim().toLowerCase(), p);
+      porNombre.set(String(p.nombre_dulce || '').trim().toLowerCase(), p);
+    });
+    return { porCodigo, porNombre };
+  }, [catalogoStock]);
+
+  function buscarProductoEnCatalogo(codigo, nombre) {
+    if (codigo) {
+      const hitCod = mapaCatalogo.porCodigo.get(String(codigo).trim().toLowerCase());
+      if (hitCod) return hitCod;
+    }
+    if (nombre) {
+      const hitNom = mapaCatalogo.porNombre.get(String(nombre).trim().toLowerCase());
+      if (hitNom) return hitNom;
+    }
+    return null;
+  }
+
+  function recomendarAlternativas(prodCatalogo, nombreOriginal) {
+    const disponibles = catalogoStock.filter(p => p.disponible);
+    if (disponibles.length === 0) return [];
+
+    const idExcluido = prodCatalogo?.id_producto;
+    const catObjetivo = prodCatalogo?.id_categoria;
+
+    // 1. Misma categoría con stock
+    let sugeridos = catObjetivo
+      ? disponibles.filter(p => p.id_categoria === catObjetivo && p.id_producto !== idExcluido)
+      : [];
+
+    // 2. Coincidencia por palabra clave en el nombre (ej. gomita, chocolate, paleta, tamarindo)
+    if (sugeridos.length < 3 && nombreOriginal) {
+      const palabras = String(nombreOriginal)
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(w => w.length >= 4);
+      const porPalabra = disponibles.filter(
+        p =>
+          p.id_producto !== idExcluido &&
+          !sugeridos.some(s => s.id_producto === p.id_producto) &&
+          palabras.some(w => String(p.nombre_dulce || '').toLowerCase().includes(w))
+      );
+      sugeridos = [...sugeridos, ...porPalabra];
+    }
+
+    // 3. Relleno con productos disponibles populares
+    if (sugeridos.length < 3) {
+      const resto = disponibles.filter(
+        p => p.id_producto !== idExcluido && !sugeridos.some(s => s.id_producto === p.id_producto)
+      );
+      sugeridos = [...sugeridos, ...resto];
+    }
+
+    return sugeridos.slice(0, 3);
+  }
+
+  function volverAPedirCompleto(pedidoObj) {
+    const items = detallesPorPedido[pedidoObj.id_pedido] || [];
+    if (items.length === 0) {
+      mostrarAviso('Sin productos', 'Este pedido no tiene artículos para volver a pedir.', 'error');
+      return;
+    }
+
+    const agregados = [];
+    const agotados = [];
+
+    items.forEach(it => {
+      const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_producto);
+      // Si el catálogo sincronizó y el producto existe como disponible (o si el catálogo aún está vacío)
+      const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+
+      if (disponible && (enCat?.codigo_barras || it.codigo_barras)) {
+        const codigoFinal = enCat?.codigo_barras || it.codigo_barras;
+        const cant = Math.min(Number(it.cantidad || 1), enCat?.stock_web || 20);
+        if (onAgregarCarrito) onAgregarCarrito(codigoFinal, it.nombre_producto, cant);
+        agregados.push({ nombre: it.nombre_producto, cantidad: cant });
+      } else {
+        agotados.push({
+          nombre: it.nombre_producto,
+          presentacion: it.presentacion || 'Pieza',
+          recomendaciones: recomendarAlternativas(enCat, it.nombre_producto)
+        });
+      }
+    });
+
+    if (agotados.length > 0) {
+      setReordenModal({
+        folio: pedidoObj.folio || `#${pedidoObj.id_pedido}`,
+        agregados,
+        agotados
+      });
+    } else if (agregados.length > 0) {
+      mostrarAviso(
+        'Productos listos en tu carrito',
+        `Se agregaron ${agregados.length} artículo(s) del pedido ${pedidoObj.folio || `#${pedidoObj.id_pedido}`}.`
+      );
+    }
+  }
+
+  function navegarSeccion(dest) {
+    if (onCambiarSeccion) onCambiarSeccion(dest);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function guardarEntregaLocal(cli) {
+    try {
+      localStorage.setItem(
+        LLAVE_ENTREGA,
+        JSON.stringify({
+          nombre: cli.nombre_completo,
+          correo: cli.correo,
+          tel: cli.telefono || '',
+          calle: cli.direccion_calle || '',
+          colonia: cli.direccion_colonia || '',
+          cp: cli.direccion_cp || '',
+          ref: cli.direccion_referencias || '',
+          sucursal: cli.sucursal_preferida || ''
+        })
+      );
+    } catch (_) {}
+  }
+
+  async function guardarPerfil(e) {
+    e.preventDefault();
+    if (!cliente) return;
+    setGuardandoPerfil(true);
+    try {
+      const token = await obtenerTokenActivo();
+      const res = await fetch('/api/clientes/perfil', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ seccion: 'perfil', ...formPerfil })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        mostrarAviso('No se pudo guardar', payload.error || 'Intenta de nuevo.', 'error');
+        return;
+      }
+      setCliente(payload.cliente);
+      guardarEntregaLocal(payload.cliente);
+      if (onActualizarUsuario) onActualizarUsuario(payload.cliente);
+      mostrarAviso('Cambios guardados', 'Tu información quedó actualizada.');
+    } finally {
+      setGuardandoPerfil(false);
+    }
+  }
+
+  async function guardarDireccion(e) {
+    e.preventDefault();
+    if (!cliente) return;
+    setGuardandoDir(true);
+    try {
+      const token = await obtenerTokenActivo();
+      const res = await fetch('/api/clientes/perfil', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ seccion: 'direccion', ...formDir })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        mostrarAviso('Revisa tu dirección', payload.error || 'No se pudo guardar.', 'error');
+        return;
+      }
+      setCliente(payload.cliente);
+      guardarEntregaLocal(payload.cliente);
+      if (onActualizarUsuario) onActualizarUsuario(payload.cliente);
+      mostrarAviso('Dirección guardada', 'Se llenará automáticamente en tu próximo pedido.');
+    } finally {
+      setGuardandoDir(false);
+    }
+  }
+
+  async function guardarDatosFiscales(e) {
+    e.preventDefault();
+    if (!cliente) return;
+    setGuardandoFiscal(true);
+    try {
+      const token = await obtenerTokenActivo();
+      const res = await fetch('/api/clientes/perfil', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ seccion: 'facturacion', ...formFiscal })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        mostrarAviso('Revisa tus datos fiscales', payload.error || 'No se pudo guardar.', 'error');
+        return;
+      }
+      setCliente(payload.cliente);
+      mostrarAviso('Datos fiscales guardados', 'Ya puedes autofacturar tus compras en un clic.');
+    } finally {
+      setGuardandoFiscal(false);
+    }
+  }
+
+  async function emitirAutofactura({ id_pedido = null, folio_pedido = '' }) {
+    setFacturandoId(id_pedido || folio_pedido || 'manual');
+    try {
+      const token = await obtenerTokenActivo();
+      const res = await fetch('/api/clientes/perfil', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          id_pedido,
+          folio_pedido,
+          ...formFiscal
+        })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        mostrarAviso('No se pudo facturar', payload.error || 'Verifica tus datos fiscales y el folio.', 'error');
+        return;
+      }
+      setFacturas(prev => [payload.factura, ...prev]);
+      setFolioAutofactura('');
+      setFacturaVista(payload.factura);
+      mostrarAviso('Autofactura generada', `Se emitió el comprobante ${payload.factura.folio_fiscal}.`);
+    } finally {
+      setFacturandoId(null);
+    }
+  }
+
+  async function cambiarContrasenaPerfil(e) {
+    e.preventDefault();
+    if (formClave.nueva.length < 8) {
+      mostrarAviso('Contraseña corta', 'Debe tener al menos 8 caracteres.', 'error');
+      return;
+    }
+    if (formClave.nueva !== formClave.confirmar) {
+      mostrarAviso('No coinciden', 'Verifica que ambas contraseñas sean iguales.', 'error');
+      return;
+    }
+
+    setGuardandoClave(true);
+    const { error } = await supabase.auth.updateUser({ password: formClave.nueva });
+    setGuardandoClave(false);
+
+    if (error) {
+      mostrarAviso('No se pudo actualizar', error.message, 'error');
+      return;
+    }
+    setFormClave({ nueva: '', confirmar: '' });
+    mostrarAviso('Contraseña actualizada', 'Tu nueva clave ya está activa.');
+  }
+
+  function cerrarModalQR() {
+    if (cerrandoQR) return;
+    setCerrandoQR(true);
+    setTimeout(() => {
+      setPedidoQR(null);
+      setCerrandoQR(false);
+    }, 200);
+  }
+
+  const primerNombre = cliente
+    ? String(cliente.nombre_completo || 'Cliente').trim().split(/\s+/)[0]
+    : '';
+
+  const resumenCompras = useMemo(() => {
+    const validos = pedidos.filter(p => {
+      const est = String(p.estado_pedido || '').toLowerCase();
+      return est !== 'cancelado' && est !== 'rechazado';
+    });
+    const totalPedidos = validos.length;
+    const montoAcumulado = validos.reduce(
+      (acc, p) => acc + Number(p.total || 0) + Number(p.saldo_aplicado || 0),
+      0
+    );
+    const pctPedidos = Math.min(100, Math.round((totalPedidos / Math.max(1, configPlus.plus_min_pedidos)) * 100));
+    const pctMonto = Math.min(100, Math.round((montoAcumulado / Math.max(1, configPlus.plus_min_monto)) * 100));
+    return { totalPedidos, montoAcumulado, pctPedidos, pctMonto };
+  }, [pedidos, configPlus]);
+
+  const pedidosFiltrados = useMemo(() => {
+    const q = busquedaPedidos.trim().toLowerCase();
+    const hace30d = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+    return pedidos.filter(p => {
+      const est = String(p.estado_pedido || 'recibido').toLowerCase();
+      const fechaMs = new Date(p.fecha_pedido || p.created_at || 0).getTime();
+
+      if (filtroPedidos === '30d' && fechaMs < hace30d) return false;
+      if (filtroPedidos === 'en_proceso' && ['entregado', 'completado', 'cancelado', 'rechazado'].includes(est)) return false;
+      if (filtroPedidos === 'entregados' && !['entregado', 'completado'].includes(est)) return false;
+      if (filtroPedidos === 'sucursal' && p.tipo_entrega !== 'sucursal') return false;
+
+      if (q) {
+        const items = detallesPorPedido[p.id_pedido] || [];
+        const txtProductos = items.map(it => it.nombre_producto).join(' ');
+        const heno = `${p.folio || ''} ${p.sucursal_recoleccion || ''} ${p.direccion_colonia || ''} ${txtProductos}`.toLowerCase();
+        if (!heno.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [pedidos, detallesPorPedido, busquedaPedidos, filtroPedidos]);
+
+  const productosAnteriores = useMemo(() => {
+    const mapa = new Map();
+    pedidos.forEach(p => {
+      const items = detallesPorPedido[p.id_pedido] || [];
+      items.forEach(it => {
+        const key = String(it.codigo_barras || it.nombre_producto);
+        if (!mapa.has(key)) {
+          const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_producto);
+          const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+          mapa.set(key, {
+            codigo: enCat?.codigo_barras || it.codigo_barras,
+            nombre: it.nombre_producto,
+            presentacion: it.presentacion || 'Pieza',
+            precio: enCat ? enCat.precio_unitario : Number(it.precio_unitario || 0),
+            veces: Number(it.cantidad || 1),
+            disponible,
+            stock: enCat?.stock_web ?? 1,
+            imagen: enCat?.imagen_url || null,
+            recomendaciones: disponible ? [] : recomendarAlternativas(enCat, it.nombre_producto)
+          });
+        } else {
+          mapa.get(key).veces += Number(it.cantidad || 1);
+        }
+      });
+    });
+    return Array.from(mapa.values());
+  }, [pedidos, detallesPorPedido, catalogoStock]);
+
+  const pedidosFacturables = useMemo(() => {
+    const idsFacturados = new Set(
+      facturas.filter(f => f.estatus !== 'cancelada').map(f => Number(f.id_pedido))
+    );
+    return pedidos.filter(p => {
+      const est = String(p.estado_pedido || '').toLowerCase();
+      return est !== 'cancelado' && est !== 'rechazado' && !idsFacturados.has(Number(p.id_pedido));
+    });
+  }, [pedidos, facturas]);
+
+  const mensajesCuenta = useMemo(() => {
+    const lista = [];
+    if (!cliente) return lista;
+
+    // Aviso automático cuando se desbloquea Candy Plus
+    if (cliente.es_miembro_plus) {
+      lista.push({
+        id: 'candy-plus-desbloqueado',
+        esNotificable: true,
+        titulo: '¡Membresía Candy Plus desbloqueada!',
+        cuerpo: 'Completaste los requisitos y tu tarjeta digital Candy Plus ya está habilitada. Disfruta tus beneficios automáticos en cada compra.',
+        fecha: new Date().toISOString(),
+        accionTexto: 'Ver mi tarjeta Plus',
+        accionSeccion: 'plus'
+      });
+    }
+
+    facturas.slice(0, 3).forEach(f => {
+      lista.push({
+        id: `fact-${f.id_factura}`,
+        esNotificable: true,
+        titulo: `Factura emitida · ${f.folio_fiscal}`,
+        cuerpo: `Tu comprobante fiscal del pedido ${f.folio_pedido} por ${dineroMX(f.total)} está disponible para consulta.`,
+        fecha: f.fecha_emision,
+        accionTexto: 'Ver factura',
+        accionSeccion: 'facturacion'
+      });
+    });
+
+    movimientosSaldo.slice(0, 5).forEach(m => {
+      lista.push({
+        id: `mov-${m.id_movimiento}`,
+        esNotificable: m.tipo === 'abono',
+        titulo: m.tipo === 'abono'
+          ? `Abono a tu Saldo a Favor (+${dineroMX(m.monto)})`
+          : `Uso de Saldo a Favor (${dineroMX(m.monto)})`,
+        cuerpo: m.descripcion || (ETIQUETA_MOTIVO_SALDO[m.motivo] || 'Movimiento registrado en tu monedero.'),
+        fecha: m.created_at,
+        accionTexto: 'Ver mi saldo',
+        accionSeccion: 'saldo'
+      });
+    });
+
+    pedidos.slice(0, 4).forEach(p => {
+      const est = ETIQUETA_ESTADO_PEDIDO[String(p.estado_pedido || 'recibido').toLowerCase()] || { texto: 'Recibido' };
+      lista.push({
+        id: `ped-${p.id_pedido}-${p.estado_pedido}`,
+        esNotificable: ['listo_recoger', 'en_camino'].includes(String(p.estado_pedido || '').toLowerCase()),
+        titulo: `Pedido ${p.folio || `#${p.id_pedido}`} · ${est.texto}`,
+        cuerpo: p.tipo_entrega === 'sucursal'
+          ? `Recolección en sucursal ${p.sucursal_recoleccion || 'Dulcerías Candy'} por ${dineroMX(p.total)}.`
+          : `Envío a domicilio en Puebla por ${dineroMX(p.total)}.`,
+        fecha: p.fecha_pedido || p.created_at,
+        accionTexto: 'Ver pedido',
+        accionSeccion: 'pedidos'
+      });
+    });
+
+    lista.push({
+      id: 'bienvenida-candy',
+      esNotificable: true,
+      titulo: '¡Bienvenido a la Familia Candy!',
+      cuerpo: 'Tu cuenta está activa. Desde 5 piezas del mismo dulce obtienes 5% de descuento directo y tus compras acumulan para desbloquear Candy Plus.',
+      fecha: cliente.fecha_registro,
+      accionTexto: 'Ver Candy Plus',
+      accionSeccion: 'plus'
+    });
+
+    return lista;
+  }, [cliente, pedidos, movimientosSaldo, facturas]);
+
+  // Marcar como leídos al entrar a Mensajes (persiste por cliente en localStorage)
+  useEffect(() => {
+    if (seccionActiva !== 'mensajes' || !cliente?.id_cliente || mensajesCuenta.length === 0) return;
+    const idsActuales = mensajesCuenta.map(m => m.id);
+    setMensajesLeidos(prev => {
+      const faltantes = idsActuales.filter(id => !prev.includes(id));
+      if (faltantes.length === 0) return prev;
+      const actualizados = [...prev, ...faltantes];
+      try {
+        localStorage.setItem(
+          `candy_msgs_leidos_${cliente.id_cliente}`,
+          JSON.stringify(actualizados)
+        );
+      } catch (_) {}
+      return actualizados;
+    });
+  }, [seccionActiva, cliente?.id_cliente, mensajesCuenta]);
+
+  const nuevosMensajes = useMemo(
+    () => mensajesCuenta.filter(m => m.esNotificable && !mensajesLeidos.includes(m.id)).length,
+    [mensajesCuenta, mensajesLeidos]
+  );
+
+  const esSeccionConfig = ['config_inicio', 'contacto', 'direcciones', 'facturacion', 'pagos', 'comunicaciones'].includes(seccionActiva);
+  const datosFiscalesCompletos = Boolean(
+    formFiscal.rfc && formFiscal.razon_social && formFiscal.regimen_fiscal && soloDigitos(formFiscal.cp_fiscal).length === 5
+  );
+
+  function renderStepperPedido(p) {
+    const estKey = String(p.estado_pedido || 'recibido').toLowerCase();
+    const info = ETIQUETA_ESTADO_PEDIDO[estKey] || { paso: 1 };
+    if (info.paso === 0) {
+      return (
+        <div style={{ margin: '0 20px 14px', padding: '8px 12px', borderRadius: 10, background: '#FFF3F1', color: '#C8320A', fontSize: 12, fontWeight: 700 }}>
+          Pedido cancelado · No continúa en surtido.
+        </div>
+      );
+    }
+
+    const pasos = [
+      { n: 1, label: 'Recibido' },
+      { n: 2, label: 'En surtido' },
+      { n: 3, label: p.tipo_entrega === 'sucursal' ? 'Listo en sucursal' : 'En camino' },
+      { n: 4, label: 'Entregado' }
+    ];
+    const pctLinea = ((info.paso - 1) / (pasos.length - 1)) * 100;
+
+    return (
+      <div className="wmc-stepper" aria-label={`Progreso del pedido: paso ${info.paso} de 4`}>
+        <div className="wmc-stepper__track">
+          <div className="wmc-stepper__fill" style={{ width: `${pctLinea}%` }} />
+        </div>
+        <div className="wmc-stepper__nodes">
+          {pasos.map(st => {
+            const hecho = st.n < info.paso;
+            const actual = st.n === info.paso;
+            return (
+              <div key={st.n} className={`wmc-step ${hecho ? 'hecho' : ''} ${actual ? 'actual' : ''}`}>
+                <span className="wmc-step__dot">
+                  {hecho ? <Icono name="check" size={11} /> : st.n}
+                </span>
+                <span className="wmc-step__lbl">{st.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <section className="wmc-wrap" aria-label="Mi cuenta de Dulcerías Candy">
+      <style>{`
+        .wmc-wrap {
+          background: #FFFFFF;
+          min-height: 68vh;
+          color: #22182C;
+        }
+        .wmc-wrap svg.wmc-svg,
+        .wmc-wrap svg.wmc-svg * {
+          fill: none !important;
+          stroke: currentColor !important;
+        }
+
+        .wmc-subbar {
+          max-width: 1200px;
+          margin: 0 auto;
+          padding: 20px 20px 10px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+        }
+        .wmc-migas {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 13px;
+          color: #6B6178;
+        }
+        .wmc-migas button {
+          border: none;
+          background: transparent;
+          padding: 0;
+          color: #3C1053;
+          font-size: 13px;
+          font-weight: 600;
+          text-decoration: underline;
+          cursor: pointer;
+        }
+        .wmc-migas button:hover { color: #EC008C; }
+        .wmc-migas .actual { color: #22182C; font-weight: 800; }
+
+        .wmc-quick-icons { display: flex; align-items: center; gap: 10px; }
+        .wmc-ico-btn {
+          position: relative;
+          width: 38px;
+          height: 38px;
+          border-radius: 50%;
+          border: 1px solid #E8DFF0;
+          background: #FFFFFF;
+          color: #3C1053;
+          display: grid;
+          place-items: center;
+          cursor: pointer;
+          transition: background 0.16s ease, transform 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+        }
+        .wmc-ico-btn:hover { background: #FFF2F9; border-color: #F5B8DC; color: #EC008C; transform: translateY(-1px); }
+        .wmc-ico-btn.activo { background: #EC008C; color: #FFFFFF; border-color: #EC008C; }
+        .wmc-ico-dot {
+          position: absolute;
+          top: -3px;
+          right: -3px;
+          min-width: 17px;
+          height: 17px;
+          padding: 0 4px;
+          border-radius: 999px;
+          background: #EC008C;
+          color: #FFFFFF;
+          font-size: 10px;
+          font-weight: 800;
+          display: grid;
+          place-items: center;
+          border: 2px solid #FFFFFF;
+        }
+
+        .wmc-shell {
+          max-width: 1200px;
+          margin: 0 auto;
+          padding: 8px 20px 56px;
+          display: grid;
+          grid-template-columns: 270px 1fr;
+          gap: 34px;
+          align-items: start;
+        }
+        @media (max-width: 860px) {
+          .wmc-shell { grid-template-columns: 1fr; gap: 20px; }
+        }
+
+        .wmc-sidebar { border-right: 1px solid #ECE4F2; padding-right: 22px; }
+        @media (max-width: 860px) {
+          .wmc-sidebar { border-right: none; border-bottom: 1px solid #ECE4F2; padding-right: 0; padding-bottom: 16px; }
+        }
+        .wmc-greet { display: flex; align-items: center; gap: 11px; margin-bottom: 18px; padding: 4px; }
+        .wmc-greet__mark {
+          width: 34px;
+          height: 34px;
+          border-radius: 11px;
+          background: linear-gradient(135deg, #EC008C 0%, #3C1053 100%);
+          color: #FEDD00;
+          display: grid;
+          place-items: center;
+          flex-shrink: 0;
+        }
+        .wmc-greet h1 { margin: 0; font-size: 19px; font-weight: 800; color: #22182C; line-height: 1.2; }
+        .wmc-greet small { display: block; font-size: 11.5px; color: #6B6178; font-weight: 600; }
+
+        .wmc-group { border-bottom: 1px solid #EFE8F5; padding: 10px 0; }
+        .wmc-group:last-of-type { border-bottom: none; }
+        .wmc-group__head {
+          width: 100%;
+          border: none;
+          background: transparent;
+          padding: 8px 6px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          cursor: pointer;
+          color: #22182C;
+          font-size: 14.5px;
+          font-weight: 800;
+          border-radius: 10px;
+          transition: background 0.15s ease;
+        }
+        .wmc-group__head:hover { background: #FAF7FC; }
+        .wmc-group__left { display: flex; align-items: center; gap: 10px; }
+        .wmc-group__ico {
+          width: 32px;
+          height: 32px;
+          border-radius: 50%;
+          background: #F6F0FB;
+          color: #3C1053;
+          display: grid;
+          place-items: center;
+        }
+        .wmc-chev { color: #6B6178; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); display: inline-flex; }
+        .wmc-chev.abierto { transform: rotate(180deg); }
+
+        .wmc-collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
+        .wmc-collapse.abierto { grid-template-rows: 1fr; }
+        .wmc-collapse__inner { overflow: hidden; }
+
+        .wmc-nav-list { padding: 4px 0 6px 42px; display: flex; flex-direction: column; gap: 2px; }
+        .wmc-nav-sublabel { font-size: 12px; font-weight: 800; color: #22182C; margin: 12px 0 4px; padding-left: 8px; }
+        .wmc-nav-item {
+          position: relative;
+          border: none;
+          background: transparent;
+          text-align: left;
+          padding: 8px 10px;
+          border-radius: 9px;
+          font-size: 13.5px;
+          font-weight: 500;
+          color: #463B54;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          transition: background 0.15s ease, color 0.15s ease, transform 0.14s ease;
+        }
+        .wmc-nav-item:hover { background: #FAF5FD; color: #3C1053; transform: translateX(2px); }
+        .wmc-nav-item.activo { color: #EC008C; font-weight: 800; background: #FFF2F9; }
+        .wmc-nav-item.activo::before {
+          content: '';
+          position: absolute;
+          left: -10px;
+          top: 7px;
+          bottom: 7px;
+          width: 3px;
+          border-radius: 99px;
+          background: #EC008C;
+        }
+        .wmc-nav-pill { font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 6px; background: #FEDD00; color: #3C1053; }
+        .wmc-dot-new { width: 7px; height: 7px; border-radius: 50%; background: #EC008C; display: inline-block; margin-right: 6px; }
+
+        .wmc-logout-btn {
+          margin-top: 10px;
+          width: 100%;
+          border: none;
+          background: transparent;
+          padding: 10px 6px;
+          border-radius: 10px;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          cursor: pointer;
+          font-size: 14px;
+          font-weight: 700;
+          color: #22182C;
+          transition: background 0.15s ease, color 0.15s ease;
+        }
+        .wmc-logout-btn:hover { background: #FFF3F1; color: #C8320A; }
+        .wmc-logout-ico { width: 32px; height: 32px; border-radius: 50%; background: #F6F0FB; color: #3C1053; display: grid; place-items: center; }
+        .wmc-logout-btn:hover .wmc-logout-ico { background: #FDECE8; color: #C8320A; }
+
+        @keyframes wmcFadeSlide { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes wmcPopIn { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+        @keyframes wmcShimmer { 0% { transform: translateX(-140%) skewX(-22deg); } 100% { transform: translateX(280%) skewX(-22deg); } }
+        @keyframes wmcSpin { to { transform: rotate(360deg); } }
+        @keyframes wmcPulseNode {
+          0%   { box-shadow: 0 0 0 0 rgba(236, 0, 140, 0.45); }
+          70%  { box-shadow: 0 0 0 10px rgba(236, 0, 140, 0); }
+          100% { box-shadow: 0 0 0 0 rgba(236, 0, 140, 0); }
+        }
+        @keyframes wmcFlowLine {
+          0%   { background-position: 0% 50%; }
+          100% { background-position: 200% 50%; }
+        }
+
+        .wmc-panel { animation: wmcFadeSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+        .wmc-spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid #EAE0F3; border-top-color: #EC008C; margin: 0 auto 14px; animation: wmcSpin 0.8s linear infinite; }
+        .wmc-h2 { margin: 0 0 6px; font-size: 24px; font-weight: 900; color: #22182C; letter-spacing: -0.02em; }
+        .wmc-sub { margin: 0 0 20px; font-size: 13.5px; color: #665B73; line-height: 1.5; }
+        .wmc-section-lbl { margin: 0 0 12px; font-size: 15px; font-weight: 800; color: #22182C; }
+
+        .wmc-row-card {
+          width: 100%;
+          border: 1px solid #E8DFF0;
+          border-radius: 15px;
+          background: #FFFFFF;
+          padding: 18px 20px;
+          margin-bottom: 16px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 16px;
+          text-align: left;
+          cursor: pointer;
+          box-shadow: 0 3px 12px rgba(60, 16, 83, 0.04);
+          transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
+        }
+        .wmc-row-card:hover { transform: translateY(-2px); border-color: #F3B3D8; box-shadow: 0 12px 26px rgba(236, 0, 140, 0.09); }
+        .wmc-row-card__left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .wmc-row-card__ico { width: 44px; height: 44px; border-radius: 13px; background: #F6F0FB; color: #3C1053; display: grid; place-items: center; flex-shrink: 0; }
+        .wmc-row-card__ico--rosa { background: #FCE7F3; color: #EC008C; }
+        .wmc-row-card__ico--verde { background: #E8F7EF; color: #007A3B; }
+        .wmc-row-card__ico--oro { background: #FFF8D6; color: #9A6B00; }
+
+        .wmc-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
+        @media (max-width: 680px) { .wmc-config-grid { grid-template-columns: 1fr; } }
+        .wmc-config-grid .wmc-row-card { margin-bottom: 0; align-items: flex-start; }
+
+        .wmc-plus-strip {
+          border: 1px solid #E9D9F2;
+          border-radius: 16px;
+          background: linear-gradient(135deg, #FFFFFF 0%, #FDF8FF 55%, #FFF2F9 100%);
+          padding: 20px 22px;
+          margin-bottom: 18px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 18px;
+          box-shadow: 0 4px 16px rgba(60, 16, 83, 0.05);
+          transition: transform 0.18s ease, box-shadow 0.18s ease;
+        }
+        .wmc-plus-strip:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(236, 0, 140, 0.1); }
+        .wmc-plus-logo { display: inline-flex; align-items: center; gap: 7px; font-size: 20px; font-weight: 900; color: #3C1053; letter-spacing: -0.02em; }
+        .wmc-plus-logo span { color: #3C1053; background: #FEDD00; padding: 2px 8px; border-radius: 8px; font-size: 12px; font-weight: 900; }
+        .wmc-plus-perks { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+        .wmc-perk { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 700; color: #3B3147; max-width: 175px; line-height: 1.3; }
+        .wmc-perk__ico { width: 38px; height: 38px; border-radius: 50%; background: #FCE7F3; color: #EC008C; display: grid; place-items: center; flex-shrink: 0; }
+
+        /* ───── CREDENCIAL DE MEMBRESÍA CANDY PLUS (INHABILITADA VS DESBLOQUEADA) ───── */
+        .wmc-plus-showcase {
+          display: grid;
+          grid-template-columns: minmax(290px, 415px) 1fr;
+          gap: 22px;
+          align-items: stretch;
+          margin-bottom: 20px;
+        }
+        @media (max-width: 960px) { .wmc-plus-showcase { grid-template-columns: 1fr; } }
+
+        .wmc-member-card {
+          position: relative;
+          overflow: hidden;
+          aspect-ratio: 1.62 / 1;
+          width: 100%;
+          border-radius: 22px;
+          padding: 22px 24px;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          box-sizing: border-box;
+          transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease;
+        }
+        .wmc-member-card--activa {
+          color: #FFFFFF;
+          background:
+            radial-gradient(circle at 86% 12%, rgba(254, 221, 0, 0.28) 0%, transparent 44%),
+            radial-gradient(circle at 8% 90%, rgba(236, 0, 140, 0.38) 0%, transparent 48%),
+            linear-gradient(135deg, #27073A 0%, #5B1377 52%, #C90A7D 100%);
+          border: 1.5px solid #FEDD00;
+          box-shadow: 0 22px 42px rgba(60, 16, 83, 0.28);
+        }
+        .wmc-member-card--activa:hover { transform: translateY(-4px) scale(1.01); }
+        .wmc-member-card--activa::after {
+          content: '';
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 46%;
+          height: 100%;
+          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+          animation: wmcShimmer 4.8s ease-in-out infinite;
+          pointer-events: none;
+        }
+
+        .wmc-member-card--bloqueada {
+          color: #5D5668;
+          background:
+            repeating-linear-gradient(-45deg, rgba(60, 16, 83, 0.035) 0 10px, transparent 10px 20px),
+            linear-gradient(135deg, #EAE6F0 0%, #DED8E7 55%, #D3CCE0 100%);
+          border: 1.5px dashed #B9AECB;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 10px 24px rgba(60, 16, 83, 0.08);
+        }
+        .wmc-member-card--bloqueada .wmc-member-logo img {
+          filter: grayscale(1) opacity(0.55);
+        }
+        .wmc-member-lock-tag {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: rgba(60, 16, 83, 0.1);
+          color: #4D435B;
+          font-size: 10.5px;
+          font-weight: 800;
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+        }
+        .wmc-member-active-tag {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: #FEDD00;
+          color: #2B083E;
+          font-size: 10.5px;
+          font-weight: 900;
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+        }
+        .wmc-member-top,
+        .wmc-member-mid,
+        .wmc-member-bot {
+          position: relative;
+          z-index: 2;
+        }
+        .wmc-member-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .wmc-member-logo {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .wmc-member-logo img {
+          height: 32px;
+          width: auto;
+          object-fit: contain;
+        }
+        .wmc-member-code {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 15px;
+          font-weight: 800;
+          letter-spacing: 0.12em;
+        }
+        .wmc-member-barcode {
+          height: 22px;
+          width: 112px;
+          border-radius: 4px;
+          background: repeating-linear-gradient(
+            90deg,
+            currentColor 0 2px,
+            transparent 2px 4px,
+            currentColor 4px 5px,
+            transparent 5px 8px,
+            currentColor 8px 11px,
+            transparent 11px 13px
+          );
+          opacity: 0.55;
+        }
+
+        .wmc-plus-progress-panel {
+          background: linear-gradient(145deg, #FFFFFF 0%, #FAF5FD 100%);
+          border: 1px solid #E6D8F0;
+          border-radius: 20px;
+          padding: 22px 24px;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 16px;
+          box-shadow: 0 6px 20px rgba(60, 16, 83, 0.05);
+        }
+        .wmc-prog-track { height: 10px; border-radius: 999px; background: #EAE1F2; overflow: hidden; margin-top: 6px; }
+        .wmc-prog-fill {
+          height: 100%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, #3C1053 0%, #EC008C 65%, #FEDD00 100%);
+          background-size: 200% 100%;
+          animation: wmcFlowLine 3.5s linear infinite;
+          transition: width 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        /* ───── STEPPER MODERNO ANIMADO EN PEDIDOS ───── */
+        .wmc-stepper {
+          position: relative;
+          padding: 4px 20px 18px;
+        }
+        .wmc-stepper__track {
+          position: absolute;
+          top: 16px;
+          left: 48px;
+          right: 48px;
+          height: 4px;
+          border-radius: 999px;
+          background: #EDE5F5;
+          overflow: hidden;
+        }
+        .wmc-stepper__fill {
+          height: 100%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, #3C1053 0%, #EC008C 50%, #F7941D 100%);
+          background-size: 200% 100%;
+          animation: wmcFlowLine 2.8s linear infinite;
+          transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .wmc-stepper__nodes {
+          position: relative;
+          z-index: 2;
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 8px;
+        }
+        .wmc-step {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 6px;
+          text-align: center;
+        }
+        .wmc-step__dot {
+          width: 24px;
+          height: 24px;
+          border-radius: 50%;
+          background: #FFFFFF;
+          border: 2px solid #D8CBE6;
+          color: #8A7E96;
+          font-size: 11px;
+          font-weight: 800;
+          display: grid;
+          place-items: center;
+          transition: all 0.25s ease;
+        }
+        .wmc-step.hecho .wmc-step__dot {
+          background: #3C1053;
+          border-color: #3C1053;
+          color: #FFFFFF;
+        }
+        .wmc-step.actual .wmc-step__dot {
+          background: #EC008C;
+          border-color: #EC008C;
+          color: #FFFFFF;
+          transform: scale(1.12);
+          animation: wmcPulseNode 1.9s infinite;
+        }
+        .wmc-step__lbl {
+          font-size: 11.5px;
+          font-weight: 600;
+          color: #8A7E96;
+          line-height: 1.2;
+        }
+        .wmc-step.hecho .wmc-step__lbl { color: #3C1053; font-weight: 700; }
+        .wmc-step.actual .wmc-step__lbl { color: #EC008C; font-weight: 800; }
+
+        .wmc-btn {
+          position: relative;
+          overflow: hidden;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 7px;
+          border: none;
+          border-radius: 999px;
+          padding: 10px 20px;
+          font-size: 13px;
+          font-weight: 700;
+          cursor: pointer;
+          text-decoration: none;
+          transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, background 0.16s ease, border-color 0.16s ease;
+        }
+        .wmc-btn:hover:not(:disabled) { transform: translateY(-1.5px); }
+        .wmc-btn:active:not(:disabled) { transform: scale(0.98); }
+        .wmc-btn:disabled { opacity: 0.52; cursor: not-allowed; }
+        .wmc-btn--rosa { background: linear-gradient(135deg, #EC008C 0%, #C90079 100%); color: #FFFFFF; box-shadow: 0 8px 18px rgba(236, 0, 140, 0.24); }
+        .wmc-btn--rosa:hover:not(:disabled) { box-shadow: 0 12px 24px rgba(236, 0, 140, 0.34); }
+        .wmc-btn--uva { background: #3C1053; color: #FFFFFF; box-shadow: 0 6px 14px rgba(60, 16, 83, 0.2); }
+        .wmc-btn--uva:hover:not(:disabled) { background: #2D0B40; }
+        .wmc-btn--outline { background: #FFFFFF; color: #22182C; border: 1.5px solid #22182C; }
+        .wmc-btn--outline:hover:not(:disabled) { background: #FFF2F9; border-color: #EC008C; color: #EC008C; }
+        .wmc-btn--claro { background: #FFFFFF; color: #3C1053; border: 1px solid #DFD3EA; }
+        .wmc-btn--claro:hover:not(:disabled) { background: #FAF7FC; border-color: #C7B0DC; }
+        .wmc-btn--wa { background: #E8F7EF; color: #007A3B; border: 1px solid #B7E4C7; }
+        .wmc-btn--wa:hover { background: #D7F3E3; }
+
+        .wmc-card {
+          background: #FFFFFF;
+          border: 1px solid #E8DFF0;
+          border-radius: 16px;
+          padding: 24px;
+          box-shadow: 0 4px 16px rgba(60, 16, 83, 0.04);
+          margin-bottom: 18px;
+        }
+
+        .wmc-order-search { position: relative; max-width: 340px; margin-bottom: 14px; }
+        .wmc-order-search input {
+          width: 100%;
+          box-sizing: border-box;
+          background: #F4F1F8;
+          border: 1.5px solid transparent;
+          border-radius: 999px;
+          padding: 10px 16px 10px 38px;
+          font-size: 13.5px;
+          color: #22182C;
+          outline: none;
+          transition: background 0.16s ease, border-color 0.16s ease;
+        }
+        .wmc-order-search input:focus { background: #FFFFFF; border-color: #EC008C; }
+        .wmc-order-search__ico { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: #6B6178; pointer-events: none; display: inline-flex; }
+        .wmc-pills { display: flex; gap: 8px; flex-wrap: wrap; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid #EFE8F5; }
+        .wmc-filter-pill {
+          border: 1px solid #DDD2EA;
+          background: #F4F1F8;
+          color: #3B3147;
+          padding: 7px 15px;
+          border-radius: 999px;
+          font-size: 12.5px;
+          font-weight: 700;
+          cursor: pointer;
+          transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+        .wmc-filter-pill:hover { background: #EAE2F4; }
+        .wmc-filter-pill.activo { background: #EC008C; border-color: #EC008C; color: #FFFFFF; }
+
+        .wmc-order-card {
+          border: 1px solid #E8DFF0;
+          border-radius: 16px;
+          overflow: hidden;
+          background: #FFFFFF;
+          margin-bottom: 16px;
+          box-shadow: 0 3px 12px rgba(60, 16, 83, 0.04);
+          transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+        }
+        .wmc-order-card:hover { transform: translateY(-2px); border-color: #F3B3D8; box-shadow: 0 10px 24px rgba(60, 16, 83, 0.08); }
+        .wmc-order-card__top { padding: 18px 20px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+        .wmc-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 800; }
+
+        .wmc-field { display: flex; flex-direction: column; gap: 6px; }
+        .wmc-field label { font-size: 12.5px; font-weight: 700; color: #3B3147; }
+        .wmc-input, .wmc-select {
+          width: 100%;
+          box-sizing: border-box;
+          border: 1.5px solid #DFD3EA;
+          border-radius: 11px;
+          padding: 11px 13px;
+          font-size: 13.5px;
+          color: #22182C;
+          background: #FFFFFF;
+          outline: none;
+          transition: border-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        .wmc-input:focus, .wmc-select:focus { border-color: #EC008C; box-shadow: 0 0 0 4px rgba(236, 0, 140, 0.12); }
+        .wmc-input:disabled { background: #F6F3F9; color: #776C84; }
+        .wmc-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+        .wmc-pass-wrap { position: relative; display: flex; align-items: center; }
+        .wmc-pass-wrap .wmc-input { padding-right: 70px; }
+        .wmc-pass-toggle {
+          position: absolute;
+          right: 8px;
+          border: none;
+          background: #F5EFFA;
+          color: #3C1053;
+          font-size: 11.5px;
+          font-weight: 700;
+          padding: 5px 10px;
+          border-radius: 8px;
+          cursor: pointer;
+        }
+
+        .wmc-feedback { background: #F8F3FC; border-top: 1px solid #ECE2F4; padding: 28px 20px; text-align: center; }
+        .wmc-feedback p { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: #3B3147; }
+
+        /* ───── AVISO LIMPIO CORPORATIVO (SIN ÍCONOS, SIN BARRA DE DURACIÓN) ───── */
+        .wmc-toast-wrap {
+          position: fixed;
+          bottom: 26px;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 230;
+          max-width: min(440px, calc(100vw - 32px));
+          animation: wmcToastIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .wmc-toast-wrap.saliendo {
+          animation: wmcToastOut 0.22s ease forwards;
+        }
+        @keyframes wmcToastIn {
+          from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); }
+          to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        }
+        @keyframes wmcToastOut {
+          from { opacity: 1; transform: translate(-50%, 0) scale(1); }
+          to   { opacity: 0; transform: translate(-50%, 10px) scale(0.97); }
+        }
+        .wmc-toast-card {
+          padding: 13px 20px;
+          border-radius: 14px;
+          background: #FFFFFF;
+          color: #22182C;
+          border: 1px solid #E5D9F0;
+          border-left: 5px solid #EC008C;
+          box-shadow: 0 16px 38px rgba(45, 11, 66, 0.2);
+          text-align: left;
+        }
+        .wmc-toast-card--error {
+          border-left-color: #C8320A;
+          background: #FFF9F8;
+        }
+
+        .wmc-qr-backdrop {
+          position: fixed;
+          inset: 0;
+          z-index: 120;
+          background: rgba(24, 10, 34, 0.58);
+          backdrop-filter: blur(5px);
+          display: grid;
+          place-items: center;
+          padding: 16px;
+        }
+        .wmc-qr-backdrop.saliendo { opacity: 0; transition: opacity 0.2s ease; }
+        .wmc-qr-modal {
+          background: #FFFFFF;
+          border-radius: 20px;
+          padding: 26px;
+          width: min(460px, 100%);
+          max-height: 88vh;
+          overflow-y: auto;
+          box-shadow: 0 22px 48px rgba(24, 10, 34, 0.3);
+          animation: wmcPopIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        .wmc-qr-modal.saliendo { transform: scale(0.94); opacity: 0; transition: transform 0.2s ease, opacity 0.2s ease; }
+
+        .wmc-reco-box {
+          margin-top: 12px;
+          padding: 12px;
+          border-radius: 12px;
+          background: #FAF7FC;
+          border: 1px solid #EAE0F2;
+        }
+        .wmc-reco-item {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 8px 0;
+          border-bottom: 1px solid #EFE8F5;
+        }
+        .wmc-reco-item:last-child { border-bottom: none; padding-bottom: 0; }
+      `}</style>
+
+      {aviso && (
+        <div className={`wmc-toast-wrap ${aviso.saliendo ? 'saliendo' : ''}`} role="status">
+          <div className={`wmc-toast-card ${aviso.tipo === 'error' ? 'wmc-toast-card--error' : ''}`}>
+            <b style={{ display: 'block', fontSize: 13.5, color: aviso.tipo === 'error' ? '#B42318' : '#3C1053', lineHeight: 1.3 }}>
+              {aviso.titulo}
+            </b>
+            {aviso.mensaje && (
+              <span style={{ display: 'block', fontSize: 12.5, color: '#5A5068', marginTop: 2, lineHeight: 1.4 }}>
+                {aviso.mensaje}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {cargando || !cliente ? (
+        <div style={{ textAlign: 'center', padding: '72px 20px', color: '#665B73' }}>
+          <div className="wmc-spinner" />
+          <p style={{ margin: 0, fontWeight: 600 }}>Cargando tu cuenta...</p>
+        </div>
+      ) : (
+        <>
+          <div className="wmc-subbar">
+            <nav className="wmc-migas" aria-label="Ubicación">
+              <button type="button" onClick={() => onIrATienda && onIrATienda('#/')}>Inicio</button>
+              <span>/</span>
+              <button type="button" onClick={() => navegarSeccion('inicio')}>Cuenta</button>
+              <span>/</span>
+              <span className="actual">{NOMBRES_SECCION[seccionActiva] || 'Inicio'}</span>
+            </nav>
+
+            <div className="wmc-quick-icons">
+              <button
+                type="button"
+                title="Mensajes y avisos"
+                onClick={() => navegarSeccion('mensajes')}
+                className={`wmc-ico-btn ${seccionActiva === 'mensajes' ? 'activo' : ''}`}
+              >
+                <Icono name="mail" size={18} />
+                {nuevosMensajes > 0 && <span className="wmc-ico-dot">{nuevosMensajes}</span>}
+              </button>
+              <button
+                type="button"
+                title="Configuración de la cuenta"
+                onClick={() => navegarSeccion('config_inicio')}
+                className={`wmc-ico-btn ${esSeccionConfig ? 'activo' : ''}`}
+              >
+                <Icono name="gear" size={18} />
+              </button>
+            </div>
+          </div>
+
+          <div className="wmc-shell">
+            {/* MENÚ LATERAL DESPLEGABLE */}
+            <aside className="wmc-sidebar" aria-label="Menú de tu cuenta">
+              <div className="wmc-greet">
+                <span className="wmc-greet__mark"><Icono name="star" size={16} /></span>
+                <div>
+                  <h1>Hola, {primerNombre}</h1>
+                  <small>
+                    {cliente.es_miembro_plus ? 'Miembro Plus · ' : ''}
+                    {cliente.tipo_cliente === 'mayorista' ? 'Mayorista' : 'Menudeo'}
+                  </small>
+                </div>
+              </div>
+
+              <div className="wmc-group">
+                <button
+                  type="button"
+                  className="wmc-group__head"
+                  onClick={() => setGrupoCuentaAbierto(v => !v)}
+                  aria-expanded={grupoCuentaAbierto}
+                >
+                  <span className="wmc-group__left">
+                    <span className="wmc-group__ico"><Icono name="user" size={16} /></span>
+                    <span>Cuenta</span>
+                  </span>
+                  <span className={`wmc-chev ${grupoCuentaAbierto ? 'abierto' : ''}`}>
+                    <Icono name="chevron-down" size={16} />
+                  </span>
+                </button>
+
+                <div className={`wmc-collapse ${grupoCuentaAbierto ? 'abierto' : ''}`}>
+                  <div className="wmc-collapse__inner">
+                    <div className="wmc-nav-list">
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'inicio' ? 'activo' : ''}`} onClick={() => navegarSeccion('inicio')}>
+                        <span>Inicio</span>
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'pedidos' ? 'activo' : ''}`} onClick={() => navegarSeccion('pedidos')}>
+                        <span>Pedidos</span>
+                        {pedidos.length > 0 && <span style={{ fontSize: 11.5, color: '#6B6178', fontWeight: 700 }}>{pedidos.length}</span>}
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'plus' ? 'activo' : ''}`} onClick={() => navegarSeccion('plus')}>
+                        <span>Candy Plus</span>
+                        {cliente.es_miembro_plus && <span className="wmc-nav-pill">Activo</span>}
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'saldo' ? 'activo' : ''}`} onClick={() => navegarSeccion('saldo')}>
+                        <span>Saldo a Favor</span>
+                        <span style={{ fontSize: 11.5, fontWeight: 800, color: '#007A3B' }}>{dineroMX(cliente.saldo_a_favor)}</span>
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'mensajes' ? 'activo' : ''}`} onClick={() => navegarSeccion('mensajes')}>
+                        <span>
+                          {nuevosMensajes > 0 && <span className="wmc-dot-new" />}
+                          Mensajes {nuevosMensajes > 0 ? `(${nuevosMensajes})` : ''}
+                        </span>
+                      </button>
+
+                      <span className="wmc-nav-sublabel">Tus productos</span>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'reordenar' ? 'activo' : ''}`} onClick={() => navegarSeccion('reordenar')}>
+                        <span>Volver a pedir</span>
+                        {productosAnteriores.length > 0 && (
+                          <span style={{ fontSize: 11.5, color: '#6B6178', fontWeight: 700 }}>{productosAnteriores.length}</span>
+                        )}
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'listas' ? 'activo' : ''}`} onClick={() => navegarSeccion('listas')}>
+                        <span>Piñata y aguinaldos</span>
+                        {(resumenListas.pinataPiezas > 0 || resumenListas.bolsaPiezas > 0) && (
+                          <span className="wmc-nav-pill">Guardado</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="wmc-group">
+                <button
+                  type="button"
+                  className="wmc-group__head"
+                  onClick={() => setGrupoConfigAbierto(v => !v)}
+                  aria-expanded={grupoConfigAbierto}
+                >
+                  <span className="wmc-group__left">
+                    <span className="wmc-group__ico"><Icono name="gear" size={16} /></span>
+                    <span>Configuración</span>
+                  </span>
+                  <span className={`wmc-chev ${grupoConfigAbierto ? 'abierto' : ''}`}>
+                    <Icono name="chevron-down" size={16} />
+                  </span>
+                </button>
+
+                <div className={`wmc-collapse ${grupoConfigAbierto ? 'abierto' : ''}`}>
+                  <div className="wmc-collapse__inner">
+                    <div className="wmc-nav-list">
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'config_inicio' ? 'activo' : ''}`} onClick={() => navegarSeccion('config_inicio')}>
+                        <span>Inicio</span>
+                      </button>
+
+                      <span className="wmc-nav-sublabel">Datos personales</span>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'contacto' ? 'activo' : ''}`} onClick={() => navegarSeccion('contacto')}>
+                        <span>Información de contacto y contraseña</span>
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'direcciones' ? 'activo' : ''}`} onClick={() => navegarSeccion('direcciones')}>
+                        <span>Direcciones y sucursal</span>
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'facturacion' ? 'activo' : ''}`} onClick={() => navegarSeccion('facturacion')}>
+                        <span>Facturación y autofactura</span>
+                      </button>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'pagos' ? 'activo' : ''}`} onClick={() => navegarSeccion('pagos')}>
+                        <span>Pago y Saldo a Favor</span>
+                      </button>
+
+                      <span className="wmc-nav-sublabel">Comunicaciones y privacidad</span>
+
+                      <button type="button" className={`wmc-nav-item ${seccionActiva === 'comunicaciones' ? 'activo' : ''}`} onClick={() => navegarSeccion('comunicaciones')}>
+                        <span>Comunicaciones</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onCerrarSesion && onCerrarSesion(false)}
+                className="wmc-logout-btn"
+              >
+                <span className="wmc-logout-ico"><Icono name="logout" size={16} /></span>
+                <span>Cerrar sesión</span>
+              </button>
+            </aside>
+
+            {/* PANEL DERECHO */}
+            <div key={seccionActiva} className="wmc-panel">
+              {seccionActiva === 'inicio' && (
+                <div>
+                  <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('pedidos')}>
+                    <div className="wmc-row-card__left">
+                      <span className="wmc-row-card__ico"><Icono name="box" size={21} /></span>
+                      <div>
+                        <b style={{ display: 'block', fontSize: 16.5, color: '#22182C' }}>Pedidos</b>
+                        <span style={{ fontSize: 13, color: '#665B73' }}>
+                          {pedidos.length > 0
+                            ? `Tienes ${pedidos.length} pedido(s) registrados · Último: ${pedidos[0].folio || `#${pedidos[0].id_pedido}`}`
+                            : 'Consulta tus compras, rastrea envíos y muestra tu código QR en sucursal.'}
+                        </span>
+                      </div>
+                    </div>
+                    <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={20} /></span>
+                  </button>
+
+                  <div className="wmc-config-grid">
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('saldo')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--verde"><Icono name="wallet" size={21} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15.5, color: '#22182C' }}>
+                            Saldo a Favor · <span style={{ color: '#007A3B' }}>{dineroMX(cliente.saldo_a_favor)}</span>
+                          </b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            Úsalo al finalizar tu compra o revisa abonos por garantía 24 h.
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('facturacion')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--rosa"><Icono name="file" size={21} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15.5, color: '#22182C' }}>Autofacturación</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            {cliente.rfc
+                              ? `RFC guardado: ${cliente.rfc} · Factura tus pedidos en un clic.`
+                              : 'Guarda tus datos fiscales y factura tus compras cuando lo necesites.'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+                  </div>
+
+                  <section className="wmc-plus-strip">
+                    <div className="wmc-plus-logo">
+                      Candy <span>PLUS</span>
+                    </div>
+
+                    <div className="wmc-plus-perks">
+                      <div className="wmc-perk">
+                        <span className="wmc-perk__ico"><Icono name="truck" size={18} /></span>
+                        <span>
+                          {configPlus.plus_envio_gratis
+                            ? `Envío sin costo desde ${dineroMX(configPlus.plus_envio_gratis_minimo)}`
+                            : 'Envío preferencial en Puebla'}
+                        </span>
+                      </div>
+
+                      <div className="wmc-perk">
+                        <span className="wmc-perk__ico"><Icono name="tag" size={18} /></span>
+                        <span>
+                          {Number(configPlus.plus_descuento_pct) > 0
+                            ? `${configPlus.plus_descuento_pct}% de descuento adicional Plus`
+                            : '5% desde 5 piezas + promos Plus'}
+                        </span>
+                      </div>
+
+                      <div className="wmc-perk">
+                        <span className="wmc-perk__ico"><Icono name="gift" size={18} /></span>
+                        <span>Acceso prioritario a temporadas y aguinaldos</span>
+                      </div>
+                    </div>
+
+                    <div style={{ textAlign: 'center' }}>
+                      <button type="button" onClick={() => navegarSeccion('plus')} className="wmc-btn wmc-btn--outline">
+                        {cliente.es_miembro_plus ? 'Ver mi membresía Plus' : 'Ver mi progreso Plus'}
+                      </button>
+                      <small style={{ display: 'block', fontSize: 11, color: '#6B6178', marginTop: 4 }}>
+                        {cliente.es_miembro_plus
+                          ? 'Membresía habilitada'
+                          : `${resumenCompras.totalPedidos}/${configPlus.plus_min_pedidos} pedidos acumulados`}
+                      </small>
+                    </div>
+                  </section>
+
+                  <div className="wmc-config-grid">
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('reordenar')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico"><Icono name="repeat" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C' }}>Volver a pedir</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            {productosAnteriores.length > 0
+                              ? `${productosAnteriores.length} producto(s) de tus compras anteriores`
+                              : 'Aquí aparecerán los dulces que pidas con frecuencia.'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('listas')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--oro"><Icono name="gift" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C' }}>Mi Piñata y Aguinaldos</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            {resumenListas.pinataPiezas > 0 || resumenListas.bolsaPiezas > 0
+                              ? `${resumenListas.pinataPiezas} en piñata · ${resumenListas.bolsaPiezas} por bolsita`
+                              : 'Arma tu surtido interactivo y retómalo cuando quieras.'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* ────────── PEDIDOS CON STEPPER ANIMADO Y VOLVER A PEDIR INTELIGENTE ────────── */}
+              {seccionActiva === 'pedidos' && (
+                <div>
+                  <h2 className="wmc-h2">Pedidos</h2>
+
+                  <div className="wmc-order-search">
+                    <span className="wmc-order-search__ico"><Icono name="search" size={16} /></span>
+                    <input
+                      type="search"
+                      placeholder="Busca tus compras por folio o producto"
+                      value={busquedaPedidos}
+                      onChange={e => setBusquedaPedidos(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="wmc-pills">
+                    {[
+                      { id: 'todo', label: 'Todo' },
+                      { id: '30d', label: 'Últimos 30 días' },
+                      { id: 'en_proceso', label: 'En proceso' },
+                      { id: 'entregados', label: 'Entregados' },
+                      { id: 'sucursal', label: 'Recolección QR' }
+                    ].map(f => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setFiltroPedidos(f.id)}
+                        className={`wmc-filter-pill ${filtroPedidos === f.id ? 'activo' : ''}`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {pedidosFiltrados.length === 0 ? (
+                    <div className="wmc-card" style={{ textAlign: 'center', padding: '44px 20px' }}>
+                      <div style={{ width: 56, height: 56, borderRadius: 16, background: '#FCE7F3', color: '#EC008C', display: 'grid', placeItems: 'center', margin: '0 auto 12px' }}>
+                        <Icono name="bag" size={26} />
+                      </div>
+                      <b style={{ display: 'block', fontSize: 16, marginBottom: 6 }}>
+                        {pedidos.length === 0 ? 'Aún no tienes pedidos registrados' : 'No encontramos pedidos con este filtro'}
+                      </b>
+                      <p style={{ fontSize: 13.5, color: '#665B73', margin: '0 0 18px' }}>
+                        {pedidos.length === 0
+                          ? 'Explora nuestro catálogo o arma tu piñata y aguinaldos en línea.'
+                          : 'Prueba limpiando la búsqueda o selecciona "Todo".'}
+                      </p>
+                      {pedidos.length === 0 ? (
+                        <button type="button" onClick={() => onIrATienda && onIrATienda('#catalogo')} className="wmc-btn wmc-btn--rosa">
+                          Explorar catálogo
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => { setFiltroPedidos('todo'); setBusquedaPedidos(''); }} className="wmc-btn wmc-btn--claro">
+                          Ver todos mis pedidos
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    pedidosFiltrados.map(p => {
+                      const estKey = String(p.estado_pedido || 'recibido').toLowerCase();
+                      const est = ETIQUETA_ESTADO_PEDIDO[estKey] || { texto: p.estado_pedido || 'Recibido', bg: '#F4EFFA', color: '#3C1053', paso: 1 };
+                      const abierto = pedidoExpandido === p.id_pedido;
+                      const items = detallesPorPedido[p.id_pedido] || [];
+                      const facturaDelPedido = facturas.find(f => Number(f.id_pedido) === Number(p.id_pedido) && f.estatus !== 'cancelada');
+
+                      return (
+                        <article key={p.id_pedido} className="wmc-order-card">
+                          <div className="wmc-order-card__top">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                              <span className="wmc-row-card__ico">
+                                <Icono name={p.tipo_entrega === 'sucursal' ? 'bag' : 'truck'} size={20} />
+                              </span>
+                              <div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 2 }}>
+                                  <span style={{ fontSize: 12, color: '#6B6178', fontWeight: 600 }}>
+                                    {p.tipo_entrega === 'sucursal'
+                                      ? `Recolección en Sucursal ${p.sucursal_recoleccion || ''}`
+                                      : 'Envío a domicilio en Puebla'}
+                                  </span>
+                                  <span className="wmc-badge" style={{ background: est.bg, color: est.color }}>
+                                    {est.texto}
+                                  </span>
+                                </div>
+                                <h3 style={{ margin: '0 0 2px', fontSize: 16.5, fontWeight: 900, color: '#22182C' }}>
+                                  {est.texto} · {formatoFechaLarga(p.fecha_pedido || p.created_at)}
+                                </h3>
+                                <div style={{ fontSize: 12.5, color: '#665B73' }}>
+                                  Folio <b style={{ fontFamily: 'monospace', color: '#3C1053' }}>{p.folio || `#${p.id_pedido}`}</b> · Total <b>{dineroMX(p.total)}</b>
+                                  {Number(p.saldo_aplicado || 0) > 0 && ` · Saldo usado: ${dineroMX(p.saldo_aplicado)}`}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                onClick={() => volverAPedirCompleto(p)}
+                                className="wmc-btn wmc-btn--rosa"
+                              >
+                                <Icono name="repeat" size={14} />
+                                <span>Volver a pedir</span>
+                              </button>
+
+                              {p.tipo_entrega === 'sucursal' && p.codigo_qr && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setCerrandoQR(false); setPedidoQR(p); }}
+                                  className="wmc-btn wmc-btn--uva"
+                                >
+                                  <Icono name="qr" size={15} />
+                                  <span>Código QR</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => setPedidoExpandido(abierto ? null : p.id_pedido)}
+                                className="wmc-btn wmc-btn--outline"
+                              >
+                                {abierto ? 'Ocultar detalles' : 'Ver detalles'}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* LÍNEA DE PROGRESO MODERNA ANIMADA */}
+                          {renderStepperPedido(p)}
+
+                          <div className={`wmc-collapse ${abierto ? 'abierto' : ''}`}>
+                            <div className="wmc-collapse__inner">
+                              <div style={{ padding: '16px 20px', borderTop: '1px solid #EFE8F5', background: '#FCF9FE' }}>
+                                {items.length === 0 ? (
+                                  <p style={{ margin: 0, fontSize: 13, color: '#6B6178' }}>Sin líneas registradas.</p>
+                                ) : (
+                                  <div style={{ display: 'grid', gap: 10, marginBottom: 14 }}>
+                                    {items.map((it, idx) => {
+                                      const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_producto);
+                                      const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+                                      return (
+                                        <div
+                                          key={it.id_detalle || idx}
+                                          style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            flexWrap: 'wrap',
+                                            gap: 10,
+                                            paddingBottom: 8,
+                                            borderBottom: '1px solid #EFE7F5'
+                                          }}
+                                        >
+                                          <div>
+                                            <b style={{ fontSize: 13.5, color: '#22182C' }}>{it.cantidad} × {it.nombre_producto}</b>
+                                            <small style={{ display: 'block', fontSize: 12, color: '#6B6178' }}>
+                                              {it.presentacion || 'Pieza'} · {dineroMX(it.precio_unitario)} c/u
+                                              {!disponible && <span style={{ color: '#C8320A', fontWeight: 700 }}> · Sin existencia actual</span>}
+                                            </small>
+                                          </div>
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                            <b style={{ fontSize: 13.5 }}>{dineroMX(it.subtotal_linea)}</b>
+                                            {disponible ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => onAgregarCarrito && onAgregarCarrito(enCat?.codigo_barras || it.codigo_barras, it.nombre_producto, 1)}
+                                                className="wmc-btn wmc-btn--claro"
+                                                style={{ padding: '5px 12px', fontSize: 11.5 }}
+                                              >
+                                                Volver a pedir
+                                              </button>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                onClick={() => setReordenModal({
+                                                  folio: p.folio || `#${p.id_pedido}`,
+                                                  agregados: [],
+                                                  agotados: [{
+                                                    nombre: it.nombre_producto,
+                                                    presentacion: it.presentacion || 'Pieza',
+                                                    recomendaciones: recomendarAlternativas(enCat, it.nombre_producto)
+                                                  }]
+                                                })}
+                                                className="wmc-btn wmc-btn--claro"
+                                                style={{ padding: '5px 12px', fontSize: 11.5, color: '#EC008C', borderColor: '#F3B3D8' }}
+                                              >
+                                                Ver similares
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                                  <small style={{ fontSize: 12, color: '#665B73' }}>
+                                    ¿Algún dulce llegó dañado? Tienes <b>24 horas</b> desde la entrega para reportarlo y recibir bonificación en Saldo a Favor.
+                                  </small>
+                                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                    {facturaDelPedido ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setFacturaVista(facturaDelPedido)}
+                                        className="wmc-btn wmc-btn--claro"
+                                        style={{ padding: '7px 14px', fontSize: 12 }}
+                                      >
+                                        Ver factura ({facturaDelPedido.folio_fiscal})
+                                      </button>
+                                    ) : est.paso > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setFolioAutofactura(p.folio || '');
+                                          navegarSeccion('facturacion');
+                                        }}
+                                        className="wmc-btn wmc-btn--claro"
+                                        style={{ padding: '7px 14px', fontSize: 12 }}
+                                      >
+                                        Autofacturar pedido
+                                      </button>
+                                    ) : null}
+
+                                    <a
+                                      href={waLink(`¡Hola! Quiero reportar garantía 24h en mi pedido ${p.folio || `#${p.id_pedido}`}.`)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="wmc-btn wmc-btn--wa"
+                                      style={{ padding: '7px 14px', fontSize: 12 }}
+                                    >
+                                      Reportar garantía (WhatsApp)
+                                    </a>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* ────────── CANDY PLUS: CREDENCIAL DE MEMBRESÍA BLOQUEADA / HABILITADA ────────── */}
+              {seccionActiva === 'plus' && (
+                <div>
+                  <h2 className="wmc-h2">Candy Plus</h2>
+                  <p className="wmc-sub">
+                    {cliente.es_miembro_plus
+                      ? 'Tu membresía está habilitada. Presenta o disfruta tus beneficios automáticos en la tienda.'
+                      : 'Completa los requisitos de compras para desbloquear tu tarjeta de membresía y recibir tu aviso de activación en Mensajes.'}
+                  </p>
+
+                  <div className="wmc-plus-showcase">
+                    <article
+                      className={`wmc-member-card ${cliente.es_miembro_plus ? 'wmc-member-card--activa' : 'wmc-member-card--bloqueada'}`}
+                      aria-label="Tarjeta de membresía Candy Plus"
+                    >
+                      <div className="wmc-member-top">
+                        <div className="wmc-member-logo">
+                          <img
+                            src="/img/LOGO%20CANDY.png"
+                            alt="Dulcerías Candy"
+                            onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                          />
+                          <span style={{ fontSize: 12, fontWeight: 900, letterSpacing: '0.08em' }}>
+                            MEMBRESÍA PLUS
+                          </span>
+                        </div>
+
+                        {cliente.es_miembro_plus ? (
+                          <span className="wmc-member-active-tag">Habilitada</span>
+                        ) : (
+                          <span className="wmc-member-lock-tag">
+                            <Icono name="lock" size={12} />
+                            <span>Inhabilitada</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="wmc-member-mid">
+                        <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: '0.1em', textTransform: 'uppercase', opacity: 0.72, marginBottom: 4 }}>
+                          {cliente.es_miembro_plus ? 'Clave de socio Candy Plus' : 'Se activará al completar tu meta'}
+                        </div>
+                        <div className="wmc-member-code">
+                          {cliente.es_miembro_plus ? codigoSocioMembresia(cliente.id_cliente) : 'CANDY-••••-••••'}
+                        </div>
+                      </div>
+
+                      <div className="wmc-member-bot" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 }}>
+                        <div>
+                          <small style={{ display: 'block', fontSize: 9.5, letterSpacing: '0.08em', textTransform: 'uppercase', opacity: 0.72 }}>
+                            Socio
+                          </small>
+                          <b style={{ display: 'block', fontSize: 13.5, fontWeight: 800, textTransform: 'uppercase', maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {cliente.nombre_completo}
+                          </b>
+                          <small style={{ display: 'block', fontSize: 10, opacity: 0.75, marginTop: 2 }}>
+                            Desde {miembroDesde(cliente.fecha_registro)}
+                          </small>
+                        </div>
+
+                        <div className="wmc-member-barcode" aria-hidden="true" />
+                      </div>
+                    </article>
+
+                    <div className="wmc-plus-progress-panel">
+                      <div>
+                        <span
+                          className="wmc-badge"
+                          style={{
+                            background: cliente.es_miembro_plus ? '#E8F7EF' : '#F3EFF8',
+                            color: cliente.es_miembro_plus ? '#007A3B' : '#5D5668',
+                            marginBottom: 8
+                          }}
+                        >
+                          {cliente.es_miembro_plus ? 'Membresía habilitada' : 'Bloqueada · En progreso'}
+                        </span>
+                        <h3 style={{ margin: '0 0 6px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+                          {cliente.es_miembro_plus
+                            ? '¡Tu tarjeta Candy Plus ya está activa!'
+                            : 'Requisitos para desbloquear tu membresía'}
+                        </h3>
+                        <p style={{ margin: 0, fontSize: 13, color: '#665B73', lineHeight: 1.5 }}>
+                          {cliente.es_miembro_plus
+                            ? 'Tus beneficios se aplican automáticamente al finalizar cada compra.'
+                            : `Al llegar a ${configPlus.plus_min_pedidos} pedidos y ${dineroMX(configPlus.plus_min_monto)} acumulados, tu tarjeta se habilitará y te avisaremos en tu buzón de Mensajes.`}
+                        </p>
+                      </div>
+
+                      <div style={{ display: 'grid', gap: 14 }}>
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, fontWeight: 700, color: '#22182C' }}>
+                            <span>Pedidos acumulados</span>
+                            <span style={{ color: '#3C1053' }}>
+                              {resumenCompras.totalPedidos} / {configPlus.plus_min_pedidos}
+                            </span>
+                          </div>
+                          <div className="wmc-prog-track">
+                            <div className="wmc-prog-fill" style={{ width: `${cliente.es_miembro_plus ? 100 : resumenCompras.pctPedidos}%` }} />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, fontWeight: 700, color: '#22182C' }}>
+                            <span>Monto acumulado</span>
+                            <span style={{ color: '#3C1053' }}>
+                              {dineroMX(resumenCompras.montoAcumulado)} / {dineroMX(configPlus.plus_min_monto)}
+                            </span>
+                          </div>
+                          <div className="wmc-prog-track">
+                            <div className="wmc-prog-fill" style={{ width: `${cliente.es_miembro_plus ? 100 : resumenCompras.pctMonto}%` }} />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="wmc-config-grid">
+                    <div className="wmc-card" style={{ marginBottom: 0 }}>
+                      <div className="wmc-row-card__ico" style={{ marginBottom: 12 }}><Icono name="truck" size={20} /></div>
+                      <b style={{ display: 'block', fontSize: 15, marginBottom: 4 }}>Envío gratis en Puebla</b>
+                      <p style={{ margin: 0, fontSize: 13, color: '#665B73', lineHeight: 1.5 }}>
+                        {configPlus.plus_envio_gratis
+                          ? `Al desbloquear Candy Plus tu envío a domicilio en Puebla va sin costo en pedidos desde ${dineroMX(configPlus.plus_envio_gratis_minimo)}.`
+                          : 'Recoge sin costo en cualquiera de nuestras 8 sucursales de entrega.'}
+                      </p>
+                    </div>
+
+                    <div className="wmc-card" style={{ marginBottom: 0 }}>
+                      <div className="wmc-row-card__ico wmc-row-card__ico--rosa" style={{ marginBottom: 12 }}><Icono name="tag" size={20} /></div>
+                      <b style={{ display: 'block', fontSize: 15, marginBottom: 4 }}>Descuento y temporadas exclusivas</b>
+                      <p style={{ margin: 0, fontSize: 13, color: '#665B73', lineHeight: 1.5 }}>
+                        {Number(configPlus.plus_descuento_pct) > 0
+                          ? `Recibes ${configPlus.plus_descuento_pct}% de descuento extra sobre el total de tus productos en cada pedido.`
+                          : 'Además del 5% automático desde 5 piezas por producto, tendrás acceso prioritario a temporadas especiales.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {seccionActiva === 'saldo' && (
+                <div>
+                  <h2 className="wmc-h2">Saldo a Favor</h2>
+                  <p className="wmc-sub">
+                    Se abona por faltantes en surtido o garantías de producto dañado reportadas dentro de las 24 horas y puedes aplicarlo directo al finalizar tu compra.
+                  </p>
+
+                  <div className="wmc-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16, background: 'linear-gradient(135deg, #FAF7FC 0%, #FFFFFF 100%)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                      <span className="wmc-row-card__ico wmc-row-card__ico--verde" style={{ width: 52, height: 52 }}>
+                        <Icono name="wallet" size={24} />
+                      </span>
+                      <div>
+                        <small style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#665B73' }}>SALDO DISPONIBLE PARA COMPRAR</small>
+                        <b style={{ fontSize: 30, fontWeight: 900, color: '#007A3B' }}>{dineroMX(cliente.saldo_a_favor)}</b>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => onIrATienda && onIrATienda('#catalogo')} className="wmc-btn wmc-btn--rosa">
+                      Usar en la tienda
+                    </button>
+                  </div>
+
+                  <div className="wmc-card">
+                    <h3 className="wmc-section-lbl">Historial de movimientos</h3>
+                    {movimientosSaldo.length === 0 ? (
+                      <p style={{ margin: 0, fontSize: 13, color: '#6B6178', background: '#FAF7FC', padding: 20, borderRadius: 12, textAlign: 'center' }}>
+                        Aún no tienes abonos ni cargos registrados en tu Saldo a Favor.
+                      </p>
+                    ) : (
+                      <div style={{ display: 'grid', gap: 10 }}>
+                        {movimientosSaldo.map(m => {
+                          const esAbono = m.tipo === 'abono';
+                          return (
+                            <div
+                              key={m.id_movimiento}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 12,
+                                padding: '13px 15px',
+                                borderRadius: 12,
+                                border: '1px solid #ECE3F4',
+                                background: '#FCF9FE'
+                              }}
+                            >
+                              <div>
+                                <b style={{ display: 'block', fontSize: 13.5 }}>{ETIQUETA_MOTIVO_SALDO[m.motivo] || m.motivo}</b>
+                                <small style={{ display: 'block', fontSize: 12, color: '#665B73' }}>
+                                  {m.descripcion || (m.folio_pedido ? `Pedido ${m.folio_pedido}` : 'Movimiento registrado')}
+                                </small>
+                                <small style={{ fontSize: 11, color: '#8A7E96' }}>{formatoFecha(m.created_at)}</small>
+                              </div>
+                              <div style={{ textAlign: 'right' }}>
+                                <b style={{ fontSize: 15.5, color: esAbono ? '#007A3B' : '#C8320A' }}>
+                                  {esAbono ? '+' : '−'}{dineroMX(m.monto)}
+                                </b>
+                                <small style={{ display: 'block', fontSize: 11, color: '#776C84' }}>
+                                  Saldo: {dineroMX(m.saldo_nuevo)}
+                                </small>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {seccionActiva === 'mensajes' && (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 6 }}>
+                    <h2 className="wmc-h2" style={{ margin: 0 }}>Mensajes y avisos</h2>
+                    <span className="wmc-badge" style={{ background: '#E8F7EF', color: '#007A3B' }}>
+                      Todos leídos
+                    </span>
+                  </div>
+                  <p className="wmc-sub">Actualizaciones de tu cuenta, activación de Candy Plus, facturas y bonificaciones de Saldo a Favor.</p>
+
+                  <div style={{ display: 'grid', gap: 12 }}>
+                    {mensajesCuenta.map(msg => (
+                      <article key={msg.id} className="wmc-card" style={{ marginBottom: 0, padding: '18px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                        <div style={{ maxWidth: 560 }}>
+                          <b style={{ display: 'block', fontSize: 14.5, color: '#22182C', marginBottom: 4 }}>{msg.titulo}</b>
+                          <p style={{ margin: '0 0 4px', fontSize: 13, color: '#5A5068', lineHeight: 1.48 }}>{msg.cuerpo}</p>
+                          <small style={{ fontSize: 11.5, color: '#8A7E96' }}>{formatoFecha(msg.fecha)}</small>
+                        </div>
+                        <button type="button" onClick={() => navegarSeccion(msg.accionSeccion)} className="wmc-btn wmc-btn--claro">
+                          {msg.accionTexto}
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ────────── VOLVER A PEDIR (CON RECOMENDACIONES SI ESTÁ AGOTADO) ────────── */}
+              {seccionActiva === 'reordenar' && (
+                <div>
+                  <h2 className="wmc-h2">Volver a pedir</h2>
+                  <p className="wmc-sub">
+                    Tus dulces de compras anteriores. Si alguno está agotado hoy, te sugerimos opciones similares con existencia disponible.
+                  </p>
+
+                  {productosAnteriores.length === 0 ? (
+                    <div className="wmc-card" style={{ textAlign: 'center', padding: '42px 20px' }}>
+                      <div style={{ width: 54, height: 54, borderRadius: 16, background: '#F6F0FB', color: '#3C1053', display: 'grid', placeItems: 'center', margin: '0 auto 12px' }}>
+                        <Icono name="repeat" size={24} />
+                      </div>
+                      <b style={{ display: 'block', fontSize: 15.5, marginBottom: 6 }}>Aún no hay productos frecuentes</b>
+                      <p style={{ fontSize: 13, color: '#665B73', margin: '0 0 18px' }}>
+                        En cuanto realices tu primer pedido, aquí aparecerán tus dulces para volver a pedirlos en segundos.
+                      </p>
+                      <button type="button" onClick={() => onIrATienda && onIrATienda('#catalogo')} className="wmc-btn wmc-btn--rosa">
+                        Ver los más vendidos
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="wmc-config-grid">
+                      {productosAnteriores.map(prod => (
+                        <article key={prod.codigo || prod.nombre} className="wmc-card" style={{ marginBottom: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                              <span className="wmc-badge" style={{ background: '#F4EFFA', color: '#3C1053' }}>
+                                Comprado antes ({prod.veces} pzas)
+                              </span>
+                              <span
+                                className="wmc-badge"
+                                style={{
+                                  background: prod.disponible ? '#E8F7EF' : '#FDECE8',
+                                  color: prod.disponible ? '#007A3B' : '#C8320A'
+                                }}
+                              >
+                                {prod.disponible ? 'Disponible' : 'Sin existencia'}
+                              </span>
+                            </div>
+
+                            <h3 style={{ margin: '0 0 4px', fontSize: 15.5, fontWeight: 800 }}>{prod.nombre}</h3>
+                            <p style={{ margin: 0, fontSize: 12.5, color: '#665B73' }}>
+                              {prod.presentacion} · Precio actual: <b>{dineroMX(prod.precio)}</b>
+                            </p>
+
+                            {!prod.disponible && prod.recomendaciones.length > 0 && (
+                              <div className="wmc-reco-box">
+                                <small style={{ display: 'block', fontSize: 11.5, fontWeight: 800, color: '#3C1053', marginBottom: 6 }}>
+                                  Recomendaciones disponibles similares:
+                                </small>
+                                {prod.recomendaciones.map(rec => (
+                                  <div key={rec.id_producto} className="wmc-reco-item">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                                      <img
+                                        src={resolverImg(rec.imagen_url)}
+                                        alt=""
+                                        style={{ width: 32, height: 32, objectFit: 'contain', borderRadius: 6, background: '#fff', border: '1px solid #ECE3F4', flexShrink: 0 }}
+                                        onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                      />
+                                      <div style={{ minWidth: 0 }}>
+                                        <b style={{ display: 'block', fontSize: 12.5, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                          {rec.nombre_dulce}
+                                        </b>
+                                        <small style={{ fontSize: 11.5, color: '#665B73' }}>
+                                          {dineroMX(rec.precio_unitario)}
+                                        </small>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => onAgregarCarrito && onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, 1)}
+                                      className="wmc-btn wmc-btn--claro"
+                                      style={{ padding: '5px 11px', fontSize: 11.5, flexShrink: 0 }}
+                                    >
+                                      + Agregar
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {prod.disponible ? (
+                            <button
+                              type="button"
+                              onClick={() => onAgregarCarrito && onAgregarCarrito(prod.codigo, prod.nombre, 1)}
+                              className="wmc-btn wmc-btn--rosa"
+                              style={{ width: '100%' }}
+                            >
+                              Volver a pedir
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              className="wmc-btn wmc-btn--claro"
+                              style={{ width: '100%' }}
+                            >
+                              Agotado por el momento
+                            </button>
+                          )}
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {seccionActiva === 'listas' && (
+                <div>
+                  <h2 className="wmc-h2">Piñata y aguinaldos guardados</h2>
+                  <p className="wmc-sub">Retoma tus surtidos interactivos sin empezar desde cero.</p>
+
+                  <div className="wmc-config-grid">
+                    <div className="wmc-card" style={{ marginBottom: 0 }}>
+                      <div className="wmc-row-card__ico wmc-row-card__ico--rosa" style={{ marginBottom: 12 }}><Icono name="gift" size={20} /></div>
+                      <h3 style={{ margin: '0 0 4px', fontSize: 16, fontWeight: 800 }}>Mi Piñata</h3>
+                      <p style={{ margin: '0 0 16px', fontSize: 13, color: '#665B73' }}>
+                        {resumenListas.pinataPiezas > 0
+                          ? `Tienes ${resumenListas.pinataPiezas} dulce(s) guardados dentro de tu piñata.`
+                          : 'Todavía no has echado dulces a tu piñata en este dispositivo.'}
+                      </p>
+                      <button type="button" onClick={() => onIrATienda && onIrATienda('#pinata')} className="wmc-btn wmc-btn--uva">
+                        {resumenListas.pinataPiezas > 0 ? 'Continuar llenando mi piñata' : 'Armar mi piñata'}
+                      </button>
+                    </div>
+
+                    <div className="wmc-card" style={{ marginBottom: 0 }}>
+                      <div className="wmc-row-card__ico wmc-row-card__ico--oro" style={{ marginBottom: 12 }}><Icono name="bag" size={20} /></div>
+                      <h3 style={{ margin: '0 0 4px', fontSize: 16, fontWeight: 800 }}>Mis Aguinaldos</h3>
+                      <p style={{ margin: '0 0 16px', fontSize: 13, color: '#665B73' }}>
+                        {resumenListas.bolsaPiezas > 0
+                          ? `${resumenListas.bolsaPiezas} dulce(s) por bolsita calculados para ${resumenListas.nBolsas} aguinaldos.`
+                          : 'Calcula cuántos paquetes necesitas para tus bolsitas de fiesta.'}
+                      </p>
+                      <button type="button" onClick={() => onIrATienda && onIrATienda('#pinata')} className="wmc-btn wmc-btn--claro">
+                        Ir al calculador de aguinaldos
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {seccionActiva === 'config_inicio' && (
+                <div>
+                  <h2 className="wmc-h2">Configuración</h2>
+                  <p className="wmc-section-lbl" style={{ marginTop: 14 }}>Información personal y fiscal</p>
+
+                  <div className="wmc-config-grid">
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('contacto')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico"><Icono name="user" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C', marginBottom: 3 }}>Información de contacto y contraseña</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>{telEnmascarado(cliente.telefono)} · {cliente.correo}</span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('direcciones')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--rosa"><Icono name="pin" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C', marginBottom: 3 }}>Direcciones y sucursal</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            {cliente.direccion_calle
+                              ? `${cliente.direccion_calle}, ${cliente.direccion_colonia || 'Puebla'}`
+                              : `Sucursal: ${cliente.sucursal_preferida || 'Por definir'}`}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('facturacion')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico"><Icono name="file" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C', marginBottom: 3 }}>Facturación y autofactura</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            {cliente.rfc ? `RFC: ${cliente.rfc} · ${facturas.length} factura(s)` : 'Agrega tus datos fiscales para autofacturar'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('pagos')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--verde"><Icono name="card" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C', marginBottom: 3 }}>Pago y Saldo a Favor</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            Saldo disponible: {dineroMX(cliente.saldo_a_favor)} · Tarjeta, SPEI y efectivo
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
+                    <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('comunicaciones')}>
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--oro"><Icono name="bell" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C', marginBottom: 3 }}>Comunicaciones</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            Promociones WhatsApp: {cliente.acepta_promos_wa ? 'Activadas' : 'Desactivadas'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* ────────── FACTURACIÓN Y AUTOFACTURACIÓN (CFDI 4.0) ────────── */}
+              {seccionActiva === 'facturacion' && (
+                <div>
+                  <h2 className="wmc-h2">Facturación y autofactura</h2>
+                  <p className="wmc-sub">
+                    Guarda tus datos fiscales CFDI 4.0 una sola vez y genera la factura de cualquiera de tus compras en línea al instante.
+                  </p>
+
+                  {/* 1. PERFIL FISCAL */}
+                  <section className="wmc-card">
+                    <h3 className="wmc-section-lbl">1. Mis datos fiscales (CFDI 4.0)</h3>
+                    <form onSubmit={guardarDatosFiscales} style={{ display: 'grid', gap: 14 }}>
+                      <div className="wmc-grid2">
+                        <div className="wmc-field">
+                          <label htmlFor="f-rfc">RFC *</label>
+                          <input
+                            id="f-rfc"
+                            required
+                            maxLength={13}
+                            className="wmc-input"
+                            style={{ textTransform: 'uppercase', fontFamily: 'monospace', fontWeight: 700 }}
+                            placeholder="Ej. XAXX010101000"
+                            value={formFiscal.rfc}
+                            onChange={e => setFormFiscal({ ...formFiscal, rfc: e.target.value.toUpperCase() })}
+                          />
+                        </div>
+
+                        <div className="wmc-field">
+                          <label htmlFor="f-cp">Código Postal fiscal (5 dígitos) *</label>
+                          <input
+                            id="f-cp"
+                            required
+                            maxLength={5}
+                            className="wmc-input"
+                            placeholder="72000"
+                            value={formFiscal.cp_fiscal}
+                            onChange={e => setFormFiscal({ ...formFiscal, cp_fiscal: soloDigitos(e.target.value).slice(0, 5) })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="wmc-field">
+                        <label htmlFor="f-razon">Nombre o Razón Social (como aparece en tu Constancia SAT) *</label>
+                        <input
+                          id="f-razon"
+                          required
+                          className="wmc-input"
+                          style={{ textTransform: 'uppercase' }}
+                          placeholder="SIN REGIMEN SOCIETARIO (EJ. DULCERIAS CANDY)"
+                          value={formFiscal.razon_social}
+                          onChange={e => setFormFiscal({ ...formFiscal, razon_social: e.target.value.toUpperCase() })}
+                        />
+                      </div>
+
+                      <div className="wmc-grid2">
+                        <div className="wmc-field">
+                          <label htmlFor="f-regimen">Régimen Fiscal *</label>
+                          <select
+                            id="f-regimen"
+                            className="wmc-select"
+                            value={formFiscal.regimen_fiscal}
+                            onChange={e => setFormFiscal({ ...formFiscal, regimen_fiscal: e.target.value })}
+                          >
+                            {REGIMENES_SAT.map(r => (
+                              <option key={r.value} value={r.value}>{r.label}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="wmc-field">
+                          <label htmlFor="f-uso">Uso de CFDI *</label>
+                          <select
+                            id="f-uso"
+                            className="wmc-select"
+                            value={formFiscal.uso_cfdi}
+                            onChange={e => setFormFiscal({ ...formFiscal, uso_cfdi: e.target.value })}
+                          >
+                            {USOS_CFDI_SAT.map(u => (
+                              <option key={u.value} value={u.value}>{u.label}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="wmc-field">
+                        <label htmlFor="f-correo">Correo para envío de factura (XML y PDF)</label>
+                        <input
+                          id="f-correo"
+                          type="email"
+                          className="wmc-input"
+                          placeholder="facturacion@ejemplo.com"
+                          value={formFiscal.correo_facturacion}
+                          onChange={e => setFormFiscal({ ...formFiscal, correo_facturacion: e.target.value })}
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button type="submit" disabled={guardandoFiscal} className="wmc-btn wmc-btn--uva">
+                          {guardandoFiscal ? 'Guardando...' : 'Guardar datos fiscales'}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+
+                  {/* 2. AUTOFACTURACIÓN POR FOLIO O SELECCIÓN DE PEDIDO */}
+                  <section className="wmc-card">
+                    <h3 className="wmc-section-lbl">2. Autofacturar una compra</h3>
+                    <p style={{ margin: '0 0 14px', fontSize: 13, color: '#665B73' }}>
+                      Ingresa el folio de tu pedido web o selecciona una compra elegible de tu historial.
+                    </p>
+
+                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
+                      <input
+                        className="wmc-input"
+                        style={{ flex: 1, minWidth: 220, fontFamily: 'monospace', textTransform: 'uppercase' }}
+                        placeholder="Folio del pedido (Ej. CND-20261202-A1B2)"
+                        value={folioAutofactura}
+                        onChange={e => setFolioAutofactura(e.target.value.toUpperCase())}
+                      />
+                      <button
+                        type="button"
+                        disabled={!folioAutofactura.trim() || !datosFiscalesCompletos || facturandoId !== null}
+                        onClick={() => emitirAutofactura({ folio_pedido: folioAutofactura.trim() })}
+                        className="wmc-btn wmc-btn--rosa"
+                      >
+                        {facturandoId === folioAutofactura.trim() ? 'Generando...' : 'Generar autofactura'}
+                      </button>
+                    </div>
+
+                    {!datosFiscalesCompletos && (
+                      <p style={{ margin: '0 0 14px', fontSize: 12.5, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', padding: '9px 12px', borderRadius: 10 }}>
+                        Primero completa y guarda tu RFC, Razón Social, Régimen Fiscal y C.P. en el paso 1.
+                      </p>
+                    )}
+
+                    {pedidosFacturables.length > 0 && (
+                      <div style={{ display: 'grid', gap: 8 }}>
+                        <small style={{ fontSize: 12, fontWeight: 700, color: '#3C1053' }}>
+                          Pedidos recientes disponibles para autofacturar:
+                        </small>
+                        {pedidosFacturables.slice(0, 6).map(p => (
+                          <div
+                            key={p.id_pedido}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                              gap: 10,
+                              padding: '11px 14px',
+                              borderRadius: 12,
+                              border: '1px solid #ECE3F4',
+                              background: '#FCF9FE'
+                            }}
+                          >
+                            <div>
+                              <b style={{ fontFamily: 'monospace', fontSize: 13.5, color: '#3C1053' }}>{p.folio || `#${p.id_pedido}`}</b>
+                              <small style={{ display: 'block', fontSize: 12, color: '#665B73' }}>
+                                {formatoFecha(p.fecha_pedido || p.created_at)} · Total: <b>{dineroMX(Number(p.total || 0) + Number(p.saldo_aplicado || 0))}</b>
+                              </small>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!datosFiscalesCompletos || facturandoId !== null}
+                              onClick={() => emitirAutofactura({ id_pedido: p.id_pedido, folio_pedido: p.folio })}
+                              className="wmc-btn wmc-btn--claro"
+                              style={{ padding: '7px 14px', fontSize: 12 }}
+                            >
+                              {facturandoId === p.id_pedido ? 'Facturando...' : 'Facturar ahora'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 3. HISTORIAL DE FACTURAS EMITIDAS */}
+                  <section className="wmc-card">
+                    <h3 className="wmc-section-lbl">3. Mis facturas emitidas ({facturas.length})</h3>
+                    {facturas.length === 0 ? (
+                      <p style={{ margin: 0, fontSize: 13, color: '#6B6178', background: '#FAF7FC', padding: 18, borderRadius: 12, textAlign: 'center' }}>
+                        Aún no has generado facturas desde tu cuenta.
+                      </p>
+                    ) : (
+                      <div style={{ display: 'grid', gap: 10 }}>
+                        {facturas.map(f => (
+                          <div
+                            key={f.id_factura}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                              gap: 12,
+                              padding: '13px 15px',
+                              borderRadius: 12,
+                              border: '1px solid #ECE3F4',
+                              background: '#FCF9FE'
+                            }}
+                          >
+                            <div>
+                              <b style={{ display: 'block', fontSize: 13.5, fontFamily: 'monospace', color: '#3C1053' }}>{f.folio_fiscal}</b>
+                              <small style={{ display: 'block', fontSize: 12, color: '#665B73' }}>
+                                Pedido {f.folio_pedido} · RFC: <b>{f.rfc}</b> · Total: <b>{dineroMX(f.total)}</b>
+                              </small>
+                              <small style={{ fontSize: 11, color: '#8A7E96' }}>{formatoFecha(f.fecha_emision)}</small>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setFacturaVista(f)}
+                              className="wmc-btn wmc-btn--claro"
+                              style={{ padding: '7px 14px', fontSize: 12 }}
+                            >
+                              Ver comprobante
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+
+              {seccionActiva === 'contacto' && (
+                <div>
+                  <h2 className="wmc-h2">Información de contacto y contraseña</h2>
+                  <p className="wmc-sub">Administra tus datos personales y la seguridad de tu cuenta.</p>
+
+                  <section className="wmc-card">
+                    <h3 className="wmc-section-lbl">Datos de contacto</h3>
+                    <form onSubmit={guardarPerfil} style={{ display: 'grid', gap: 14 }}>
+                      <div className="wmc-grid2">
+                        <div className="wmc-field">
+                          <label htmlFor="pf-nombre">Nombre completo</label>
+                          <input
+                            id="pf-nombre"
+                            required
+                            className="wmc-input"
+                            value={formPerfil.nombre_completo}
+                            onChange={e => setFormPerfil({ ...formPerfil, nombre_completo: e.target.value })}
+                          />
+                        </div>
+
+                        <div className="wmc-field">
+                          <label htmlFor="pf-tel">Celular (10 dígitos)</label>
+                          <input
+                            id="pf-tel"
+                            className="wmc-input"
+                            maxLength={10}
+                            value={formPerfil.telefono}
+                            onChange={e => setFormPerfil({ ...formPerfil, telefono: soloDigitos(e.target.value).slice(0, 10) })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="wmc-field">
+                        <label htmlFor="pf-correo">Correo electrónico</label>
+                        <input id="pf-correo" disabled className="wmc-input" value={cliente.correo || ''} />
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button type="submit" disabled={guardandoPerfil} className="wmc-btn wmc-btn--rosa">
+                          {guardandoPerfil ? 'Guardando...' : 'Guardar datos'}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+
+                  <section className="wmc-card">
+                    <h3 className="wmc-section-lbl">Cambiar contraseña</h3>
+                    <form onSubmit={cambiarContrasenaPerfil} style={{ display: 'grid', gap: 14 }}>
+                      <div className="wmc-grid2">
+                        <div className="wmc-field">
+                          <label htmlFor="cl-nueva">Nueva contraseña</label>
+                          <div className="wmc-pass-wrap">
+                            <input
+                              id="cl-nueva"
+                              type={verNuevaClave ? 'text' : 'password'}
+                              required
+                              minLength={8}
+                              className="wmc-input"
+                              placeholder="Mínimo 8 caracteres"
+                              value={formClave.nueva}
+                              onChange={e => setFormClave({ ...formClave, nueva: e.target.value })}
+                            />
+                            <button type="button" className="wmc-pass-toggle" onClick={() => setVerNuevaClave(v => !v)}>
+                              {verNuevaClave ? 'Ocultar' : 'Ver'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="wmc-field">
+                          <label htmlFor="cl-conf">Confirmar contraseña</label>
+                          <div className="wmc-pass-wrap">
+                            <input
+                              id="cl-conf"
+                              type={verConfClave ? 'text' : 'password'}
+                              required
+                              minLength={8}
+                              className="wmc-input"
+                              placeholder="Repite la contraseña"
+                              value={formClave.confirmar}
+                              onChange={e => setFormClave({ ...formClave, confirmar: e.target.value })}
+                            />
+                            <button type="button" className="wmc-pass-toggle" onClick={() => setVerConfClave(v => !v)}>
+                              {verConfClave ? 'Ocultar' : 'Ver'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button type="submit" disabled={guardandoClave} className="wmc-btn wmc-btn--uva">
+                          {guardandoClave ? 'Actualizando...' : 'Actualizar contraseña'}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                </div>
+              )}
+
+              {seccionActiva === 'direcciones' && (
+                <div>
+                  <h2 className="wmc-h2">Direcciones y sucursal</h2>
+                  <p className="wmc-sub">
+                    Guarda tu dirección de envío dentro de Puebla y tu sucursal preferida para recoger sin costo.
+                  </p>
+
+                  <section className="wmc-card">
+                    <form onSubmit={guardarDireccion} style={{ display: 'grid', gap: 14 }}>
+                      <div className="wmc-field">
+                        <label htmlFor="dir-calle">Calle y número</label>
+                        <input
+                          id="dir-calle"
+                          className="wmc-input"
+                          placeholder="Ej. 5 de Mayo 1204, int. 3"
+                          value={formDir.direccion_calle}
+                          onChange={e => setFormDir({ ...formDir, direccion_calle: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="wmc-grid2">
+                        <div className="wmc-field">
+                          <label htmlFor="dir-col">Colonia</label>
+                          <input
+                            id="dir-col"
+                            className="wmc-input"
+                            placeholder="Nombre de tu colonia"
+                            value={formDir.direccion_colonia}
+                            onChange={e => setFormDir({ ...formDir, direccion_colonia: e.target.value })}
+                          />
+                        </div>
+                        <div className="wmc-field">
+                          <label htmlFor="dir-cp">Código postal (Puebla)</label>
+                          <input
+                            id="dir-cp"
+                            className="wmc-input"
+                            maxLength={5}
+                            placeholder="72000"
+                            value={formDir.direccion_cp}
+                            onChange={e => setFormDir({ ...formDir, direccion_cp: soloDigitos(e.target.value).slice(0, 5) })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="wmc-field">
+                        <label htmlFor="dir-ref">Referencias de entrega</label>
+                        <input
+                          id="dir-ref"
+                          className="wmc-input"
+                          placeholder="Portón verde, entre calles..."
+                          value={formDir.direccion_referencias}
+                          onChange={e => setFormDir({ ...formDir, direccion_referencias: e.target.value })}
+                        />
+                      </div>
+
+                      <div className="wmc-field">
+                        <label htmlFor="dir-suc">Sucursal preferida para recoger gratis</label>
+                        <select
+                          id="dir-suc"
+                          className="wmc-select"
+                          value={formDir.sucursal_preferida}
+                          onChange={e => setFormDir({ ...formDir, sucursal_preferida: e.target.value })}
+                        >
+                          {SUCURSALES.map(g => (
+                            <optgroup key={g.zona} label={g.zona}>
+                              {g.lista.map(s => (
+                                <option key={s} value={s}>{s}</option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+                        <button type="submit" disabled={guardandoDir} className="wmc-btn wmc-btn--rosa">
+                          {guardandoDir ? 'Guardando...' : 'Guardar dirección y sucursal'}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                </div>
+              )}
+
+              {seccionActiva === 'pagos' && (
+                <div>
+                  <h2 className="wmc-h2">Pago y Saldo a Favor</h2>
+                  <p className="wmc-sub">Opciones disponibles al finalizar tu compra en Dulcerías Candy.</p>
+
+                  <div className="wmc-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span className="wmc-row-card__ico wmc-row-card__ico--verde"><Icono name="wallet" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15 }}>Monedero Saldo a Favor</b>
+                          <span style={{ fontSize: 13, color: '#665B73' }}>Disponible: <b style={{ color: '#007A3B' }}>{dineroMX(cliente.saldo_a_favor)}</b></span>
+                        </div>
+                      </div>
+                      <button type="button" onClick={() => navegarSeccion('saldo')} className="wmc-btn wmc-btn--claro">
+                        Ver movimientos
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="wmc-config-grid">
+                    <div className="wmc-card" style={{ marginBottom: 0 }}>
+                      <b style={{ display: 'block', fontSize: 14.5, marginBottom: 4 }}>Tarjeta de crédito o débito</b>
+                      <p style={{ margin: 0, fontSize: 13, color: '#665B73', lineHeight: 1.5 }}>
+                        Aceptamos Visa, Mastercard y American Express con procesamiento cifrado. Por seguridad no guardamos el número completo de tu tarjeta.
+                      </p>
+                    </div>
+                    <div className="wmc-card" style={{ marginBottom: 0 }}>
+                      <b style={{ display: 'block', fontSize: 14.5, marginBottom: 4 }}>Transferencia SPEI o efectivo en sucursal</b>
+                      <p style={{ margin: 0, fontSize: 13, color: '#665B73', lineHeight: 1.5 }}>
+                        Apartamos tu pedido 24 horas para SPEI, o paga directamente en caja al recoger en cualquiera de nuestras 8 sucursales habilitadas.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {seccionActiva === 'comunicaciones' && (
+                <div>
+                  <h2 className="wmc-h2">Comunicaciones y privacidad</h2>
+                  <p className="wmc-sub">Elige cómo prefieres enterarte de novedades, cambios de precios y temporadas.</p>
+
+                  <section className="wmc-card">
+                    <form onSubmit={guardarPerfil} style={{ display: 'grid', gap: 16 }}>
+                      <label style={{ display: 'flex', alignItems: 'flex-start', gap: 12, cursor: 'pointer', background: '#FAF7FC', padding: 16, borderRadius: 12, border: '1px solid #ECE3F4' }}>
+                        <input
+                          type="checkbox"
+                          checked={formPerfil.acepta_promos_wa}
+                          onChange={e => setFormPerfil({ ...formPerfil, acepta_promos_wa: e.target.checked })}
+                          style={{ width: 18, height: 18, marginTop: 2, accentColor: '#EC008C' }}
+                        />
+                        <div>
+                          <b style={{ display: 'block', fontSize: 14, color: '#22182C', marginBottom: 2 }}>
+                            Promociones y temporadas por WhatsApp
+                          </b>
+                          <span style={{ fontSize: 12.5, color: '#665B73', lineHeight: 1.45 }}>
+                            Recibe avisos cuando lancemos temporadas (Día del Niño, Halloween, Posadas, San Valentín) y descuentos especiales en tu celular.
+                          </span>
+                        </div>
+                      </label>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12.5, color: '#665B73', padding: '0 4px' }}>
+                        <Icono name="shield" size={16} />
+                        <span>Tus correos de confirmación de pedido y seguridad siempre llegarán a <b>{cliente.correo}</b>.</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button type="submit" disabled={guardandoPerfil} className="wmc-btn wmc-btn--rosa">
+                          {guardandoPerfil ? 'Guardando...' : 'Guardar preferencias'}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="wmc-feedback">
+            <p>Queremos mejorar para ti, cuéntanos sobre tu experiencia de compra en Dulcerías Candy.</p>
+            <a
+              href={waLink('¡Hola! 👋 Quiero compartir un comentario sobre mi experiencia en la tienda en línea.')}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="wmc-btn wmc-btn--outline"
+            >
+              Dar comentarios
+            </a>
+          </div>
+        </>
+      )}
+
+      {/* MODAL CÓDIGO QR */}
+      {pedidoQR && (
+        <div className={`wmc-qr-backdrop ${cerrandoQR ? 'saliendo' : ''}`} onClick={cerrarModalQR}>
+          <div className={`wmc-qr-modal ${cerrandoQR ? 'saliendo' : ''}`} style={{ textAlign: 'center' }} onClick={e => e.stopPropagation()}>
+            <span className="wmc-badge" style={{ background: '#F4EFFA', color: '#3C1053', marginBottom: 8 }}>
+              Recolección en Sucursal
+            </span>
+            <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+              Pedido {pedidoQR.folio}
+            </h3>
+            <p style={{ margin: '0 0 16px', fontSize: 13, color: '#665B73' }}>
+              Presenta este código en <b>Sucursal {pedidoQR.sucursal_recoleccion}</b> al recoger tus dulces.
+            </p>
+
+            <div style={{ background: '#FAF7FC', border: '1px solid #E7DDF0', borderRadius: 14, padding: 16, display: 'inline-block', marginBottom: 14 }}>
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=210x210&data=${encodeURIComponent(pedidoQR.codigo_qr)}`}
+                alt={`Código QR ${pedidoQR.codigo_qr}`}
+                width={210}
+                height={210}
+                style={{ display: 'block', borderRadius: 8 }}
+              />
+            </div>
+
+            <div style={{ fontFamily: 'monospace', fontSize: 13.5, fontWeight: 800, color: '#3C1053', background: '#F4EFFA', padding: '8px 12px', borderRadius: 10, marginBottom: 16 }}>
+              {pedidoQR.codigo_qr}
+            </div>
+
+            <button type="button" onClick={cerrarModalQR} className="wmc-btn wmc-btn--rosa" style={{ width: '100%' }}>
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE RECOMENDACIONES CUANDO HAY PRODUCTOS AGOTADOS AL VOLVER A PEDIR */}
+      {reordenModal && (
+        <div className="wmc-qr-backdrop" onClick={() => setReordenModal(null)}>
+          <div className="wmc-qr-modal" onClick={e => e.stopPropagation()}>
+            <span className="wmc-badge" style={{ background: '#FCE7F3', color: '#EC008C', marginBottom: 8 }}>
+              Volver a pedir · {reordenModal.folio}
+            </span>
+            <h3 style={{ margin: '0 0 6px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+              Algunos productos están agotados
+            </h3>
+            <p style={{ margin: '0 0 14px', fontSize: 13, color: '#665B73', lineHeight: 1.45 }}>
+              {reordenModal.agregados.length > 0
+                ? `Ya agregamos ${reordenModal.agregados.length} artículo(s) disponibles a tu carrito. Te recomendamos estas alternativas para los agotados:`
+                : 'Estos artículos no tienen existencia hoy. Puedes sustituirlos por cualquiera de estas recomendaciones disponibles:'}
+            </p>
+
+            <div style={{ display: 'grid', gap: 12, marginBottom: 18 }}>
+              {reordenModal.agotados.map((ag, idx) => (
+                <div key={idx} style={{ border: '1px solid #EAE0F2', borderRadius: 13, padding: 13, background: '#FCF9FE' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <b style={{ fontSize: 13.5, color: '#22182C' }}>{ag.nombre}</b>
+                    <span className="wmc-badge" style={{ background: '#FDECE8', color: '#C8320A' }}>Agotado</span>
+                  </div>
+                  {ag.recomendaciones.length > 0 && (
+                    <div className="wmc-reco-box" style={{ background: '#FFFFFF' }}>
+                      <small style={{ display: 'block', fontSize: 11, fontWeight: 800, color: '#3C1053', marginBottom: 6 }}>
+                        Opciones similares con stock:
+                      </small>
+                      {ag.recomendaciones.map(rec => (
+                        <div key={rec.id_producto} className="wmc-reco-item">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                            <img
+                              src={resolverImg(rec.imagen_url)}
+                              alt=""
+                              style={{ width: 32, height: 32, objectFit: 'contain', borderRadius: 6, background: '#FAF7FC', border: '1px solid #ECE3F4', flexShrink: 0 }}
+                              onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <b style={{ display: 'block', fontSize: 12.5, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {rec.nombre_dulce}
+                              </b>
+                              <small style={{ fontSize: 11.5, color: '#665B73' }}>{dineroMX(rec.precio_unitario)}</small>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onAgregarCarrito) onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, 1);
+                            }}
+                            className="wmc-btn wmc-btn--claro"
+                            style={{ padding: '5px 11px', fontSize: 11.5, flexShrink: 0 }}
+                          >
+                            + Agregar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button type="button" onClick={() => setReordenModal(null)} className="wmc-btn wmc-btn--rosa" style={{ width: '100%' }}>
+              Listo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL COMPROBANTE DE AUTOFACTURA */}
+      {facturaVista && (
+        <div className="wmc-qr-backdrop" onClick={() => setFacturaVista(null)}>
+          <div className="wmc-qr-modal" onClick={e => e.stopPropagation()}>
+            <span className="wmc-badge" style={{ background: '#E8F7EF', color: '#007A3B', marginBottom: 8 }}>
+              Comprobante de Autofactura · CFDI 4.0
+            </span>
+            <h3 style={{ margin: '0 0 4px', fontSize: 18, fontWeight: 900, fontFamily: 'monospace', color: '#3C1053' }}>
+              {facturaVista.folio_fiscal}
+            </h3>
+            <p style={{ margin: '0 0 14px', fontSize: 12.5, color: '#665B73' }}>
+              Emitida el {formatoFecha(facturaVista.fecha_emision)} · Pedido {facturaVista.folio_pedido}
+            </p>
+
+            <div style={{ background: '#FAF7FC', border: '1px solid #EAE0F2', borderRadius: 13, padding: 14, fontSize: 12.5, display: 'grid', gap: 6, marginBottom: 16 }}>
+              <div><span style={{ color: '#665B73' }}>RFC Receptor:</span> <b>{facturaVista.rfc}</b></div>
+              <div><span style={{ color: '#665B73' }}>Razón Social:</span> <b>{facturaVista.razon_social}</b></div>
+              <div><span style={{ color: '#665B73' }}>Régimen / Uso CFDI:</span> <b>{facturaVista.regimen_fiscal} · {facturaVista.uso_cfdi}</b></div>
+              <div><span style={{ color: '#665B73' }}>C.P. Fiscal:</span> <b>{facturaVista.cp_fiscal}</b></div>
+              <div><span style={{ color: '#665B73' }}>Envío a correo:</span> <b>{facturaVista.correo_envio}</b></div>
+              <div style={{ borderTop: '1px dashed #DFD3EA', marginTop: 6, paddingTop: 8, display: 'flex', justifyContent: 'space-between' }}>
+                <span>Subtotal: <b>{dineroMX(facturaVista.subtotal)}</b></span>
+                <span>IVA (16%): <b>{dineroMX(facturaVista.iva)}</b></span>
+                <span>Total: <b style={{ color: '#3C1053' }}>{dineroMX(facturaVista.total)}</b></span>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="wmc-btn wmc-btn--claro"
+                style={{ flex: 1 }}
+              >
+                Imprimir / PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => setFacturaVista(null)}
+                className="wmc-btn wmc-btn--rosa"
+                style={{ flex: 1 }}
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
