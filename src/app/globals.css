@@ -3861,3 +3861,282 @@ svg{width:1em;height:1em;fill:currentColor}
   .tarjeta__cara { transition: none; }
   .listo__ico circle, .listo__ico path { animation: none; stroke-dashoffset: 0; }
 }
+
+/* ==========================================================================
+   TARJETA MEMBRESÍA CANDY PLUS — EFECTO METÁLICO Y BRILLO PLATEADO
+   ========================================================================== */
+
+.candy-plus-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  padding: 22px 24px;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  isolation: isolate;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.35s ease;
+}
+
+/* Estado INHABILITADA: Acabado plata cepillada con tono lila suave */
+.candy-plus-card--inhabilitada {
+  color: #4b4458;
+  background:
+    repeating-linear-gradient(
+      -35deg,
+      rgba(255, 255, 255, 0.16) 0px,
+      rgba(255, 255, 255, 0.16) 10px,
+      rgba(130, 118, 155, 0.05) 10px,
+      rgba(130, 118, 155, 0.05) 20px
+    ),
+    linear-gradient(
+      135deg,
+      #d8d4e0 0%,
+      #f2eff7 24%,
+      #c6c1d3 48%,
+      #e9e6f0 74%,
+      #bdb7cb 100%
+    );
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 12px 28px rgba(59, 13, 84, 0.08),
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    inset 0 -1px 2px rgba(96, 84, 122, 0.18);
+}
+
+/* Estado ACTIVA: Uva + Magenta corporativo con destello dorado/plateado */
+.candy-plus-card--activa {
+  color: #ffffff;
+  background:
+    repeating-linear-gradient(
+      -35deg,
+      rgba(255, 255, 255, 0.06) 0px,
+      rgba(255, 255, 255, 0.06) 10px,
+      transparent 10px,
+      transparent 20px
+    ),
+    linear-gradient(
+      135deg,
+      #3b0d54 0%,
+      #6b1070 46%,
+      #ec008c 100%
+    );
+  border: 1px solid rgba(254, 221, 0, 0.45);
+  box-shadow:
+    0 16px 34px rgba(59, 13, 84, 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.35);
+}
+
+.candy-plus-card:hover {
+  transform: translateY(-3px);
+}
+
+.candy-plus-card--inhabilitada:hover {
+  box-shadow:
+    0 16px 34px rgba(59, 13, 84, 0.14),
+    inset 0 1px 2px rgba(255, 255, 255, 0.95);
+}
+
+/* Capa 1: Barrido continuo de brillo plateado diagonal */
+.candy-plus-card::before {
+  content: '';
+  position: absolute;
+  inset: -40% -80%;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 32%,
+    rgba(255, 255, 255, 0.12) 42%,
+    rgba(255, 255, 255, 0.78) 49%,
+    rgba(235, 240, 255, 0.45) 53%,
+    rgba(255, 255, 255, 0.1) 59%,
+    transparent 68%
+  );
+  transform: translateX(-65%) skewX(-12deg);
+  animation: candySilverSheen 4.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Capa 2: Destello metálico sutil tipo respiración en la esquina superior */
+.candy-plus-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 18% 12%,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.08) 38%,
+    transparent 65%
+  );
+  animation: candyMetallicPulse 4.2s ease-in-out infinite;
+}
+
+/* Contenido siempre por encima de las capas de brillo */
+.candy-plus-card__content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 20px;
+  height: 100%;
+}
+
+.candy-plus-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.candy-plus-card__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.candy-plus-card__logo {
+  height: 28px;
+  width: auto;
+  object-fit: contain;
+}
+
+.candy-plus-card--inhabilitada .candy-plus-card__logo {
+  filter: grayscale(1) contrast(0.85) opacity(0.65);
+}
+
+.candy-plus-card__title {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.candy-plus-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  backdrop-filter: blur(6px);
+}
+
+.candy-plus-card--inhabilitada .candy-plus-card__badge {
+  background: rgba(255, 255, 255, 0.55);
+  color: #5c536d;
+  border: 1px solid rgba(114, 102, 138, 0.22);
+}
+
+.candy-plus-card--activa .candy-plus-card__badge {
+  background: #fedd00;
+  color: #230832;
+}
+
+.candy-plus-card__middle {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.candy-plus-card__hint {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+
+.candy-plus-card__code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.candy-plus-card__bottom {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.candy-plus-card__member-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0.62;
+}
+
+.candy-plus-card__member-name {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+.candy-plus-card__since {
+  font-size: 10.5px;
+  opacity: 0.65;
+  margin-top: 2px;
+}
+
+.candy-plus-card__barcode {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 28px;
+  opacity: 0.45;
+}
+
+.candy-plus-card__barcode span {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  border-radius: 1px;
+}
+
+@keyframes candySilverSheen {
+  0% {
+    transform: translateX(-70%) skewX(-12deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  48% {
+    transform: translateX(70%) skewX(-12deg);
+    opacity: 1;
+  }
+  58%,
+  100% {
+    transform: translateX(70%) skewX(-12deg);
+    opacity: 0;
+  }
+}
+
+@keyframes candyMetallicPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .candy-plus-card::before,
+  .candy-plus-card::after {
+    animation: none;
+  }
+}

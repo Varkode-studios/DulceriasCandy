@@ -3,6 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import MiCuentaPanel from '@/components/ecommerce/MiCuentaPanel';
+import TiendaToastHost from '@/components/ecommerce/TiendaToastHost';
+import { notificarTienda } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  EVENTO_LISTAS_ACTUALIZADAS,
+  alternarFavoritoCliente,
+  guardarListasCliente,
+  leerListasCliente
+} from '@/lib/ecommerce/listasCliente';
 import {
   registrarMetricaWeb,
   registrarVisitaUnica,
@@ -162,14 +170,188 @@ export default function TiendaCandy() {
     let busquedaTimer = null;
     let ultimaBusquedaSinResultado = '';
 
-    function avisar(msg, ico='🍬'){
-      const cont = $('#avisos');
-      if (!cont) return;
-      const t = document.createElement('div');
-      t.className = 'aviso';
-      t.innerHTML = `<span aria-hidden="true">${ico}</span><span>${escapar(msg)}</span>`;
-      cont.appendChild(t);
-      setTimeout(()=>{ t.classList.add('sale'); t.addEventListener('animationend',()=>t.remove(),{once:true}); }, 2600);
+    /* ─────────── FAVORITOS Y LISTAS EN TIENDA (SINCRONIZADOS CON SUPABASE) ─────────── */
+    let idsFavoritos = new Set();
+    let totalGuardadosListas = 0;
+
+    function recalcularEstadoFavoritos() {
+      if (!usuario?.id_cliente) {
+        idsFavoritos = new Set();
+        totalGuardadosListas = 0;
+        pintarBadgeFavoritosHeader();
+        return;
+      }
+      const listas = leerListasCliente(usuario.id_cliente);
+      const favLista = listas.find(l => l.esFavoritos || l.id === 'favoritos');
+      const nuevoSet = new Set();
+      (favLista?.items || []).forEach(it => {
+        if (it.codigo_barras) nuevoSet.add(String(it.codigo_barras).trim().toLowerCase());
+        if (it.nombre_dulce) nuevoSet.add(String(it.nombre_dulce).trim().toLowerCase());
+      });
+      idsFavoritos = nuevoSet;
+      totalGuardadosListas = listas.reduce((acc, l) => acc + (l.items?.length || 0), 0);
+      pintarBadgeFavoritosHeader();
+    }
+
+    function pintarBadgeFavoritosHeader() {
+      const badge = $('#fav-head-n');
+      if (badge) {
+        badge.textContent = totalGuardadosListas;
+        badge.hidden = !usuario || totalGuardadosListas <= 0;
+      }
+      const ddFav = $('#dd-fav-txt');
+      if (ddFav) {
+        ddFav.textContent = totalGuardadosListas > 0 ? String(totalGuardadosListas) : '';
+        ddFav.hidden = totalGuardadosListas <= 0;
+      }
+    }
+
+    function esProductoFavorito(p) {
+      if (!p || idsFavoritos.size === 0) return false;
+      const cod = String(p.id || '').trim().toLowerCase();
+      const nom = String(p.nombre || '').trim().toLowerCase();
+      return (cod && idsFavoritos.has(cod)) || (nom && idsFavoritos.has(nom));
+    }
+
+    function actualizarCorazonesEnDOM() {
+      $$('[data-fav]').forEach(btn => {
+        const idProd = btn.dataset.fav;
+        const p = PRODUCTOS.find(x => String(x.id) === String(idProd));
+        const activo = esProductoFavorito(p);
+        btn.classList.toggle('on', activo);
+        btn.setAttribute('aria-pressed', String(activo));
+        btn.setAttribute(
+          'aria-label',
+          activo ? `Quitar ${p?.nombre || 'producto'} de favoritos` : `Guardar ${p?.nombre || 'producto'} en favoritos`
+        );
+        btn.title = activo ? 'Guardado en Mis favoritos' : 'Guardar en Mis favoritos';
+      });
+
+      const btnFichaFav = $('#f-fav');
+      if (btnFichaFav) {
+        const p = PRODUCTOS.find(x => String(x.id) === String(btnFichaFav.dataset.favFicha));
+        const activo = esProductoFavorito(p);
+        btnFichaFav.classList.toggle('on', activo);
+        btnFichaFav.setAttribute('aria-pressed', String(activo));
+        const lbl = $('span', btnFichaFav);
+        if (lbl) lbl.textContent = activo ? 'Guardado en tus favoritos' : 'Guardar en Mis favoritos';
+      }
+    }
+
+function dispararAnimacionLike(el) {
+      if (!el || quieto()) return;
+      el.classList.remove('like-burst');
+      void el.offsetWidth;
+      el.classList.add('like-burst');
+      setTimeout(() => el.classList.remove('like-burst'), 650);
+    }
+
+    async function alternarFavoritoEnTienda(idProd, btnEl = null) {
+      const p = PRODUCTOS.find(x => String(x.id) === String(idProd));
+      if (!p) return;
+
+      if (!usuario?.id_cliente) {
+        notificarTienda({
+          titulo: 'Inicia sesión para guardar favoritos',
+          mensaje: 'Crea listas y accede a tus dulces desde cualquier dispositivo.',
+          tipo: 'marca',
+          icono: 'favorito'
+        });
+        abrirCuenta('entrar', false);
+        return;
+      }
+
+      const payloadProd = {
+        id_producto: p.id_db || null,
+        codigo_barras: String(p.id),
+        nombre_dulce: p.nombre,
+        presentacion: p.unidad || 'Pieza',
+        precio_unitario: Number(p.precio || 0),
+        imagen_url: imgDe(p),
+        cantidad: 1
+      };
+
+      const { agregado } = alternarFavoritoCliente(usuario.id_cliente, payloadProd);
+      recalcularEstadoFavoritos();
+      actualizarCorazonesEnDOM();
+
+      if (agregado) {
+        dispararAnimacionLike(btnEl);
+      }
+
+      notificarTienda({
+        titulo: agregado ? 'Guardado en Mis favoritos' : 'Quitado de Mis favoritos',
+        mensaje: p.nombre,
+        tipo: agregado ? 'marca' : 'neutro',
+        icono: agregado ? 'favorito' : 'favorito-off'
+      });
+
+      try {
+        const { data: sess } = await supabase.auth.getSession();
+        const token = sess?.session?.access_token;
+        if (!token) return;
+
+        const res = await fetch('/api/clientes/perfil', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            accion: 'alternar_item',
+            id_lista: 'favoritos',
+            producto: payloadProd
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && Array.isArray(data.listas)) {
+          guardarListasCliente(usuario.id_cliente, data.listas);
+          recalcularEstadoFavoritos();
+          actualizarCorazonesEnDOM();
+        }
+      } catch (err) {
+        console.error('[Favoritos Sync]:', err);
+      }
+    }
+
+    window.addEventListener(
+      EVENTO_LISTAS_ACTUALIZADAS,
+      () => {
+        recalcularEstadoFavoritos();
+        actualizarCorazonesEnDOM();
+      },
+      { signal }
+    );
+
+function avisar(msg, ico = '🍬', subtitulo = '') {
+      let tipo = 'marca';
+      let icono = 'check';
+
+      if (ico === '🛒') {
+        icono = 'carrito';
+      } else if (ico === '❤️') {
+        icono = 'favorito';
+      } else if (ico === '🤍') {
+        icono = 'favorito-off';
+        tipo = 'neutro';
+      } else if (ico === '⚠️') {
+        icono = 'alerta';
+        tipo = 'alerta';
+      } else if (ico === '🔒' || ico === '💜') {
+        icono = 'lock';
+      } else if (ico === '🎉' || ico === '🪅' || ico === '🎁') {
+        icono = 'pinata';
+      } else if (ico === '👋' || ico === '📋') {
+        icono = 'check';
+        tipo = 'exito';
+      }
+
+      notificarTienda({
+        titulo: msg,
+        mensaje: subtitulo,
+        tipo,
+        icono
+      });
     }
 
     /* ─────────── CATÁLOGO Y FILTROS ─────────── */
@@ -212,6 +394,7 @@ export default function TiendaCandy() {
       const cinco = p.precio * (1 - CONFIG.descuentoPorProducto);
       const agotado = p.stock !== undefined && p.stock <= 0;
       const soloCotizar = p.es_transaccional === false;
+      const fav = esProductoFavorito(p);
 
       const sello = agotado ? `<span class="prod__off" style="background:#5F5C68">Agotado</span>`
                   : off ? `<span class="prod__off">${off}% OFF</span>`
@@ -226,6 +409,16 @@ export default function TiendaCandy() {
       return `
       <article class="prod" style="--c:${colorCat(p.cat)}">
         ${sello}
+        <button
+          type="button"
+          class="prod__fav ${fav ? 'on' : ''}"
+          data-fav="${p.id}"
+          aria-pressed="${fav}"
+          aria-label="${fav ? `Quitar ${escapar(p.nombre)} de favoritos` : `Guardar ${escapar(p.nombre)} en favoritos`}"
+          title="${fav ? 'Guardado en Mis favoritos' : 'Guardar en Mis favoritos'}"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        </button>
         <button class="prod__foto" data-ficha="${p.id}" aria-label="Ver ${escapar(p.nombre)}">
           <img src="${escapar(imgDe(p))}" alt="${escapar(p.nombre)}" loading="lazy" width="180" height="180" onerror="this.src='/img/ICONO.png'">
         </button>
@@ -360,6 +553,7 @@ export default function TiendaCandy() {
       const conDesc = p.precio * CONFIG.piezasParaDescuento * (1-CONFIG.descuentoPorProducto);
       const agotado = p.stock !== undefined && p.stock <= 0;
       const soloCotizar = p.es_transaccional === false;
+      const fav = esProductoFavorito(p);
       const descripcionFinal = p.desc && p.desc.trim()
         ? p.desc
         : `${p.nombre} en presentación ${p.unidad}. Disponible para compra en línea y recolección en sucursal.`;
@@ -412,7 +606,13 @@ export default function TiendaCandy() {
               </div>
               <small id="f-nota"></small>
             </div>
-            <div class="ficha__cta">${botonesFicha}</div>
+            <div class="ficha__cta">
+              ${botonesFicha}
+              <button type="button" class="ficha__fav ${fav ? 'on' : ''}" id="f-fav" data-fav-ficha="${p.id}" aria-pressed="${fav}">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                <span>${fav ? 'Guardado en tus favoritos' : 'Guardar en Mis favoritos'}</span>
+              </button>
+            </div>
             <div class="ficha__meta">
               <span>Recoge sin costo en cualquiera de nuestras 8 sucursales de entrega.</span>
               <span>Paga con tarjeta o transferencia, o en efectivo al recoger en tienda.</span>
@@ -435,6 +635,7 @@ export default function TiendaCandy() {
 
       $('#f-menos').addEventListener('click', ()=>{ if(cantidadFicha>1) cantidadFicha--; nota(); });
       $('#f-mas').addEventListener('click',   ()=>{ if(cantidadFicha < (p.tope || 20)) cantidadFicha++; nota(); });
+      $('#f-fav')?.addEventListener('click', (ev) => alternarFavoritoEnTienda(p.id, ev.currentTarget));
 
       const btnComprar = $('#f-comprar');
       if (btnComprar) {
@@ -626,6 +827,14 @@ export default function TiendaCandy() {
     document.addEventListener('click', e=>{
       if (!e.target.closest('.cuenta-menu-wrap')) {
         cerrarMenuCuenta();
+      }
+
+    const btnFav = e.target.closest('[data-fav]');
+      if (btnFav) {
+        e.preventDefault();
+        e.stopPropagation();
+        alternarFavoritoEnTienda(btnFav.dataset.fav, btnFav);
+        return;
       }
 
       const btnWaCotizar = e.target.closest('[data-wa-cotizar]');
@@ -1183,6 +1392,28 @@ export default function TiendaCandy() {
       } catch (_) {}
     }
 
+    async function sincronizarListasDesdeServidor(tokenActivo = null) {
+      if (!usuario?.id_cliente) return;
+      try {
+        let token = tokenActivo;
+        if (!token) {
+          const { data: sess } = await supabase.auth.getSession();
+          token = sess?.session?.access_token;
+        }
+        if (!token) return;
+        const res = await fetch('/api/clientes/perfil', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store'
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (res.ok && Array.isArray(payload.listas) && !signal.aborted) {
+          guardarListasCliente(usuario.id_cliente, payload.listas);
+          recalcularEstadoFavoritos();
+          actualizarCorazonesEnDOM();
+        }
+      } catch (_) {}
+    }
+
     function mapearClienteSesion(cli) {
       return {
         id_cliente: cli.id_cliente || null,
@@ -1427,6 +1658,7 @@ export default function TiendaCandy() {
           $('#abrir-cuenta')?.setAttribute('aria-expanded', String(abrir));
           const ddSaldo = $('#dd-saldo-txt');
           if (ddSaldo) ddSaldo.textContent = dinero(usuario.saldo_a_favor || 0);
+          pintarBadgeFavoritosHeader();
         } else {
           location.hash = '#/cuenta/inicio';
         }
@@ -1442,6 +1674,8 @@ export default function TiendaCandy() {
       await API.salir();
       usuario = null;
       try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+      recalcularEstadoFavoritos();
+      actualizarCorazonesEnDOM();
       pintarCuenta();
       if (dlg.open) dlg.close();
       if (location.hash.startsWith('#/cuenta')) {
@@ -1492,6 +1726,7 @@ export default function TiendaCandy() {
 
       const ddSaldo = $('#dd-saldo-txt');
       if (ddSaldo) ddSaldo.textContent = dinero(usuario?.saldo_a_favor || 0);
+      pintarBadgeFavoritosHeader();
 
       const badgeSaldo = usuario && Number(usuario.saldo_a_favor || 0) > 0
         ? ` · Saldo a favor: <b>${dinero(usuario.saldo_a_favor)}</b>`
@@ -1505,7 +1740,10 @@ export default function TiendaCandy() {
     function entrar(u, saludo){
       usuario = mapearClienteSesion(u);
       guardarJSON(LLAVE_SESION, usuario);
+      recalcularEstadoFavoritos();
+      actualizarCorazonesEnDOM();
       pintarCuenta();
+      sincronizarListasDesdeServidor();
 
       const continuarPago = pendienteIrAPago;
       pendienteIrAPago = false;
@@ -1518,6 +1756,16 @@ export default function TiendaCandy() {
     }
 
     $('#abrir-cuenta').addEventListener('click', () => abrirCuenta('entrar', false), { signal });
+
+    $('#abrir-tus-productos')?.addEventListener('click', () => {
+      cerrarMenuCuenta();
+      if (!usuario) {
+        avisar('Inicia sesión para ver tus favoritos y compras anteriores', '💜');
+        abrirCuenta('entrar', false);
+        return;
+      }
+      location.hash = '#/cuenta/favoritos';
+    }, { signal });
 
     $('#cuenta-dropdown')?.addEventListener('click', e => {
       const btnSec = e.target.closest('[data-cuenta-sec]');
@@ -1622,6 +1870,8 @@ export default function TiendaCandy() {
           if (usuario) {
             usuario = null;
             try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+            recalcularEstadoFavoritos();
+            actualizarCorazonesEnDOM();
             pintarCuenta();
             if (location.hash.startsWith('#/cuenta')) {
               location.hash = '#/';
@@ -1648,6 +1898,8 @@ export default function TiendaCandy() {
             await supabase.auth.signOut();
             usuario = null;
             try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+            recalcularEstadoFavoritos();
+            actualizarCorazonesEnDOM();
             pintarCuenta();
             if (location.hash.startsWith('#/cuenta')) {
               location.hash = '#/';
@@ -1658,6 +1910,11 @@ export default function TiendaCandy() {
 
         usuario = mapearClienteSesion(payload.cliente);
         guardarJSON(LLAVE_SESION, usuario);
+        if (Array.isArray(payload.listas)) {
+          guardarListasCliente(usuario.id_cliente, payload.listas);
+        }
+        recalcularEstadoFavoritos();
+        actualizarCorazonesEnDOM();
         pintarCuenta();
       } catch (_) {}
     })();
@@ -2517,6 +2774,7 @@ export default function TiendaCandy() {
         pintarCatalogo();
         pintarCarrito();
         pintarPinata();
+        actualizarCorazonesEnDOM();
 
         const m = location.hash.match(/^#\/producto\/(.+)$/);
         if (m) {
@@ -2533,6 +2791,7 @@ export default function TiendaCandy() {
     }
 
     /* ─────────── ARRANQUE INICIAL ─────────── */
+    recalcularEstadoFavoritos();
     llenarSucursales();
     pintarTarjeta();
     pintarCatnav();
@@ -2692,6 +2951,19 @@ export default function TiendaCandy() {
               <span className="acc__txt"><small>¿Dudas?</small><b>Escríbenos</b></span>
             </a>
 
+           <button
+              type="button"
+              className="acc acc--fav"
+              id="abrir-tus-productos"
+              aria-label="Mis favoritos y tus productos"
+            >
+              <span className="acc__ico" aria-hidden="true">
+                <svg className="ico-heart" viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                <b className="acc__n" id="fav-head-n" hidden>0</b>
+              </span>
+              <span className="acc__txt"><small>Mis favoritos</small><b>Tus productos</b></span>
+            </button>
+
             <div className="cuenta-menu-wrap" style={{ position: 'relative' }}>
               <button
                 className="acc"
@@ -2709,6 +2981,12 @@ export default function TiendaCandy() {
                 <button type="button" className="cuenta-dd__it" data-cuenta-sec="pedidos" role="menuitem">
                   <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><polyline points="3.27 6.96 12 12.01 20.73 6.96" /><line x1="12" y1="22.08" x2="12" y2="12" /></svg>
                   <span>Pedidos</span>
+                </button>
+
+                <button type="button" className="cuenta-dd__it" data-cuenta-sec="favoritos" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg>
+                  <span>Listas y favoritos</span>
+                  <b id="dd-fav-txt" className="cuenta-dd__fav" hidden>0</b>
                 </button>
 
                 <button type="button" className="cuenta-dd__it" data-cuenta-sec="plus" role="menuitem">
@@ -3221,7 +3499,7 @@ export default function TiendaCandy() {
         <span className="fab__globo">¿Dudas? Escríbenos</span>
       </a>
 
-      <div className="avisos" id="avisos" aria-live="polite"></div>
+      <TiendaToastHost />
 
       {/* ══════════ MODAL: MI CUENTA (SUPABASE AUTH + tbl_clientes) ══════════ */}
       <dialog className="cuenta" id="cuenta" aria-labelledby="cuenta-t">
@@ -3607,6 +3885,187 @@ export default function TiendaCandy() {
       </dialog>
 
       <style>{`
+        /* Botón de corazón con animación tipo "Me gusta" en tarjetas del catálogo y estantes */
+        .prod {
+          position: relative;
+        }
+        .prod__fav {
+          position: absolute;
+          top: 10px;
+          right: 10px;
+          z-index: 4;
+          width: 35px;
+          height: 35px;
+          border-radius: 50%;
+          border: 1px solid #ECE2F4;
+          background: rgba(255, 255, 255, 0.95);
+          color: #5A5068;
+          display: grid;
+          place-items: center;
+          cursor: pointer;
+          overflow: visible;
+          box-shadow: 0 4px 10px rgba(42, 12, 62, 0.08);
+          transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+                      color 0.18s ease,
+                      border-color 0.18s ease,
+                      background 0.18s ease,
+                      box-shadow 0.18s ease;
+        }
+        .prod__fav svg {
+          width: 17px;
+          height: 17px;
+          fill: none;
+          stroke: currentColor;
+          stroke-width: 2;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+          transition: transform 0.2s ease;
+        }
+        .prod__fav:hover {
+          transform: scale(1.1);
+          color: #EC008C;
+          border-color: #F5B8DC;
+          background: #FFF2F9;
+        }
+        .prod__fav:active {
+          transform: scale(0.9);
+        }
+        .prod__fav.on {
+          color: #EC008C;
+          border-color: #F5B8DC;
+          background: #FFF2F9;
+          box-shadow: 0 6px 14px rgba(236, 0, 140, 0.22);
+        }
+        .prod__fav.on svg {
+          fill: currentColor;
+        }
+
+        /* Onda circular y chispas al dar "Me gusta" */
+        .prod__fav::after {
+          content: '';
+          position: absolute;
+          inset: -2px;
+          border-radius: 50%;
+          border: 2px solid #EC008C;
+          opacity: 0;
+          transform: scale(0.6);
+          pointer-events: none;
+        }
+        .prod__fav::before {
+          content: '';
+          position: absolute;
+          top: 50%;
+          left: 50%;
+          width: 4px;
+          height: 4px;
+          border-radius: 50%;
+          opacity: 0;
+          pointer-events: none;
+          transform: translate(-50%, -50%) scale(0.4);
+          box-shadow:
+            0 -22px 0 0 #EC008C,
+            19px -11px 0 0 #FEDD00,
+            19px 11px 0 0 #EC008C,
+            0 22px 0 0 #F7941D,
+            -19px 11px 0 0 #EC008C,
+            -19px -11px 0 0 #FEDD00;
+        }
+        .prod__fav.like-burst svg,
+        .ficha__fav.like-burst svg {
+          animation: candyHeartBurst 0.52s cubic-bezier(0.17, 0.89, 0.32, 1.49);
+        }
+        .prod__fav.like-burst::after {
+          animation: candyHeartRing 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .prod__fav.like-burst::before {
+          animation: candyHeartSparks 0.56s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        /* Botón de favoritos dentro de la ficha de producto */
+        .ficha__fav {
+          width: 100%;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          padding: 10px 16px;
+          border-radius: 999px;
+          border: 1.5px solid #E2D5EE;
+          background: #FFFFFF;
+          color: #3C1053;
+          font-size: 13.5px;
+          font-weight: 700;
+          cursor: pointer;
+          transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
+        }
+        .ficha__fav svg {
+          width: 17px;
+          height: 17px;
+          fill: none;
+          stroke: currentColor;
+          stroke-width: 2;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+        }
+        .ficha__fav:hover {
+          background: #FFF2F9;
+          border-color: #F5B8DC;
+          color: #EC008C;
+          transform: translateY(-1px);
+        }
+        .ficha__fav:active {
+          transform: scale(0.98);
+        }
+        .ficha__fav.on {
+          background: #FFF2F9;
+          border-color: #EC008C;
+          color: #EC008C;
+        }
+        .ficha__fav.on svg {
+          fill: currentColor;
+        }
+
+        @keyframes candyHeartBurst {
+          0%   { transform: scale(1); }
+          25%  { transform: scale(0.72); }
+          55%  { transform: scale(1.38); }
+          80%  { transform: scale(0.92); }
+          100% { transform: scale(1); }
+        }
+        @keyframes candyHeartRing {
+          0%   { opacity: 0.75; transform: scale(0.75); }
+          100% { opacity: 0; transform: scale(1.75); }
+        }
+        @keyframes candyHeartSparks {
+          0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.35); }
+          25%  { opacity: 1; }
+          100% { opacity: 0; transform: translate(-50%, -50%) scale(1.35); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .prod__fav.like-burst svg,
+          .ficha__fav.like-burst svg,
+          .prod__fav.like-burst::after,
+          .prod__fav.like-burst::before {
+            animation: none;
+          }
+        }
+
+        /* Ícono corazón en header (Tus productos) */
+        .acc--fav .ico-heart {
+          width: 22px;
+          height: 22px;
+          fill: none;
+          stroke: currentColor;
+          stroke-width: 2;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+        }
+        @media (max-width: 980px) {
+          .acc--fav .acc__txt {
+            display: none;
+          }
+        }
+
         .cuenta-dd {
           position: absolute;
           top: calc(100% + 12px);
@@ -3676,6 +4135,15 @@ export default function TiendaCandy() {
           padding: 2px 8px;
           border-radius: 99px;
         }
+        .cuenta-dd__fav {
+          margin-left: auto;
+          font-size: 11.5px;
+          font-weight: 800;
+          color: #EC008C;
+          background: #FFF2F9;
+          padding: 2px 8px;
+          border-radius: 99px;
+        }
         .cuenta-dd__sep {
           height: 1px;
           background: #EFE7F5;
@@ -3684,76 +4152,6 @@ export default function TiendaCandy() {
         .cuenta-dd__it--salir:hover {
           background: #FFF3F1;
           color: #C8320A;
-        }
-          #avisos {
-          position: fixed;
-          top: 96px;
-          right: 20px;
-          bottom: auto;
-          left: auto;
-          transform: none;
-          z-index: 240;
-          display: flex;
-          flex-direction: column;
-          align-items: flex-end;
-          gap: 10px;
-          pointer-events: none;
-        }
-        #avisos .aviso {
-          position: relative;
-          overflow: hidden;
-          display: inline-flex;
-          align-items: center;
-          gap: 11px;
-          max-width: min(370px, calc(100vw - 32px));
-          padding: 12px 18px 14px;
-          border-radius: 15px;
-          background: linear-gradient(135deg, #3C1053 0%, #5B1677 100%);
-          color: #FFFFFF;
-          font-size: 13.5px;
-          font-weight: 700;
-          line-height: 1.35;
-          border: 1.5px solid rgba(254, 221, 0, 0.5);
-          box-shadow: 0 18px 36px rgba(42, 10, 62, 0.34), 0 0 0 1px rgba(236, 0, 140, 0.28);
-          pointer-events: auto;
-          animation: candyAvisoIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-        }
-        #avisos .aviso > span:first-child {
-          width: 30px;
-          height: 30px;
-          border-radius: 10px;
-          background: rgba(254, 221, 0, 0.18);
-          border: 1px solid rgba(254, 221, 0, 0.42);
-          display: grid;
-          place-items: center;
-          font-size: 15px;
-          flex-shrink: 0;
-        }
-        #avisos .aviso::after {
-          content: '';
-          position: absolute;
-          left: 0;
-          bottom: 0;
-          height: 3.5px;
-          width: 100%;
-          background: linear-gradient(90deg, #FEDD00 0%, #EC008C 100%);
-          transform-origin: left;
-          animation: candyAvisoBar 2.6s linear forwards;
-        }
-        #avisos .aviso.sale {
-          animation: candyAvisoOut 0.22s ease forwards;
-        }
-        @keyframes candyAvisoIn {
-          from { opacity: 0; transform: translateX(22px) scale(0.96); }
-          to   { opacity: 1; transform: translateX(0) scale(1); }
-        }
-        @keyframes candyAvisoOut {
-          from { opacity: 1; transform: translateX(0) scale(1); }
-          to   { opacity: 0; transform: translateX(18px) scale(0.96); }
-        }
-        @keyframes candyAvisoBar {
-          from { transform: scaleX(1); }
-          to   { transform: scaleX(0); }
         }
       `}</style>
     </>

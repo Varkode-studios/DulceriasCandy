@@ -2,6 +2,17 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import {
+  EVENTO_LISTAS_ACTUALIZADAS,
+  actualizarCantidadEnLista,
+  alternarFavoritoCliente,
+  alternarProductoEnLista,
+  eliminarListaPersonalizada,
+  guardarListasCliente,
+  leerListasCliente,
+  productoEstaEnLista,
+  quitarProductoDeLista
+} from '@/lib/ecommerce/listasCliente';
 
 const WHATSAPP_TIENDA = '522214349590';
 const LLAVE_ENTREGA = 'candy_entrega_v1';
@@ -66,6 +77,7 @@ const NOMBRES_SECCION = {
   saldo: 'Saldo a Favor',
   mensajes: 'Mensajes',
   reordenar: 'Volver a pedir',
+  favoritos: 'Listas y favoritos',
   listas: 'Piñata y aguinaldos',
   config_inicio: 'Configuración de la cuenta',
   contacto: 'Información de contacto y contraseña',
@@ -139,12 +151,13 @@ function resolverImg(url) {
 }
 
 function Icono({ name, size = 18 }) {
+  const esRelleno = name === 'heart-filled';
   const props = {
-    className: 'wmc-svg',
+    className: esRelleno ? 'wmc-svg wmc-svg--filled' : 'wmc-svg',
     width: size,
     height: size,
     viewBox: '0 0 24 24',
-    fill: 'none',
+    fill: esRelleno ? 'currentColor' : 'none',
     stroke: 'currentColor',
     strokeWidth: '1.85',
     strokeLinecap: 'round',
@@ -191,6 +204,8 @@ function Icono({ name, size = 18 }) {
       return <svg {...props}><polyline points="9 18 15 12 9 6" /></svg>;
     case 'chevron-down':
       return <svg {...props}><polyline points="6 9 12 15 18 9" /></svg>;
+    case 'arrow-left':
+      return <svg {...props}><line x1="19" y1="12" x2="5" y2="12" /><polyline points="12 19 5 12 12 5" /></svg>;
     case 'search':
       return <svg {...props}><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>;
     case 'qr':
@@ -199,6 +214,15 @@ function Icono({ name, size = 18 }) {
       return <svg {...props}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>;
     case 'check':
       return <svg {...props}><polyline points="20 6 9 17 4 12" /></svg>;
+    case 'heart':
+    case 'heart-filled':
+      return <svg {...props}><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg>;
+    case 'plus':
+      return <svg {...props}><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>;
+    case 'trash':
+      return <svg {...props}><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></svg>;
+    case 'list':
+      return <svg {...props}><line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" /><line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" /></svg>;
     default:
       return null;
   }
@@ -231,6 +255,17 @@ export default function MiCuentaPanel({
     plus_descuento_pct: 0
   });
 
+  // Favoritos y Listas (sincronizados con Supabase)
+  const [listasCliente, setListasCliente] = useState([]);
+  const [listaActivaId, setListaActivaId] = useState(null);
+  const [modalCrearLista, setModalCrearLista] = useState(false);
+  const [nombreNuevaLista, setNombreNuevaLista] = useState('');
+  const [guardandoLista, setGuardandoLista] = useState(false);
+  const [modalAsignarProducto, setModalAsignarProducto] = useState(null);
+  const [modalAgregarDesdeCatalogo, setModalAgregarDesdeCatalogo] = useState(false);
+  const [busquedaCatalogoLista, setBusquedaCatalogoLista] = useState('');
+  const [filtroCatReordenar, setFiltroCatReordenar] = useState('Todos');
+
   const [resumenListas, setResumenListas] = useState({ pinataPiezas: 0, bolsaPiezas: 0, nBolsas: 20 });
   const [grupoCuentaAbierto, setGrupoCuentaAbierto] = useState(true);
   const [grupoConfigAbierto, setGrupoConfigAbierto] = useState(true);
@@ -240,7 +275,7 @@ export default function MiCuentaPanel({
   const [pedidoExpandido, setPedidoExpandido] = useState(null);
   const [pedidoQR, setPedidoQR] = useState(null);
   const [cerrandoQR, setCerrandoQR] = useState(false);
-  const [reordenModal, setReordenModal] = useState(null); // { folio, agregados: [], agotados: [{ nombre, recomendaciones: [] }] }
+  const [reordenModal, setReordenModal] = useState(null);
   const [facturaVista, setFacturaVista] = useState(null);
   const [aviso, setAviso] = useState(null);
 
@@ -303,6 +338,35 @@ export default function MiCuentaPanel({
     return refData?.session?.access_token || null;
   }
 
+  async function sincronizarListaServidor(bodyPayload) {
+    if (!cliente?.id_cliente) return { ok: false, error: 'Sesión no disponible.' };
+    try {
+      const token = await obtenerTokenActivo();
+      if (!token) return { ok: false, error: 'Tu sesión expiró. Inicia sesión de nuevo.' };
+
+      const res = await fetch('/api/clientes/perfil', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(bodyPayload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'No se pudo actualizar tu lista.' };
+      }
+
+      if (Array.isArray(data.listas)) {
+        setListasCliente(data.listas);
+        guardarListasCliente(cliente.id_cliente, data.listas);
+      }
+      return { ok: true, data };
+    } catch (err) {
+      return { ok: false, error: err.message || 'Error de conexión al guardar la lista.' };
+    }
+  }
+
   useEffect(() => {
     leerListasLocales();
     let cancelado = false;
@@ -335,6 +399,14 @@ export default function MiCuentaPanel({
 
         const cliData = payload.cliente;
         setCliente(cliData);
+
+        if (Array.isArray(payload.listas)) {
+          setListasCliente(payload.listas);
+          guardarListasCliente(cliData.id_cliente, payload.listas);
+        } else {
+          setListasCliente(leerListasCliente(cliData.id_cliente));
+        }
+
         if (onActualizarUsuario) onActualizarUsuario(cliData);
 
         try {
@@ -391,6 +463,18 @@ export default function MiCuentaPanel({
     return () => { cancelado = true; };
   }, [supabase]);
 
+  // Sincronización en tiempo real si se modifica un favorito desde la tienda
+  useEffect(() => {
+    if (!cliente?.id_cliente) return;
+    const sincronizar = () => setListasCliente(leerListasCliente(cliente.id_cliente));
+    window.addEventListener(EVENTO_LISTAS_ACTUALIZADAS, sincronizar);
+    window.addEventListener('storage', sincronizar);
+    return () => {
+      window.removeEventListener(EVENTO_LISTAS_ACTUALIZADAS, sincronizar);
+      window.removeEventListener('storage', sincronizar);
+    };
+  }, [cliente?.id_cliente]);
+
   // Mapa rápido de disponibilidad y buscador de recomendaciones similares
   const mapaCatalogo = useMemo(() => {
     const porCodigo = new Map();
@@ -421,12 +505,10 @@ export default function MiCuentaPanel({
     const idExcluido = prodCatalogo?.id_producto;
     const catObjetivo = prodCatalogo?.id_categoria;
 
-    // 1. Misma categoría con stock
     let sugeridos = catObjetivo
       ? disponibles.filter(p => p.id_categoria === catObjetivo && p.id_producto !== idExcluido)
       : [];
 
-    // 2. Coincidencia por palabra clave en el nombre (ej. gomita, chocolate, paleta, tamarindo)
     if (sugeridos.length < 3 && nombreOriginal) {
       const palabras = String(nombreOriginal)
         .toLowerCase()
@@ -441,7 +523,6 @@ export default function MiCuentaPanel({
       sugeridos = [...sugeridos, ...porPalabra];
     }
 
-    // 3. Relleno con productos disponibles populares
     if (sugeridos.length < 3) {
       const resto = disponibles.filter(
         p => p.id_producto !== idExcluido && !sugeridos.some(s => s.id_producto === p.id_producto)
@@ -464,7 +545,6 @@ export default function MiCuentaPanel({
 
     items.forEach(it => {
       const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_producto);
-      // Si el catálogo sincronizó y el producto existe como disponible (o si el catálogo aún está vacío)
       const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
 
       if (disponible && (enCat?.codigo_barras || it.codigo_barras)) {
@@ -495,7 +575,219 @@ export default function MiCuentaPanel({
     }
   }
 
+  // Acciones de Favoritos y Listas (optimistas + persistidas en Supabase)
+  const listaFavoritos = useMemo(
+    () =>
+      listasCliente.find(l => l.esFavoritos || l.id === 'favoritos') || {
+        id: 'favoritos',
+        nombre: 'Mis favoritos',
+        esFavoritos: true,
+        items: []
+      },
+    [listasCliente]
+  );
+
+  const listaSeleccionada = useMemo(
+    () => listasCliente.find(l => l.id === listaActivaId) || null,
+    [listasCliente, listaActivaId]
+  );
+
+  const totalArticulosGuardados = useMemo(
+    () => listasCliente.reduce((acc, l) => acc + (l.items?.length || 0), 0),
+    [listasCliente]
+  );
+
+  const catalogoFiltradoParaLista = useMemo(() => {
+    const q = busquedaCatalogoLista.trim().toLowerCase();
+    const base = catalogoStock.filter(p => p.disponible !== false);
+    if (!q) return base.slice(0, 14);
+    return base
+      .filter(p =>
+        `${p.nombre_dulce || ''} ${p.codigo_barras || ''} ${p.presentacion || ''}`
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 20);
+  }, [catalogoStock, busquedaCatalogoLista]);
+
+  function construirPayloadProducto(prod) {
+    return {
+      id_producto: prod?.id_producto ?? null,
+      codigo_barras: String(prod?.codigo_barras || prod?.codigo || prod?.nombre_dulce || prod?.nombre || '').trim(),
+      nombre_dulce: String(prod?.nombre_dulce || prod?.nombre || 'Producto Dulcerías Candy').trim(),
+      presentacion: prod?.presentacion || 'Pieza',
+      precio_unitario: Number(prod?.precio_unitario ?? prod?.precio ?? 0),
+      imagen_url: prod?.imagen_url || prod?.imagen || null,
+      cantidad: Math.max(1, Number(prod?.cantidad || 1))
+    };
+  }
+
+  async function manejarToggleFavorito(prod) {
+    if (!cliente?.id_cliente) return;
+    const payloadProd = construirPayloadProducto(prod);
+
+    // Respuesta inmediata
+    const { listas, agregado } = alternarFavoritoCliente(cliente.id_cliente, payloadProd);
+    setListasCliente(listas);
+    mostrarAviso(
+      agregado ? 'Guardado en Mis favoritos' : 'Quitado de Mis favoritos',
+      payloadProd.nombre_dulce
+    );
+
+    const r = await sincronizarListaServidor({
+      accion: 'alternar_item',
+      id_lista: 'favoritos',
+      producto: payloadProd
+    });
+    if (!r.ok) {
+      mostrarAviso('No se pudo sincronizar', r.error, 'error');
+    }
+  }
+
+  async function manejarCrearLista(e) {
+    e.preventDefault();
+    const nombreLimpio = nombreNuevaLista.trim();
+    if (!cliente?.id_cliente || !nombreLimpio || guardandoLista) return;
+
+    setGuardandoLista(true);
+    try {
+      const r = await sincronizarListaServidor({
+        accion: 'crear_lista',
+        nombre: nombreLimpio
+      });
+      if (!r.ok) {
+        mostrarAviso('No se pudo crear la lista', r.error, 'error');
+        return;
+      }
+
+      setNombreNuevaLista('');
+      setModalCrearLista(false);
+      if (r.data?.nuevaId) {
+        setListaActivaId(r.data.nuevaId);
+      }
+      mostrarAviso('Lista creada', `Ya puedes agregar dulces a "${nombreLimpio}".`);
+    } finally {
+      setGuardandoLista(false);
+    }
+  }
+
+  async function manejarEliminarLista(lista) {
+    if (!cliente?.id_cliente || lista.esFavoritos) return;
+
+    const actualizadas = eliminarListaPersonalizada(cliente.id_cliente, lista.id);
+    setListasCliente(actualizadas);
+    if (listaActivaId === lista.id) setListaActivaId(null);
+    mostrarAviso('Lista eliminada', `Se eliminó "${lista.nombre}".`);
+
+    const r = await sincronizarListaServidor({
+      accion: 'eliminar_lista',
+      id_lista: lista.id
+    });
+    if (!r.ok) {
+      mostrarAviso('Error al eliminar en servidor', r.error, 'error');
+    }
+  }
+
+  async function manejarToggleEnListaEspecifica(idLista, prod, nombreLista = '') {
+    if (!cliente?.id_cliente) return;
+    const payloadProd = construirPayloadProducto(prod);
+
+    const { listas, agregado } = alternarProductoEnLista(cliente.id_cliente, idLista, payloadProd);
+    setListasCliente(listas);
+    mostrarAviso(
+      agregado ? `Agregado a ${nombreLista || 'tu lista'}` : `Quitado de ${nombreLista || 'tu lista'}`,
+      payloadProd.nombre_dulce
+    );
+
+    const r = await sincronizarListaServidor({
+      accion: 'alternar_item',
+      id_lista: idLista,
+      producto: payloadProd
+    });
+    if (!r.ok) {
+      mostrarAviso('No se pudo sincronizar', r.error, 'error');
+    }
+  }
+
+  async function manejarCambiarCantidadEnLista(idLista, item, delta) {
+    if (!cliente?.id_cliente) return;
+    const clave = String(item.codigo_barras || item.nombre_dulce || '').trim();
+    const nuevaCantidad = Math.max(1, Math.min(99, Number(item.cantidad || 1) + delta));
+
+    setListasCliente(actualizarCantidadEnLista(cliente.id_cliente, idLista, clave, delta));
+
+    const r = await sincronizarListaServidor({
+      accion: 'actualizar_cantidad',
+      id_lista: idLista,
+      codigo_barras: clave,
+      cantidad: nuevaCantidad
+    });
+    if (!r.ok) {
+      mostrarAviso('No se pudo actualizar la cantidad', r.error, 'error');
+    }
+  }
+
+  async function manejarQuitarItemDeLista(idLista, item, nombreLista = '') {
+    if (!cliente?.id_cliente) return;
+    const clave = String(item.codigo_barras || item.nombre_dulce || '').trim();
+
+    const actualizadas = quitarProductoDeLista(cliente.id_cliente, idLista, clave);
+    setListasCliente(actualizadas);
+    mostrarAviso('Producto quitado', `Se quitó de "${nombreLista}".`);
+
+    const r = await sincronizarListaServidor({
+      accion: 'quitar_item',
+      id_lista: idLista,
+      codigo_barras: clave
+    });
+    if (!r.ok) {
+      mostrarAviso('No se pudo sincronizar', r.error, 'error');
+    }
+  }
+
+  function manejarAgregarListaAlCarrito(lista) {
+    if (!lista || !lista.items || lista.items.length === 0) {
+      mostrarAviso('Lista vacía', 'Agrega dulces a esta lista primero.', 'error');
+      return;
+    }
+
+    const agregados = [];
+    const agotados = [];
+
+    lista.items.forEach(it => {
+      const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_dulce);
+      const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+
+      if (disponible && (enCat?.codigo_barras || it.codigo_barras)) {
+        const codigoFinal = enCat?.codigo_barras || it.codigo_barras;
+        const cant = Math.min(Number(it.cantidad || 1), enCat?.stock_web || 20);
+        if (onAgregarCarrito) onAgregarCarrito(codigoFinal, it.nombre_dulce, cant);
+        agregados.push({ nombre: it.nombre_dulce, cantidad: cant });
+      } else {
+        agotados.push({
+          nombre: it.nombre_dulce,
+          presentacion: it.presentacion || 'Pieza',
+          recomendaciones: recomendarAlternativas(enCat, it.nombre_dulce)
+        });
+      }
+    });
+
+    if (agotados.length > 0) {
+      setReordenModal({
+        folio: `Lista "${lista.nombre}"`,
+        agregados,
+        agotados
+      });
+    } else if (agregados.length > 0) {
+      mostrarAviso(
+        'Lista agregada al carrito',
+        `Se agregaron ${agregados.length} producto(s) desde "${lista.nombre}".`
+      );
+    }
+  }
+
   function navegarSeccion(dest) {
+    if (dest !== 'favoritos') setListaActivaId(null);
     if (onCambiarSeccion) onCambiarSeccion(dest);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -714,8 +1006,10 @@ export default function MiCuentaPanel({
           const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_producto);
           const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
           mapa.set(key, {
+            id_producto: enCat?.id_producto ?? null,
             codigo: enCat?.codigo_barras || it.codigo_barras,
             nombre: it.nombre_producto,
+            categoria: enCat?.categoria || 'Dulces',
             presentacion: it.presentacion || 'Pieza',
             precio: enCat ? enCat.precio_unitario : Number(it.precio_unitario || 0),
             veces: Number(it.cantidad || 1),
@@ -732,6 +1026,23 @@ export default function MiCuentaPanel({
     return Array.from(mapa.values());
   }, [pedidos, detallesPorPedido, catalogoStock]);
 
+  const categoriasReordenar = useMemo(() => {
+    const mapa = new Map();
+    productosAnteriores.forEach(p => {
+      const cat = p.categoria || 'Dulces';
+      if (!mapa.has(cat)) {
+        mapa.set(cat, { nombre: cat, imagen: p.imagen || null, count: 0 });
+      }
+      mapa.get(cat).count += 1;
+    });
+    return Array.from(mapa.values());
+  }, [productosAnteriores]);
+
+  const productosAnterioresFiltrados = useMemo(() => {
+    if (filtroCatReordenar === 'Todos') return productosAnteriores;
+    return productosAnteriores.filter(p => (p.categoria || 'Dulces') === filtroCatReordenar);
+  }, [productosAnteriores, filtroCatReordenar]);
+
   const pedidosFacturables = useMemo(() => {
     const idsFacturados = new Set(
       facturas.filter(f => f.estatus !== 'cancelada').map(f => Number(f.id_pedido))
@@ -746,7 +1057,6 @@ export default function MiCuentaPanel({
     const lista = [];
     if (!cliente) return lista;
 
-    // Aviso automático cuando se desbloquea Candy Plus
     if (cliente.es_miembro_plus) {
       lista.push({
         id: 'candy-plus-desbloqueado',
@@ -813,7 +1123,6 @@ export default function MiCuentaPanel({
     return lista;
   }, [cliente, pedidos, movimientosSaldo, facturas]);
 
-  // Marcar como leídos al entrar a Mensajes (persiste por cliente en localStorage)
   useEffect(() => {
     if (seccionActiva !== 'mensajes' || !cliente?.id_cliente || mensajesCuenta.length === 0) return;
     const idsActuales = mensajesCuenta.map(m => m.id);
@@ -840,6 +1149,33 @@ export default function MiCuentaPanel({
   const datosFiscalesCompletos = Boolean(
     formFiscal.rfc && formFiscal.razon_social && formFiscal.regimen_fiscal && soloDigitos(formFiscal.cp_fiscal).length === 5
   );
+
+  function renderTabsTusProductos() {
+    const tabs = [
+      { id: 'reordenar', label: 'Volver a pedir' },
+      { id: 'favoritos', label: `Listas y favoritos (${totalArticulosGuardados})` },
+      { id: 'listas', label: 'Piñata y aguinaldos' }
+    ];
+    return (
+      <div className="wmc-prod-tabs" role="tablist" aria-label="Tus productos">
+        {tabs.map(t => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={seccionActiva === t.id}
+            className={`wmc-prod-tab ${seccionActiva === t.id ? 'activo' : ''}`}
+            onClick={() => {
+              if (t.id === 'favoritos') setListaActivaId(null);
+              navegarSeccion(t.id);
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+    );
+  }
 
   function renderStepperPedido(p) {
     const estKey = String(p.estado_pedido || 'recibido').toLowerCase();
@@ -894,6 +1230,11 @@ export default function MiCuentaPanel({
         .wmc-wrap svg.wmc-svg,
         .wmc-wrap svg.wmc-svg * {
           fill: none !important;
+          stroke: currentColor !important;
+        }
+        .wmc-wrap svg.wmc-svg--filled,
+        .wmc-wrap svg.wmc-svg--filled * {
+          fill: currentColor !important;
           stroke: currentColor !important;
         }
 
@@ -1082,6 +1423,16 @@ export default function MiCuentaPanel({
         @keyframes wmcFadeSlide { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes wmcPopIn { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
         @keyframes wmcShimmer { 0% { transform: translateX(-140%) skewX(-22deg); } 100% { transform: translateX(280%) skewX(-22deg); } }
+        @keyframes wmcSilverSheen {
+          0%   { transform: translateX(-140%) skewX(-20deg); opacity: 0; }
+          14%  { opacity: 1; }
+          48%  { transform: translateX(260%) skewX(-20deg); opacity: 1; }
+          60%, 100% { transform: translateX(260%) skewX(-20deg); opacity: 0; }
+        }
+        @keyframes wmcSilverGlow {
+          0%, 100% { opacity: 0.42; }
+          50%      { opacity: 0.88; }
+        }
         @keyframes wmcSpin { to { transform: rotate(360deg); } }
         @keyframes wmcPulseNode {
           0%   { box-shadow: 0 0 0 0 rgba(236, 0, 140, 0.45); }
@@ -1098,6 +1449,215 @@ export default function MiCuentaPanel({
         .wmc-h2 { margin: 0 0 6px; font-size: 24px; font-weight: 900; color: #22182C; letter-spacing: -0.02em; }
         .wmc-sub { margin: 0 0 20px; font-size: 13.5px; color: #665B73; line-height: 1.5; }
         .wmc-section-lbl { margin: 0 0 12px; font-size: 15px; font-weight: 800; color: #22182C; }
+
+        /* Pestañas estilo Walmart para Tus productos */
+        .wmc-prod-tabs {
+          display: flex;
+          align-items: center;
+          gap: 22px;
+          border-bottom: 1px solid #EAE0F2;
+          margin-bottom: 18px;
+          overflow-x: auto;
+        }
+        .wmc-prod-tab {
+          position: relative;
+          border: none;
+          background: transparent;
+          padding: 10px 2px 12px;
+          font-size: 14px;
+          font-weight: 700;
+          color: #6B6178;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: color 0.16s ease;
+        }
+        .wmc-prod-tab:hover { color: #3C1053; }
+        .wmc-prod-tab.activo { color: #22182C; font-weight: 900; }
+        .wmc-prod-tab.activo::after {
+          content: '';
+          position: absolute;
+          left: 0;
+          right: 0;
+          bottom: -1px;
+          height: 3px;
+          border-radius: 99px 99px 0 0;
+          background: #EC008C;
+        }
+
+        /* Chips horizontales de categorías en Volver a pedir (estilo Walmart) */
+        .wmc-cat-chips {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+          margin-bottom: 18px;
+        }
+        .wmc-cat-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          padding: 6px 13px;
+          border-radius: 999px;
+          border: 1px solid #E4D8EE;
+          background: #FFFFFF;
+          color: #3B3147;
+          font-size: 12.5px;
+          font-weight: 700;
+          cursor: pointer;
+          transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .wmc-cat-chip:hover { background: #FAF5FD; border-color: #D2B8E5; }
+        .wmc-cat-chip.activo {
+          background: #FFF2F9;
+          border-color: #EC008C;
+          color: #EC008C;
+        }
+        .wmc-cat-chip img {
+          width: 22px;
+          height: 22px;
+          object-fit: contain;
+          border-radius: 50%;
+          background: #FAF7FC;
+        }
+
+        /* Tarjetas de Listas estilo Walmart */
+        .wmc-lists-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+          gap: 16px;
+        }
+        .wmc-list-card {
+          border: 1px solid #E7DDF1;
+          border-radius: 16px;
+          background: linear-gradient(180deg, #FAF7FD 0%, #F4EEF9 100%);
+          padding: 18px 20px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 14px;
+          cursor: pointer;
+          text-align: left;
+          transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+        }
+        .wmc-list-card:hover {
+          transform: translateY(-2px);
+          border-color: #EC008C;
+          box-shadow: 0 12px 24px rgba(236, 0, 140, 0.1);
+        }
+        .wmc-list-thumbs {
+          width: 68px;
+          height: 68px;
+          border-radius: 12px;
+          background: #FFFFFF;
+          border: 1px solid #E8DFF0;
+          padding: 5px;
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 3px;
+          place-items: center;
+          flex-shrink: 0;
+          overflow: hidden;
+        }
+        .wmc-list-thumbs--single {
+          grid-template-columns: 1fr;
+        }
+        .wmc-list-thumbs img {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+        }
+
+        /* Tarjeta de producto estilo Walmart (Volver a pedir y dentro de Listas) */
+        .wmc-prod-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+          gap: 16px;
+        }
+        .wmc-prod-card {
+          position: relative;
+          border: 1px solid #E8DFF0;
+          border-radius: 16px;
+          background: #FFFFFF;
+          padding: 14px;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 10px;
+          transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+        }
+        .wmc-prod-card:hover {
+          transform: translateY(-2px);
+          border-color: #F3B3D8;
+          box-shadow: 0 10px 22px rgba(60, 16, 83, 0.08);
+        }
+        .wmc-heart-btn {
+          position: absolute;
+          top: 10px;
+          right: 10px;
+          z-index: 3;
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          border: 1px solid #ECE2F4;
+          background: rgba(255, 255, 255, 0.94);
+          color: #5A5068;
+          display: grid;
+          place-items: center;
+          cursor: pointer;
+          transition: transform 0.16s ease, color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+        }
+        .wmc-heart-btn:hover {
+          transform: scale(1.08);
+          color: #EC008C;
+          border-color: #F5B8DC;
+          background: #FFF2F9;
+        }
+        .wmc-heart-btn.activo {
+          color: #EC008C;
+          border-color: #F5B8DC;
+          background: #FFF2F9;
+        }
+        .wmc-prod-imgbox {
+          height: 128px;
+          border-radius: 12px;
+          background: #FAF7FC;
+          display: grid;
+          place-items: center;
+          padding: 10px;
+          overflow: hidden;
+        }
+        .wmc-prod-imgbox img {
+          max-height: 108px;
+          max-width: 100%;
+          object-fit: contain;
+        }
+
+        .wmc-qty-ctrl {
+          display: inline-flex;
+          align-items: center;
+          border: 1px solid #DFD3EA;
+          border-radius: 999px;
+          background: #FFFFFF;
+          overflow: hidden;
+        }
+        .wmc-qty-ctrl button {
+          border: none;
+          background: transparent;
+          width: 28px;
+          height: 28px;
+          font-size: 15px;
+          font-weight: 800;
+          color: #3C1053;
+          cursor: pointer;
+        }
+        .wmc-qty-ctrl button:hover { background: #FAF5FD; color: #EC008C; }
+        .wmc-qty-ctrl span {
+          min-width: 26px;
+          text-align: center;
+          font-size: 12.5px;
+          font-weight: 800;
+          color: #22182C;
+        }
 
         .wmc-row-card {
           width: 100%;
@@ -1147,7 +1707,7 @@ export default function MiCuentaPanel({
         .wmc-perk { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 700; color: #3B3147; max-width: 175px; line-height: 1.3; }
         .wmc-perk__ico { width: 38px; height: 38px; border-radius: 50%; background: #FCE7F3; color: #EC008C; display: grid; place-items: center; flex-shrink: 0; }
 
-        /* ───── CREDENCIAL DE MEMBRESÍA CANDY PLUS (INHABILITADA VS DESBLOQUEADA) ───── */
+        /* ───── CREDENCIAL DE MEMBRESÍA CANDY PLUS (INHABILITADA CON BRILLO PLATEADO VS DESBLOQUEADA) ───── */
         .wmc-plus-showcase {
           display: grid;
           grid-template-columns: minmax(290px, 415px) 1fr;
@@ -1160,6 +1720,7 @@ export default function MiCuentaPanel({
         .wmc-member-card {
           position: relative;
           overflow: hidden;
+          isolation: isolate;
           aspect-ratio: 1.62 / 1;
           width: 100%;
           border-radius: 22px;
@@ -1187,29 +1748,97 @@ export default function MiCuentaPanel({
           left: 0;
           width: 46%;
           height: 100%;
-          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
           animation: wmcShimmer 4.8s ease-in-out infinite;
           pointer-events: none;
         }
 
+        /* Estado INHABILITADA: Acabado plata metálica cepillada + brillo plateado continuo */
         .wmc-member-card--bloqueada {
-          color: #5D5668;
+          color: #4D4559;
           background:
-            repeating-linear-gradient(-45deg, rgba(60, 16, 83, 0.035) 0 10px, transparent 10px 20px),
-            linear-gradient(135deg, #EAE6F0 0%, #DED8E7 55%, #D3CCE0 100%);
-          border: 1.5px dashed #B9AECB;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 10px 24px rgba(60, 16, 83, 0.08);
+            repeating-linear-gradient(
+              -42deg,
+              rgba(255, 255, 255, 0.24) 0 9px,
+              rgba(92, 78, 118, 0.045) 9px 18px
+            ),
+            linear-gradient(
+              135deg,
+              #DCD7E5 0%,
+              #F4F2F8 22%,
+              #C9C3D6 47%,
+              #ECE9F3 72%,
+              #BFC0CE 100%
+            );
+          border: 1.5px solid rgba(255, 255, 255, 0.88);
+          box-shadow:
+            inset 0 1px 1px rgba(255, 255, 255, 0.95),
+            inset 0 -1px 2px rgba(84, 72, 108, 0.18),
+            0 14px 30px rgba(60, 16, 83, 0.1);
+        }
+        .wmc-member-card--bloqueada:hover {
+          transform: translateY(-3px) scale(1.008);
+          box-shadow:
+            inset 0 1px 2px rgba(255, 255, 255, 0.98),
+            inset 0 -1px 2px rgba(84, 72, 108, 0.22),
+            0 18px 36px rgba(60, 16, 83, 0.15);
+        }
+        /* Barrido diagonal de brillo plateado */
+        .wmc-member-card--bloqueada::before {
+          content: '';
+          position: absolute;
+          top: -20%;
+          left: -10%;
+          width: 52%;
+          height: 140%;
+          z-index: 1;
+          pointer-events: none;
+          background: linear-gradient(
+            100deg,
+            transparent 0%,
+            rgba(255, 255, 255, 0.18) 28%,
+            rgba(255, 255, 255, 0.86) 49%,
+            rgba(232, 239, 255, 0.52) 56%,
+            rgba(255, 255, 255, 0.14) 72%,
+            transparent 100%
+          );
+          animation: wmcSilverSheen 4.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
+        /* Destello metálico ambiental suave */
+        .wmc-member-card--bloqueada::after {
+          content: '';
+          position: absolute;
+          inset: 0;
+          z-index: 1;
+          pointer-events: none;
+          background: radial-gradient(
+            circle at 18% 14%,
+            rgba(255, 255, 255, 0.56) 0%,
+            rgba(255, 255, 255, 0.1) 40%,
+            transparent 68%
+          );
+          animation: wmcSilverGlow 4.4s ease-in-out infinite;
         }
         .wmc-member-card--bloqueada .wmc-member-logo img {
-          filter: grayscale(1) opacity(0.55);
+          filter: grayscale(1) opacity(0.62);
         }
+        @media (prefers-reduced-motion: reduce) {
+          .wmc-member-card--bloqueada::before,
+          .wmc-member-card--bloqueada::after,
+          .wmc-member-card--activa::after {
+            animation: none;
+          }
+        }
+
         .wmc-member-lock-tag {
           display: inline-flex;
           align-items: center;
           gap: 6px;
           padding: 4px 10px;
           border-radius: 999px;
-          background: rgba(60, 16, 83, 0.1);
+          background: rgba(255, 255, 255, 0.56);
+          border: 1px solid rgba(93, 86, 104, 0.2);
+          backdrop-filter: blur(6px);
           color: #4D435B;
           font-size: 10.5px;
           font-weight: 800;
@@ -1482,7 +2111,7 @@ export default function MiCuentaPanel({
         .wmc-feedback { background: #F8F3FC; border-top: 1px solid #ECE2F4; padding: 28px 20px; text-align: center; }
         .wmc-feedback p { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: #3B3147; }
 
-        /* ───── AVISO LIMPIO CORPORATIVO (SIN ÍCONOS, SIN BARRA DE DURACIÓN) ───── */
+        /* ───── AVISO LIMPIO CORPORATIVO ───── */
         .wmc-toast-wrap {
           position: fixed;
           bottom: 26px;
@@ -1666,7 +2295,7 @@ export default function MiCuentaPanel({
                       <button type="button" className={`wmc-nav-item ${seccionActiva === 'mensajes' ? 'activo' : ''}`} onClick={() => navegarSeccion('mensajes')}>
                         <span>
                           {nuevosMensajes > 0 && <span className="wmc-dot-new" />}
-                          Mensajes {nuevosMensajes > 0 ? `(${nuevosMensajes})` : ''}
+                          Mensajes {nuevosMensajes > 0 ? `(${nuevosMensajes} Nuevo)` : ''}
                         </span>
                       </button>
 
@@ -1676,6 +2305,20 @@ export default function MiCuentaPanel({
                         <span>Volver a pedir</span>
                         {productosAnteriores.length > 0 && (
                           <span style={{ fontSize: 11.5, color: '#6B6178', fontWeight: 700 }}>{productosAnteriores.length}</span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`wmc-nav-item ${seccionActiva === 'favoritos' ? 'activo' : ''}`}
+                        onClick={() => {
+                          setListaActivaId(null);
+                          navegarSeccion('favoritos');
+                        }}
+                      >
+                        <span>Listas y favoritos</span>
+                        {totalArticulosGuardados > 0 && (
+                          <span style={{ fontSize: 11.5, color: '#EC008C', fontWeight: 800 }}>{totalArticulosGuardados}</span>
                         )}
                       </button>
 
@@ -1860,6 +2503,28 @@ export default function MiCuentaPanel({
                       <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
                     </button>
 
+                    <button
+                      type="button"
+                      className="wmc-row-card"
+                      onClick={() => {
+                        setListaActivaId(null);
+                        navegarSeccion('favoritos');
+                      }}
+                    >
+                      <div className="wmc-row-card__left">
+                        <span className="wmc-row-card__ico wmc-row-card__ico--rosa"><Icono name="heart" size={20} /></span>
+                        <div>
+                          <b style={{ display: 'block', fontSize: 15, color: '#22182C' }}>Listas y favoritos</b>
+                          <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                            {totalArticulosGuardados > 0
+                              ? `${listasCliente.length} lista(s) · ${totalArticulosGuardados} dulce(s) guardados`
+                              : 'Guarda tus dulces favoritos y arma listas para fiestas o surtidos.'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ color: '#6B6178' }}><Icono name="chevron-right" size={18} /></span>
+                    </button>
+
                     <button type="button" className="wmc-row-card" onClick={() => navegarSeccion('listas')}>
                       <div className="wmc-row-card__left">
                         <span className="wmc-row-card__ico wmc-row-card__ico--oro"><Icono name="gift" size={20} /></span>
@@ -2002,7 +2667,6 @@ export default function MiCuentaPanel({
                             </div>
                           </div>
 
-                          {/* LÍNEA DE PROGRESO MODERNA ANIMADA */}
                           {renderStepperPedido(p)}
 
                           <div className={`wmc-collapse ${abierto ? 'abierto' : ''}`}>
@@ -2120,7 +2784,7 @@ export default function MiCuentaPanel({
                 </div>
               )}
 
-              {/* ────────── CANDY PLUS: CREDENCIAL DE MEMBRESÍA BLOQUEADA / HABILITADA ────────── */}
+              {/* ────────── CANDY PLUS: CREDENCIAL DE MEMBRESÍA CON BRILLO PLATEADO ────────── */}
               {seccionActiva === 'plus' && (
                 <div>
                   <h2 className="wmc-h2">Candy Plus</h2>
@@ -2356,12 +3020,14 @@ export default function MiCuentaPanel({
                 </div>
               )}
 
-              {/* ────────── VOLVER A PEDIR (CON RECOMENDACIONES SI ESTÁ AGOTADO) ────────── */}
+              {/* ────────── TUS PRODUCTOS: VOLVER A PEDIR (ESTILO WALMART CON CHIPS Y CORAZÓN ♡) ────────── */}
               {seccionActiva === 'reordenar' && (
                 <div>
-                  <h2 className="wmc-h2">Volver a pedir</h2>
+                  <h2 className="wmc-h2">Tus productos</h2>
+                  {renderTabsTusProductos()}
+
                   <p className="wmc-sub">
-                    Tus dulces de compras anteriores. Si alguno está agotado hoy, te sugerimos opciones similares con existencia disponible.
+                    Tus dulces de compras anteriores. Guárdalos en tus favoritos con el corazón o agrégalos directo al carrito.
                   </p>
 
                   {productosAnteriores.length === 0 ? (
@@ -2378,88 +3044,442 @@ export default function MiCuentaPanel({
                       </button>
                     </div>
                   ) : (
-                    <div className="wmc-config-grid">
-                      {productosAnteriores.map(prod => (
-                        <article key={prod.codigo || prod.nombre} className="wmc-card" style={{ marginBottom: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
-                          <div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                              <span className="wmc-badge" style={{ background: '#F4EFFA', color: '#3C1053' }}>
-                                Comprado antes ({prod.veces} pzas)
-                              </span>
-                              <span
-                                className="wmc-badge"
-                                style={{
-                                  background: prod.disponible ? '#E8F7EF' : '#FDECE8',
-                                  color: prod.disponible ? '#007A3B' : '#C8320A'
-                                }}
+                    <>
+                      {categoriasReordenar.length > 1 && (
+                        <div className="wmc-cat-chips" role="group" aria-label="Filtrar por categoría">
+                          <button
+                            type="button"
+                            className={`wmc-cat-chip ${filtroCatReordenar === 'Todos' ? 'activo' : ''}`}
+                            onClick={() => setFiltroCatReordenar('Todos')}
+                          >
+                            Todos ({productosAnteriores.length})
+                          </button>
+                          {categoriasReordenar.map(cat => (
+                            <button
+                              key={cat.nombre}
+                              type="button"
+                              className={`wmc-cat-chip ${filtroCatReordenar === cat.nombre ? 'activo' : ''}`}
+                              onClick={() => setFiltroCatReordenar(cat.nombre)}
+                            >
+                              {cat.imagen && (
+                                <img
+                                  src={resolverImg(cat.imagen)}
+                                  alt=""
+                                  onError={e => { e.currentTarget.style.display = 'none'; }}
+                                />
+                              )}
+                              <span>{cat.nombre} ({cat.count})</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="wmc-prod-grid">
+                        {productosAnterioresFiltrados.map(prod => {
+                          const esFav = productoEstaEnLista(listaFavoritos, prod.codigo || prod.nombre);
+                          return (
+                            <article key={prod.codigo || prod.nombre} className="wmc-prod-card">
+                              <button
+                                type="button"
+                                className={`wmc-heart-btn ${esFav ? 'activo' : ''}`}
+                                title={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
+                                aria-label={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
+                                onClick={() => manejarToggleFavorito(prod)}
                               >
-                                {prod.disponible ? 'Disponible' : 'Sin existencia'}
-                              </span>
-                            </div>
+                                <Icono name={esFav ? 'heart-filled' : 'heart'} size={17} />
+                              </button>
 
-                            <h3 style={{ margin: '0 0 4px', fontSize: 15.5, fontWeight: 800 }}>{prod.nombre}</h3>
-                            <p style={{ margin: 0, fontSize: 12.5, color: '#665B73' }}>
-                              {prod.presentacion} · Precio actual: <b>{dineroMX(prod.precio)}</b>
-                            </p>
+                              <div>
+                                <div className="wmc-prod-imgbox">
+                                  <img
+                                    src={resolverImg(prod.imagen)}
+                                    alt={prod.nombre}
+                                    onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                  />
+                                </div>
 
-                            {!prod.disponible && prod.recomendaciones.length > 0 && (
-                              <div className="wmc-reco-box">
-                                <small style={{ display: 'block', fontSize: 11.5, fontWeight: 800, color: '#3C1053', marginBottom: 6 }}>
-                                  Recomendaciones disponibles similares:
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 10, marginBottom: 6 }}>
+                                  <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
+                                    {dineroMX(prod.precio)}
+                                  </span>
+                                  <span
+                                    className="wmc-badge"
+                                    style={{
+                                      background: prod.disponible ? '#E8F7EF' : '#FDECE8',
+                                      color: prod.disponible ? '#007A3B' : '#C8320A',
+                                      fontSize: 10.5
+                                    }}
+                                  >
+                                    {prod.disponible ? 'Disponible' : 'Agotado'}
+                                  </span>
+                                </div>
+
+                                <h3 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>
+                                  {prod.nombre}
+                                </h3>
+                                <small style={{ display: 'block', fontSize: 11.5, color: '#665B73' }}>
+                                  {prod.presentacion} · Comprado ({prod.veces} pzas)
                                 </small>
-                                {prod.recomendaciones.map(rec => (
-                                  <div key={rec.id_producto} className="wmc-reco-item">
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                                      <img
-                                        src={resolverImg(rec.imagen_url)}
-                                        alt=""
-                                        style={{ width: 32, height: 32, objectFit: 'contain', borderRadius: 6, background: '#fff', border: '1px solid #ECE3F4', flexShrink: 0 }}
-                                        onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
-                                      />
-                                      <div style={{ minWidth: 0 }}>
-                                        <b style={{ display: 'block', fontSize: 12.5, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+
+                                {!prod.disponible && prod.recomendaciones.length > 0 && (
+                                  <div className="wmc-reco-box" style={{ padding: 9 }}>
+                                    <small style={{ display: 'block', fontSize: 11, fontWeight: 800, color: '#3C1053', marginBottom: 4 }}>
+                                      Similares con stock:
+                                    </small>
+                                    {prod.recomendaciones.slice(0, 2).map(rec => (
+                                      <div key={rec.id_producto} className="wmc-reco-item" style={{ padding: '5px 0' }}>
+                                        <span style={{ fontSize: 11.5, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                           {rec.nombre_dulce}
-                                        </b>
-                                        <small style={{ fontSize: 11.5, color: '#665B73' }}>
-                                          {dineroMX(rec.precio_unitario)}
-                                        </small>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => onAgregarCarrito && onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, 1)}
+                                          className="wmc-btn wmc-btn--claro"
+                                          style={{ padding: '3px 8px', fontSize: 10.5, flexShrink: 0 }}
+                                        >
+                                          + Agregar
+                                        </button>
                                       </div>
-                                    </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                                {prod.disponible ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAgregarCarrito && onAgregarCarrito(prod.codigo, prod.nombre, 1)}
+                                    className="wmc-btn wmc-btn--rosa"
+                                    style={{ flex: 1, padding: '8px 12px', fontSize: 12.5 }}
+                                  >
+                                    + Agregar
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="wmc-btn wmc-btn--claro"
+                                    style={{ flex: 1, padding: '8px 12px', fontSize: 12 }}
+                                  >
+                                    Agotado
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  title="Agregar a una lista"
+                                  onClick={() => setModalAsignarProducto(prod)}
+                                  className="wmc-btn wmc-btn--claro"
+                                  style={{ padding: '8px 11px', fontSize: 12 }}
+                                >
+                                  <Icono name="list" size={14} />
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* ────────── TUS PRODUCTOS: LISTAS Y FAVORITOS (ESTILO WALMART) ────────── */}
+              {seccionActiva === 'favoritos' && (
+                <div>
+                  <h2 className="wmc-h2">Tus productos</h2>
+                  {renderTabsTusProductos()}
+
+                  {!listaSeleccionada ? (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNombreNuevaLista('');
+                            setModalCrearLista(true);
+                          }}
+                          className="wmc-btn wmc-btn--rosa"
+                        >
+                          <Icono name="plus" size={16} />
+                          <span>Crear lista</span>
+                        </button>
+
+                        <span style={{ fontSize: 12.5, color: '#665B73' }}>
+                          Organiza tus favoritos para fiestas, eventos o surtidos recurrentes.
+                        </span>
+                      </div>
+
+                      <div className="wmc-lists-grid">
+                        {listasCliente.map(lista => {
+                          const totalItems = lista.items?.length || 0;
+                          const previews = (lista.items || []).slice(0, 4);
+                          return (
+                            <article
+                              key={lista.id}
+                              role="button"
+                              tabIndex={0}
+                              className="wmc-list-card"
+                              onClick={() => setListaActivaId(lista.id)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setListaActivaId(lista.id);
+                                }
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
+                                  <span style={{ color: lista.esFavoritos ? '#EC008C' : '#3C1053', display: 'inline-flex' }}>
+                                    <Icono name={lista.esFavoritos ? 'heart-filled' : 'list'} size={17} />
+                                  </span>
+                                  <b style={{ fontSize: 15.5, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {lista.nombre}
+                                  </b>
+                                </div>
+                                <span style={{ display: 'block', fontSize: 12.5, color: '#665B73' }}>
+                                  {lista.esFavoritos ? 'Favoritos' : 'Lista personalizada'} · {totalItems} {totalItems === 1 ? 'artículo' : 'artículos'}
+                                </span>
+                              </div>
+
+                              <div className={`wmc-list-thumbs ${previews.length <= 1 ? 'wmc-list-thumbs--single' : ''}`}>
+                                {previews.length === 0 ? (
+                                  <span style={{ color: '#B7A8C9' }}>
+                                    <Icono name={lista.esFavoritos ? 'heart' : 'bag'} size={24} />
+                                  </span>
+                                ) : (
+                                  previews.map((it, idx) => (
+                                    <img
+                                      key={it.codigo_barras || idx}
+                                      src={resolverImg(it.imagen_url)}
+                                      alt=""
+                                      onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                    />
+                                  ))
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => setListaActivaId(null)}
+                            className="wmc-btn wmc-btn--claro"
+                            style={{ padding: '7px 14px', fontSize: 12.5 }}
+                          >
+                            <Icono name="arrow-left" size={14} />
+                            <span>Todas las listas</span>
+                          </button>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                            <span style={{ color: listaSeleccionada.esFavoritos ? '#EC008C' : '#3C1053', display: 'inline-flex' }}>
+                              <Icono name={listaSeleccionada.esFavoritos ? 'heart-filled' : 'list'} size={18} />
+                            </span>
+                            <h3 style={{ margin: 0, fontSize: 19, fontWeight: 900, color: '#22182C' }}>
+                              {listaSeleccionada.nombre}
+                            </h3>
+                            <span className="wmc-badge" style={{ background: '#F4EFFA', color: '#3C1053' }}>
+                              {listaSeleccionada.items.length} {listaSeleccionada.items.length === 1 ? 'artículo' : 'artículos'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          {catalogoStock.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBusquedaCatalogoLista('');
+                                setModalAgregarDesdeCatalogo(true);
+                              }}
+                              className="wmc-btn wmc-btn--claro"
+                            >
+                              <Icono name="plus" size={15} />
+                              <span>Agregar dulce</span>
+                            </button>
+                          )}
+
+                          {listaSeleccionada.items.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => manejarAgregarListaAlCarrito(listaSeleccionada)}
+                              className="wmc-btn wmc-btn--rosa"
+                            >
+                              <Icono name="bag" size={15} />
+                              <span>Agregar lista al carrito</span>
+                            </button>
+                          )}
+
+                          {!listaSeleccionada.esFavoritos && (
+                            <button
+                              type="button"
+                              onClick={() => manejarEliminarLista(listaSeleccionada)}
+                              className="wmc-btn wmc-btn--claro"
+                              style={{ color: '#C8320A', borderColor: '#F7C5B8', padding: '10px 13px' }}
+                              title="Eliminar lista"
+                            >
+                              <Icono name="trash" size={15} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {listaSeleccionada.items.length === 0 ? (
+                        <div className="wmc-card" style={{ textAlign: 'center', padding: '42px 20px' }}>
+                          <div style={{ width: 54, height: 54, borderRadius: 16, background: '#FCE7F3', color: '#EC008C', display: 'grid', placeItems: 'center', margin: '0 auto 12px' }}>
+                            <Icono name="heart" size={24} />
+                          </div>
+                          <b style={{ display: 'block', fontSize: 15.5, marginBottom: 6 }}>
+                            Esta lista todavía no tiene productos
+                          </b>
+                          <p style={{ fontSize: 13, color: '#665B73', margin: '0 0 18px' }}>
+                            Agrega tus dulces favoritos desde aquí o tocando el corazón en el catálogo.
+                          </p>
+                          <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            {catalogoStock.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBusquedaCatalogoLista('');
+                                  setModalAgregarDesdeCatalogo(true);
+                                }}
+                                className="wmc-btn wmc-btn--rosa"
+                              >
+                                <Icono name="plus" size={15} />
+                                <span>Buscar dulces para agregar</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onIrATienda && onIrATienda('#catalogo')}
+                              className="wmc-btn wmc-btn--claro"
+                            >
+                              Explorar catálogo
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="wmc-prod-grid">
+                          {listaSeleccionada.items.map(it => {
+                            const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_dulce);
+                            const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+                            const precioActual = enCat ? Number(enCat.precio_unitario || 0) : Number(it.precio_unitario || 0);
+                            const imgActual = enCat?.imagen_url || it.imagen_url;
+                            const clave = it.codigo_barras || it.nombre_dulce;
+
+                            return (
+                              <article key={clave} className="wmc-prod-card">
+                                <button
+                                  type="button"
+                                  className="wmc-heart-btn"
+                                  title="Quitar de esta lista"
+                                  aria-label="Quitar de esta lista"
+                                  onClick={() => manejarQuitarItemDeLista(listaSeleccionada.id, it, listaSeleccionada.nombre)}
+                                >
+                                  <Icono name="trash" size={15} />
+                                </button>
+
+                                <div>
+                                  <div className="wmc-prod-imgbox">
+                                    <img
+                                      src={resolverImg(imgActual)}
+                                      alt={it.nombre_dulce}
+                                      onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                    />
+                                  </div>
+
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 10, marginBottom: 6 }}>
+                                    <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
+                                      {dineroMX(precioActual)}
+                                    </span>
+                                    <span
+                                      className="wmc-badge"
+                                      style={{
+                                        background: disponible ? '#E8F7EF' : '#FDECE8',
+                                        color: disponible ? '#007A3B' : '#C8320A',
+                                        fontSize: 10.5
+                                      }}
+                                    >
+                                      {disponible ? 'Disponible' : 'Agotado'}
+                                    </span>
+                                  </div>
+
+                                  <h4 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>
+                                    {it.nombre_dulce}
+                                  </h4>
+                                  <small style={{ display: 'block', fontSize: 11.5, color: '#665B73' }}>
+                                    {it.presentacion || 'Pieza'}
+                                  </small>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
+                                  <div className="wmc-qty-ctrl" aria-label="Cantidad sugerida">
                                     <button
                                       type="button"
-                                      onClick={() => onAgregarCarrito && onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, 1)}
-                                      className="wmc-btn wmc-btn--claro"
-                                      style={{ padding: '5px 11px', fontSize: 11.5, flexShrink: 0 }}
+                                      onClick={() => manejarCambiarCantidadEnLista(listaSeleccionada.id, it, -1)}
+                                    >
+                                      −
+                                    </button>
+                                    <span>{it.cantidad || 1}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => manejarCambiarCantidadEnLista(listaSeleccionada.id, it, 1)}
+                                    >
+                                      +
+                                    </button>
+                                  </div>
+
+                                  {disponible ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onAgregarCarrito &&
+                                        onAgregarCarrito(
+                                          enCat?.codigo_barras || it.codigo_barras,
+                                          it.nombre_dulce,
+                                          Number(it.cantidad || 1)
+                                        )
+                                      }
+                                      className="wmc-btn wmc-btn--rosa"
+                                      style={{ flex: 1, padding: '8px 12px', fontSize: 12 }}
                                     >
                                       + Agregar
                                     </button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          {prod.disponible ? (
-                            <button
-                              type="button"
-                              onClick={() => onAgregarCarrito && onAgregarCarrito(prod.codigo, prod.nombre, 1)}
-                              className="wmc-btn wmc-btn--rosa"
-                              style={{ width: '100%' }}
-                            >
-                              Volver a pedir
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled
-                              className="wmc-btn wmc-btn--claro"
-                              style={{ width: '100%' }}
-                            >
-                              Agotado por el momento
-                            </button>
-                          )}
-                        </article>
-                      ))}
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReordenModal({
+                                          folio: listaSeleccionada.nombre,
+                                          agregados: [],
+                                          agotados: [
+                                            {
+                                              nombre: it.nombre_dulce,
+                                              presentacion: it.presentacion || 'Pieza',
+                                              recomendaciones: recomendarAlternativas(enCat, it.nombre_dulce)
+                                            }
+                                          ]
+                                        })
+                                      }
+                                      className="wmc-btn wmc-btn--claro"
+                                      style={{ flex: 1, padding: '8px 10px', fontSize: 11.5, color: '#EC008C', borderColor: '#F3B3D8' }}
+                                    >
+                                      Ver similares
+                                    </button>
+                                  )}
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2467,8 +3487,9 @@ export default function MiCuentaPanel({
 
               {seccionActiva === 'listas' && (
                 <div>
-                  <h2 className="wmc-h2">Piñata y aguinaldos guardados</h2>
-                  <p className="wmc-sub">Retoma tus surtidos interactivos sin empezar desde cero.</p>
+                  <h2 className="wmc-h2">Tus productos</h2>
+                  {renderTabsTusProductos()}
+                  <p className="wmc-sub">Retoma tus surtidos interactivos de piñata y aguinaldos sin empezar desde cero.</p>
 
                   <div className="wmc-config-grid">
                     <div className="wmc-card" style={{ marginBottom: 0 }}>
@@ -2582,7 +3603,6 @@ export default function MiCuentaPanel({
                     Guarda tus datos fiscales CFDI 4.0 una sola vez y genera la factura de cualquiera de tus compras en línea al instante.
                   </p>
 
-                  {/* 1. PERFIL FISCAL */}
                   <section className="wmc-card">
                     <h3 className="wmc-section-lbl">1. Mis datos fiscales (CFDI 4.0)</h3>
                     <form onSubmit={guardarDatosFiscales} style={{ display: 'grid', gap: 14 }}>
@@ -2678,7 +3698,6 @@ export default function MiCuentaPanel({
                     </form>
                   </section>
 
-                  {/* 2. AUTOFACTURACIÓN POR FOLIO O SELECCIÓN DE PEDIDO */}
                   <section className="wmc-card">
                     <h3 className="wmc-section-lbl">2. Autofacturar una compra</h3>
                     <p style={{ margin: '0 0 14px', fontSize: 13, color: '#665B73' }}>
@@ -2750,7 +3769,6 @@ export default function MiCuentaPanel({
                     )}
                   </section>
 
-                  {/* 3. HISTORIAL DE FACTURAS EMITIDAS */}
                   <section className="wmc-card">
                     <h3 className="wmc-section-lbl">3. Mis facturas emitidas ({facturas.length})</h3>
                     {facturas.length === 0 ? (
@@ -3059,7 +4077,7 @@ export default function MiCuentaPanel({
           <div className="wmc-feedback">
             <p>Queremos mejorar para ti, cuéntanos sobre tu experiencia de compra en Dulcerías Candy.</p>
             <a
-              href={waLink('¡Hola! 👋 Quiero compartir un comentario sobre mi experiencia en la tienda en línea.')}
+              href={waLink('¡Hola! Quiero compartir un comentario sobre mi experiencia en la tienda en línea.')}
               target="_blank"
               rel="noopener noreferrer"
               className="wmc-btn wmc-btn--outline"
@@ -3068,6 +4086,201 @@ export default function MiCuentaPanel({
             </a>
           </div>
         </>
+      )}
+
+      {/* MODAL CREAR NUEVA LISTA */}
+      {modalCrearLista && (
+        <div className="wmc-qr-backdrop" onClick={() => !guardandoLista && setModalCrearLista(false)}>
+          <form className="wmc-qr-modal" onSubmit={manejarCrearLista} onClick={e => e.stopPropagation()}>
+            <span className="wmc-badge" style={{ background: '#FCE7F3', color: '#EC008C', marginBottom: 8 }}>
+              Nueva lista
+            </span>
+            <h3 style={{ margin: '0 0 6px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+              Crear una lista de dulces
+            </h3>
+            <p style={{ margin: '0 0 14px', fontSize: 13, color: '#665B73' }}>
+              Ejemplos: Fiesta de cumpleaños, Posada, Surtido semanal o Mesa de dulces.
+            </p>
+
+            <div className="wmc-field" style={{ marginBottom: 18 }}>
+              <label htmlFor="nueva-lista-nombre">Nombre de la lista *</label>
+              <input
+                id="nueva-lista-nombre"
+                required
+                minLength={2}
+                maxLength={60}
+                autoFocus
+                className="wmc-input"
+                placeholder="Ej. Piñata de Mateo"
+                value={nombreNuevaLista}
+                onChange={e => setNombreNuevaLista(e.target.value)}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                disabled={guardandoLista}
+                onClick={() => setModalCrearLista(false)}
+                className="wmc-btn wmc-btn--claro"
+                style={{ flex: 1 }}
+              >
+                Cancelar
+              </button>
+              <button type="submit" disabled={guardandoLista} className="wmc-btn wmc-btn--rosa" style={{ flex: 1 }}>
+                {guardandoLista ? 'Creando...' : 'Crear lista'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL ASIGNAR UN PRODUCTO A LISTAS */}
+      {modalAsignarProducto && (
+        <div className="wmc-qr-backdrop" onClick={() => setModalAsignarProducto(null)}>
+          <div className="wmc-qr-modal" onClick={e => e.stopPropagation()}>
+            <span className="wmc-badge" style={{ background: '#F4EFFA', color: '#3C1053', marginBottom: 8 }}>
+              Guardar en listas
+            </span>
+            <h3 style={{ margin: '0 0 4px', fontSize: 17, fontWeight: 900, color: '#22182C' }}>
+              {modalAsignarProducto.nombre_dulce || modalAsignarProducto.nombre}
+            </h3>
+            <p style={{ margin: '0 0 14px', fontSize: 12.5, color: '#665B73' }}>
+              Selecciona en qué listas quieres guardar este dulce:
+            </p>
+
+            <div style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
+              {listasCliente.map(lista => {
+                const clave = modalAsignarProducto.codigo_barras || modalAsignarProducto.codigo || modalAsignarProducto.nombre;
+                const incluido = productoEstaEnLista(lista, clave);
+                return (
+                  <button
+                    key={lista.id}
+                    type="button"
+                    onClick={() => manejarToggleEnListaEspecifica(lista.id, modalAsignarProducto, lista.nombre)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '11px 14px',
+                      borderRadius: 12,
+                      border: `1.5px solid ${incluido ? '#EC008C' : '#E7DDF0'}`,
+                      background: incluido ? '#FFF2F9' : '#FFFFFF',
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 700, color: '#22182C' }}>
+                      <span style={{ color: lista.esFavoritos ? '#EC008C' : '#3C1053', display: 'inline-flex' }}>
+                        <Icono name={lista.esFavoritos ? 'heart-filled' : 'list'} size={16} />
+                      </span>
+                      <span>{lista.nombre}</span>
+                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 800, color: incluido ? '#EC008C' : '#6B6178' }}>
+                      {incluido ? 'Guardado' : '+ Agregar'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setModalAsignarProducto(null)}
+              className="wmc-btn wmc-btn--rosa"
+              style={{ width: '100%' }}
+            >
+              Listo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL AGREGAR DULCES DEL CATÁLOGO A LA LISTA ACTIVA */}
+      {modalAgregarDesdeCatalogo && listaSeleccionada && (
+        <div className="wmc-qr-backdrop" onClick={() => setModalAgregarDesdeCatalogo(false)}>
+          <div className="wmc-qr-modal" style={{ width: 'min(520px, 100%)' }} onClick={e => e.stopPropagation()}>
+            <span className="wmc-badge" style={{ background: '#FCE7F3', color: '#EC008C', marginBottom: 8 }}>
+              Agregar a {listaSeleccionada.nombre}
+            </span>
+            <h3 style={{ margin: '0 0 10px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+              Busca dulces del catálogo
+            </h3>
+
+            <div className="wmc-order-search" style={{ maxWidth: '100%', marginBottom: 14 }}>
+              <span className="wmc-order-search__ico"><Icono name="search" size={16} /></span>
+              <input
+                type="search"
+                autoFocus
+                placeholder="Buscar gomitas, chocolates, paletas..."
+                value={busquedaCatalogoLista}
+                onChange={e => setBusquedaCatalogoLista(e.target.value)}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gap: 8, maxHeight: 330, overflowY: 'auto', marginBottom: 16 }}>
+              {catalogoFiltradoParaLista.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 13, color: '#6B6178', textAlign: 'center', padding: 20 }}>
+                  No encontramos coincidencias en el catálogo disponible.
+                </p>
+              ) : (
+                catalogoFiltradoParaLista.map(prod => {
+                  const yaEsta = productoEstaEnLista(listaSeleccionada, prod.codigo_barras || prod.nombre_dulce);
+                  return (
+                    <div
+                      key={prod.id_producto || prod.codigo_barras}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '9px 11px',
+                        borderRadius: 12,
+                        border: '1px solid #ECE3F4',
+                        background: yaEsta ? '#FFF7FB' : '#FCF9FE'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        <img
+                          src={resolverImg(prod.imagen_url)}
+                          alt=""
+                          style={{ width: 38, height: 38, objectFit: 'contain', borderRadius: 8, background: '#FFFFFF', border: '1px solid #ECE3F4', flexShrink: 0 }}
+                          onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <b style={{ display: 'block', fontSize: 13, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {prod.nombre_dulce}
+                          </b>
+                          <small style={{ fontSize: 11.5, color: '#665B73' }}>
+                            {dineroMX(prod.precio_unitario)}
+                          </small>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => manejarToggleEnListaEspecifica(listaSeleccionada.id, prod, listaSeleccionada.nombre)}
+                        className={`wmc-btn ${yaEsta ? 'wmc-btn--uva' : 'wmc-btn--claro'}`}
+                        style={{ padding: '6px 12px', fontSize: 11.5, flexShrink: 0 }}
+                      >
+                        {yaEsta ? 'En la lista' : '+ Agregar'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setModalAgregarDesdeCatalogo(false)}
+              className="wmc-btn wmc-btn--rosa"
+              style={{ width: '100%' }}
+            >
+              Listo
+            </button>
+          </div>
+        </div>
       )}
 
       {/* MODAL CÓDIGO QR */}
@@ -3105,7 +4318,7 @@ export default function MiCuentaPanel({
         </div>
       )}
 
-      {/* MODAL DE RECOMENDACIONES CUANDO HAY PRODUCTOS AGOTADOS AL VOLVER A PEDIR */}
+      {/* MODAL DE RECOMENDACIONES CUANDO HAY PRODUCTOS AGOTADOS */}
       {reordenModal && (
         <div className="wmc-qr-backdrop" onClick={() => setReordenModal(null)}>
           <div className="wmc-qr-modal" onClick={e => e.stopPropagation()}>

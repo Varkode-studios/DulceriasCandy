@@ -40,6 +40,102 @@ function generarFolioFiscal() {
   return `CFDI-CND-${ymd}-${rand}`;
 }
 
+function listaFavoritosVacia() {
+  return {
+    id: 'favoritos',
+    id_db: null,
+    nombre: 'Mis favoritos',
+    esFavoritos: true,
+    creadaEn: new Date().toISOString(),
+    items: [],
+  };
+}
+
+function formatearListas(filas = []) {
+  const mapeadas = (filas || []).map((l) => ({
+    id: l.es_favoritos ? 'favoritos' : l.id_lista,
+    id_db: l.id_lista,
+    nombre: l.nombre_lista,
+    esFavoritos: Boolean(l.es_favoritos),
+    creadaEn: l.fecha_creacion,
+    items: (l.tbl_lista_items || [])
+      .sort((a, b) => new Date(b.fecha_agregado) - new Date(a.fecha_agregado))
+      .map((it) => ({
+        id_item: it.id_item,
+        id_producto: it.id_producto ?? null,
+        codigo_barras: String(it.codigo_barras || ''),
+        nombre_dulce: it.nombre_dulce || 'Producto Dulcerías Candy',
+        presentacion: it.presentacion || 'Pieza',
+        precio_unitario: Number(it.precio_unitario || 0),
+        imagen_url: it.imagen_url || null,
+        cantidad: Math.max(1, Number(it.cantidad_sugerida || 1)),
+        agregadoEn: it.fecha_agregado,
+      })),
+  }));
+
+  if (!mapeadas.some((l) => l.esFavoritos)) {
+    return [listaFavoritosVacia(), ...mapeadas];
+  }
+  return mapeadas;
+}
+
+async function obtenerListasClienteDB(supabaseAdmin, idCliente) {
+  const { data, error } = await supabaseAdmin
+    .from('tbl_listas_cliente')
+    .select(`
+      id_lista,
+      nombre_lista,
+      es_favoritos,
+      fecha_creacion,
+      tbl_lista_items (
+        id_item,
+        id_producto,
+        codigo_barras,
+        nombre_dulce,
+        presentacion,
+        precio_unitario,
+        imagen_url,
+        cantidad_sugerida,
+        fecha_agregado
+      )
+    `)
+    .eq('id_cliente', idCliente)
+    .order('es_favoritos', { ascending: false })
+    .order('fecha_creacion', { ascending: true });
+
+  if (error) {
+    // Si aún no se ejecuta el SQL de listas, no rompemos la carga del perfil
+    return [listaFavoritosVacia()];
+  }
+  return formatearListas(data || []);
+}
+
+async function asegurarListaFavoritosDB(supabaseAdmin, idCliente) {
+  const { data: existente } = await supabaseAdmin
+    .from('tbl_listas_cliente')
+    .select('id_lista')
+    .eq('id_cliente', idCliente)
+    .eq('es_favoritos', true)
+    .maybeSingle();
+
+  if (existente?.id_lista) return existente.id_lista;
+
+  const { data: creada, error } = await supabaseAdmin
+    .from('tbl_listas_cliente')
+    .insert([
+      {
+        id_cliente: idCliente,
+        nombre_lista: 'Mis favoritos',
+        es_favoritos: true,
+      },
+    ])
+    .select('id_lista')
+    .single();
+
+  if (error) throw new Error(error.message);
+  return creada.id_lista;
+}
+
 export async function GET(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -51,7 +147,7 @@ export async function GET(request) {
     const authUser = auth.user;
     const correoNorm = String(authUser.email || '').trim().toLowerCase();
 
-    const [cliRes, cfgRes, movRes, pedRes, prodsRes, factRes] = await Promise.all([
+    const [cliRes, cfgRes, movRes, pedRes, prodsRes, factRes, listas] = await Promise.all([
       supabaseAdmin
         .from('tbl_clientes')
         .select('*')
@@ -82,6 +178,7 @@ export async function GET(request) {
         .eq('id_cliente', authUser.id)
         .order('fecha_emision', { ascending: false })
         .limit(50),
+      obtenerListasClienteDB(supabaseAdmin, authUser.id),
     ]);
 
     let cliente = cliRes.data;
@@ -171,6 +268,7 @@ export async function GET(request) {
       detallesPorPedido,
       catalogoStock,
       facturas: factRes.data || [],
+      listas,
     });
   } catch (err) {
     return NextResponse.json(
@@ -268,6 +366,153 @@ export async function PATCH(request) {
   }
 }
 
+// PUT: Gestión de Listas y Favoritos en Supabase
+export async function PUT(request) {
+  try {
+    const supabaseAdmin = getSupabaseAdmin();
+    const auth = await autenticarCliente(request, supabaseAdmin);
+    if (auth.error) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
+    const idCliente = auth.user.id;
+    const body = await request.json();
+    const accion = String(body.accion || '');
+
+    async function resolverIdListaDB(idListaParam) {
+      if (!idListaParam || idListaParam === 'favoritos') {
+        return asegurarListaFavoritosDB(supabaseAdmin, idCliente);
+      }
+      const { data: listaPropia } = await supabaseAdmin
+        .from('tbl_listas_cliente')
+        .select('id_lista')
+        .eq('id_lista', idListaParam)
+        .eq('id_cliente', idCliente)
+        .maybeSingle();
+
+      if (!listaPropia?.id_lista) {
+        throw new Error('La lista seleccionada no existe o no pertenece a tu cuenta.');
+      }
+      return listaPropia.id_lista;
+    }
+
+    if (accion === 'crear_lista') {
+      const nombre = String(body.nombre || '').trim().slice(0, 60);
+      if (nombre.length < 2) {
+        return NextResponse.json({ error: 'Escribe un nombre válido para tu lista.' }, { status: 400 });
+      }
+
+      const { data: nueva, error } = await supabaseAdmin
+        .from('tbl_listas_cliente')
+        .insert([{ id_cliente: idCliente, nombre_lista: nombre, es_favoritos: false }])
+        .select('id_lista, nombre_lista')
+        .single();
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+
+      const listas = await obtenerListasClienteDB(supabaseAdmin, idCliente);
+      return NextResponse.json({ listas, nuevaId: nueva.id_lista }, { status: 201 });
+    }
+
+    if (accion === 'eliminar_lista') {
+      const idLista = body.id_lista;
+      if (!idLista || idLista === 'favoritos') {
+        return NextResponse.json({ error: 'La lista Mis favoritos no puede eliminarse.' }, { status: 400 });
+      }
+
+      await supabaseAdmin
+        .from('tbl_listas_cliente')
+        .delete()
+        .eq('id_lista', idLista)
+        .eq('id_cliente', idCliente)
+        .eq('es_favoritos', false);
+
+      const listas = await obtenerListasClienteDB(supabaseAdmin, idCliente);
+      return NextResponse.json({ listas });
+    }
+
+    if (accion === 'alternar_item') {
+      const prod = body.producto || {};
+      const codigo = String(prod.codigo_barras || prod.codigo || prod.id || '').trim();
+      const nombre = String(prod.nombre_dulce || prod.nombre || '').trim();
+      if (!codigo && !nombre) {
+        return NextResponse.json({ error: 'Producto inválido.' }, { status: 400 });
+      }
+
+      const codigoFinal = codigo || nombre;
+      const idListaDB = await resolverIdListaDB(body.id_lista);
+
+      const { data: yaExiste } = await supabaseAdmin
+        .from('tbl_lista_items')
+        .select('id_item')
+        .eq('id_lista', idListaDB)
+        .eq('codigo_barras', codigoFinal)
+        .maybeSingle();
+
+      let agregado = false;
+      if (yaExiste?.id_item) {
+        await supabaseAdmin.from('tbl_lista_items').delete().eq('id_item', yaExiste.id_item);
+      } else {
+        const { error: errIns } = await supabaseAdmin.from('tbl_lista_items').insert([
+          {
+            id_lista: idListaDB,
+            id_producto: Number.isInteger(Number(prod.id_producto)) && Number(prod.id_producto) > 0
+              ? Number(prod.id_producto)
+              : null,
+            codigo_barras: codigoFinal,
+            nombre_dulce: nombre || 'Producto Dulcerías Candy',
+            presentacion: prod.presentacion || prod.unidad || 'Pieza',
+            precio_unitario: Number(prod.precio_unitario ?? prod.precio ?? 0),
+            imagen_url: prod.imagen_url || prod.imagen || prod.img || null,
+            cantidad_sugerida: Math.max(1, Math.min(99, Number(prod.cantidad || 1))),
+          },
+        ]);
+        if (errIns) return NextResponse.json({ error: errIns.message }, { status: 400 });
+        agregado = true;
+      }
+
+      const listas = await obtenerListasClienteDB(supabaseAdmin, idCliente);
+      return NextResponse.json({ listas, agregado });
+    }
+
+    if (accion === 'actualizar_cantidad') {
+      const idListaDB = await resolverIdListaDB(body.id_lista);
+      const codigo = String(body.codigo_barras || '').trim();
+      const cantidad = Math.max(1, Math.min(99, Number(body.cantidad || 1)));
+
+      await supabaseAdmin
+        .from('tbl_lista_items')
+        .update({ cantidad_sugerida: cantidad })
+        .eq('id_lista', idListaDB)
+        .eq('codigo_barras', codigo);
+
+      const listas = await obtenerListasClienteDB(supabaseAdmin, idCliente);
+      return NextResponse.json({ listas });
+    }
+
+    if (accion === 'quitar_item') {
+      const idListaDB = await resolverIdListaDB(body.id_lista);
+      const codigo = String(body.codigo_barras || '').trim();
+
+      await supabaseAdmin
+        .from('tbl_lista_items')
+        .delete()
+        .eq('id_lista', idListaDB)
+        .eq('codigo_barras', codigo);
+
+      const listas = await obtenerListasClienteDB(supabaseAdmin, idCliente);
+      return NextResponse.json({ listas });
+    }
+
+    return NextResponse.json({ error: 'Acción de listas no reconocida.' }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err.message || 'No se pudo actualizar tu lista.' },
+      { status: 500 }
+    );
+  }
+}
+
 // POST: Autofacturación de un pedido
 export async function POST(request) {
   try {
@@ -285,7 +530,6 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Indica el pedido o folio que deseas facturar.' }, { status: 400 });
     }
 
-    // Obtener datos fiscales (ya sea enviados en el request o guardados en el perfil)
     const { data: cli } = await supabaseAdmin
       .from('tbl_clientes')
       .select('*')
@@ -306,7 +550,6 @@ export async function POST(request) {
       );
     }
 
-    // Buscar el pedido del cliente
     const correoCliente = String(auth.user.email || '').trim().toLowerCase();
     let queryPed = supabaseAdmin
       .from('tbl_pedidos')
@@ -336,7 +579,6 @@ export async function POST(request) {
       );
     }
 
-    // Validar si ya fue facturado previamente
     const { data: yaFacturado } = await supabaseAdmin
       .from('tbl_facturas_clientes')
       .select('*')
