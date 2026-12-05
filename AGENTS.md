@@ -1,9 +1,81 @@
-<!-- BEGIN:nextjs-agent-rules -->
+# AGENTS.md — Contexto Maestro: Dulcerías Candy & SIGE Candy
 
-## This is NOT the Next.js you know
+## 1. Identidad del Proyecto
+- **Organización:** Dulcerías Candy ("Las de la abejita") — Puebla, Pue., México.
+- **Fase piloto:** Almacén web exclusivo en **Sucursal 2 Norte** (sin integración bidireccional con POS físico en esta fase).
+- **Líderes de arquitectura:** Sergio Mauricio Campos Carranza e Israel Fernández Carrera.
+- **Nombre oficial del sistema interno (Back-Office):** **SIGE Candy**.
+  - **REGLA ESTRICTA:** NO usar el término `"Mini-ERP"` en textos visibles de interfaz, títulos, botones ni plantillas de correo. Usar siempre **SIGE Candy**.
+- **Componentes principales:**
+  1. **Front-Office (E-Commerce público):** Tienda en línea, catálogo, carrito, checkout, herramienta "Llenar Piñata", favoritos/listas, portal de cuenta (`MiCuentaPanel` / Candy Plus) y autofacturación CFDI 4.0.
+  2. **Back-Office (SIGE Candy):** Panel administrativo bajo `src/app/(erp)/` con control de acceso por roles (RBAC).
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+## 2. Stack Tecnológico y Convenciones
+- **Framework:** Next.js 16 (App Router, Turbopack), React, JavaScript (`.js` / `.jsx`). No migrar archivos a TypeScript salvo petición explícita.
+- **Backend / BD:** Supabase (PostgreSQL, Auth, Storage, Realtime).
+  - Cliente navegador: `import { createClient } from '@/lib/supabase/client';` → `const supabase = createClient();`.
+  - Operaciones privilegiadas en servidor: usar `@supabase/supabase-js` con `SUPABASE_SERVICE_ROLE_KEY` **solo** dentro de API Routes (`src/app/api/**`).
+- **Correo transaccional (SMTP):** Hostinger (`smtp.hostinger.com`, remitente `administracion@dulceriascandy.com`) configurado en Supabase Custom SMTP.
+- **Nomenclatura (Plan de Configuración 4.3.1):**
+  - Casos de uso: `CUS_XX` (sistema), `CUB_XX` (negocio), `RN_XX` / `RN_SXX` (reglas de negocio).
+  - Tablas BD: `snake_case` con prefijo `tbl_` (ej. `tbl_perfiles_usuarios`).
+  - Variables y funciones JS: `camelCase`.
+  - Componentes React / Vistas: `PascalCase` (ej. `TiendaCandy.jsx`, `ErpSelect.jsx`).
+- **Git Flow y Commits:**
+  - Ramas: `main` (producción), `develop` (integración), `backend-erp` (desarrollo activo actual).
+  - Mensajes de commit en español estilo Conventional Commits: `feat(modulo): descripcion`, `fix(modulo): descripcion`, `refactor(modulo): descripcion`.
 
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+## 3. Estructura Clave del Repositorio
+- `src/app/(erp)/layout.jsx` — Shell, sidebar RBAC, reloj de corte Puebla (16:30), módulos dinámicos (`tbl_modulos_erp`). Sesión en cliente lee `localStorage.getItem('candy_erp_sesion')`.
+- `src/app/(erp)/login/page.jsx` — Login corporativo (valida contra `tbl_perfiles_usuarios` y bloquea cuentas inactivas/clientes), recuperación de contraseña (`?modo=recuperar`), activación por invitación (`?modo=activar`) y confirmación de cambio de correo (`?modo=correo_confirmado`).
+- `src/app/(erp)/usuarios-admin/page.jsx` — Gestión RBAC de personal (solo `admin`).
+- `src/app/(erp)/catalogo-admin/page.jsx` — Catálogo y precios (archivo muy grande: hacer cambios puntuales).
+- `src/app/(erp)/almacen-peps/page.jsx` — Inventario y lotes PEPS.
+- `src/app/(erp)/surtido-picking/`, `entrega-qr/`, `crm-cotizaciones/` — Módulos operativos pendientes / en construcción.
+- `src/app/api/admin/usuarios/route.js` — `GET` / `POST` (invite) / `PATCH` (editar, cambio de correo con confirmación, baja lógica con `ban_duration`, reenvío de verificación) + registro en `tbl_bitacora_auditoria`.
+- `src/app/api/clientes/perfil/route.js` — Expediente cliente, direcciones, facturación CFDI 4.0 y `PUT` de listas/favoritos.
+- `src/app/not-found.jsx` y `src/components/EnConstruccion.jsx` — Pantalla corporativa de mantenimiento/construcción (reemplaza 404).
+- `src/components/erp/` — Componentes reutilizables obligatorios: `ErpIcon.jsx`, `ErpSelect.jsx`, `ErpDatePicker.jsx`, `ErpImageUpload.jsx`.
+- `src/components/ecommerce/` — `TiendaCandy.jsx`, `MiCuentaPanel.jsx`, `TiendaToastHost.jsx`.
+- `src/lib/ecommerce/notificacionesTienda.js` — Sistema global de avisos (`notificarTienda`).
 
-<!-- END:nextjs-agent-rules -->
+## 4. Arquitectura de Base de Datos (Supabase)
+- **Proyecto oficial (`project_id`):** `oasfdhltxdhwnihxhppb` (Dulcerías Candy / SIGE Candy). **REGLA ESTRICTA:** Desde este workspace NUNCA se deben consultar ni modificar otros proyectos de Supabase.
+
+**Separación estricta de cuentas (ambas referencian a `auth.users(id)`):**
+1. **`tbl_perfiles_usuarios` (SOLO personal interno de SIGE Candy):**
+   - Columnas: `id_usuario` (uuid PK), `nombre_completo`, `email` (unique), `telefono`, `rol` (ENUM `rol_usuario`), `sucursal_asignada`, `fecha_registro`, `activo` (bool), `fecha_baja`, `motivo_baja`.
+   - **Roles válidos en SIGE Candy:** `admin`, `almacen_2norte`, `asesor_crm`, `cajero_sucursal` (aunque el ENUM `rol_usuario` también incluye `cliente`, la columna `rol` ya tiene una restricción `CHECK` en BD que permite únicamente los 4 roles de SIGE Candy).
+   - **NO tiene** `es_miembro_plus` ni `saldo_a_favor` (se migraron a `tbl_clientes`).
+   - Trigger `trg_sync_email_perfil_usuario` en `auth.users` sincroniza automáticamente `email` al confirmarse un cambio de correo.
+2. **`tbl_clientes` (SOLO compradores del E-Commerce):**
+   - Columnas: `id_cliente` (uuid PK), `nombre_completo`, `correo` (unique), `telefono`, `acepta_promos_wa`, `direccion_calle`, `direccion_colonia`, `direccion_cp`, `direccion_referencias`, `sucursal_preferida`, `es_miembro_plus` (bool), `saldo_a_favor` (numeric), datos fiscales CFDI (`rfc`, `razon_social`, `regimen_fiscal`, `uso_cfdi`, `cp_fiscal`, `correo_facturacion`), `activo`, `fecha_registro`.
+
+**Otras tablas principales:**
+- Catálogo, temporadas e inventario: `tbl_categorias`, `tbl_productos`, `tbl_temporadas`, `tbl_lotes_peps`, `tbl_promociones_banners`, `tbl_sucursales_pickup`.
+- Pedidos y CRM: `tbl_pedidos`, `tbl_detalle_pedidos`, `tbl_cotizaciones_crm`, `tbl_garantias_24h`, `tbl_facturas_clientes`, `tbl_movimientos_saldo`, `tbl_config_clientes`. *(Nota: `tbl_ordenes_compra` y `tbl_detalle_orden` son tablas previas cuya FK `id_cliente` apunta a `tbl_perfiles_usuarios`; no mezclar con `tbl_pedidos` sin verificar).*
+- Listas/Favoritos del cliente: `tbl_listas_cliente` (máx. una con `es_favoritos = true` por cliente) y `tbl_lista_items`.
+- Administración dinámica, analítica web y auditoría: `tbl_modulos_erp`, `tbl_registros_modulos`, `tbl_metricas_web`, `tbl_bitacora_auditoria`.
+
+## 5. Reglas de Negocio Obligatorias
+- **RBAC (`RN_S01`):** Nunca asignar `'admin'` como rol fallback si un usuario no existe en `tbl_perfiles_usuarios`. Bloquear acceso a clientes y a cuentas con `activo = false`.
+- **Login forzoso en tienda (`RN_03_02` / `RN_S02`):** Prohibidas compras anónimas; requiere nombre, teléfono y correo validado.
+- **Catálogo (`RN_02_01` / `RN_S03` / `RN_S05`):** 500 productos transaccionales con tope máximo configurable por orden; el resto es solo visualización con cotización por WhatsApp.
+- **Promociones (`RN_02_02` / `RN_02_03` / `RN_S04`):** Banners y cupones expiran a las `23:59:59`. Leyenda obligatoria: *"Exclusivo para compra en línea; no acumulable en tiendas físicas"*.
+- **PEPS (`RN_01_01` / `RN_S06` / `RN_S07` / `RN_S08`):** Entradas obligan código de barras, lote y caducidad (mínimo 90 días). Picking prioriza caducidad más próxima. Stock `0` bloquea venta y muestra "Agotado".
+- **Corte operativo:** **4:30 PM (16:30:00 hrs)** zona horaria `America/Mexico_City` (Puebla). Antes = surtido mismo día; después = turno siguiente.
+- **Click & Collect (`RN_05_01` / `RN_05_02` / `RN_S13`):** Solo en sucursales autorizadas (2 Norte, Corporativo 11 Sur, Central de Abasto y 6 tiendas Centro). Entrega requiere estado pagado y validación por folio/QR.
+- **Política cero efectivo (`RN_03_03` / `RN_06_02`):** No hay devoluciones en efectivo; solo reposición idéntica o saldo a favor.
+- **Garantías 24h (`RN_06_01` / `RN_S15`):** Solo dentro de las primeras 24 horas naturales post-entrega con evidencia fotográfica.
+- **Candy Plus:** Meta configurable en `tbl_config_clientes` (base: 10 pedidos y $5,000 MXN).
+
+## 6. Sistema de Diseño y UI
+- **SIGE Candy (`(erp)`):** NO usar clases utilitarias de Tailwind. Usar exclusivamente las clases y variables CSS de `src/app/globals.css`: `--uva` (`#3B0D54`), `--marca` (`#EC008C`), `--amarillo` (`#FEDD00`), `--fondo`, `--linea`, `--texto`, `--texto-2`, `--tenue`, `.erp-card`, `.erp-input`, `.erp-btn`, `.erp-badge`, `.cerrar`.
+- **Selects e íconos en SIGE Candy:** Reutilizar siempre `<ErpSelect>` (`value`, `onChange(valorString)`, `options: [{ value, label, badge }]`) y `<ErpIcon>`. No usar `<select>` nativos salvo que ya exista una razón específica.
+- **Notificaciones en la tienda pública:** Usar `notificarTienda(...)` + `<TiendaToastHost />` (diseño blanco limpio con borde izquierdo de color, sin barra de tiempo y sin fondos morados antiguos).
+
+## 7. Reglas de Seguridad y Trabajo del Agente
+- **Repositorio público:** NUNCA escribir ni commitear `.env.local`, `SUPABASE_SERVICE_ROLE_KEY`, tokens PAT ni contraseñas SMTP en código o documentación.
+- **Archivos grandes:** En `catalogo-admin/page.jsx`, `TiendaCandy.jsx`, `MiCuentaPanel.jsx` y `globals.css`, hacer ediciones mínimas y quirúrgicas; evitar reescribir archivos completos innecesariamente.
+- **Cambios en BD:** Antes de ejecutar `DROP`, `DELETE` o `ALTER` destructivos vía MCP o SQL, mostrar el script y pedir confirmación explícita.
+- **Idioma:** Responder siempre en español y mantener todos los textos de UI y mensajes de error en español de México.
