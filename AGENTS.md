@@ -38,6 +38,10 @@
 - `src/components/erp/` — Componentes reutilizables obligatorios: `ErpIcon.jsx`, `ErpSelect.jsx`, `ErpDatePicker.jsx`, `ErpImageUpload.jsx`.
 - `src/components/ecommerce/` — `TiendaCandy.jsx`, `MiCuentaPanel.jsx`, `TiendaToastHost.jsx`.
 - `src/lib/ecommerce/notificacionesTienda.js` — Sistema global de avisos (`notificarTienda`).
+- **Documentación de referencia externa (`../DulceriasCandy-Docs/`, fuera del repo y solo lectura):** abrir **únicamente** cuando se necesiten detalles de flujos alternos, formatos o prioridades del Gantt:
+  - `gantt-sige-candy.md` — Cronograma, hitos y actividades 1–25.
+  - `modelado-negocio.md` — `CUB_01`–`CUB_06`, flujos alternos, `DE_01` y formatos `FO_01`–`FO_04`.
+  - `modelado-sistemas.md` — `RN_S01`–`RN_S15`, `CUS_01`–`CUS_07`, `RE_01`/`RE_02` y riesgos.
 
 ## 4. Arquitectura de Base de Datos (Supabase)
 - **Proyecto oficial (`project_id`):** `oasfdhltxdhwnihxhppb` (Dulcerías Candy / SIGE Candy). **REGLA ESTRICTA:** Desde este workspace NUNCA se deben consultar ni modificar otros proyectos de Supabase.
