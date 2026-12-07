@@ -1,10 +1,26 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import MiCuentaPanel from '@/components/ecommerce/MiCuentaPanel';
+import CandyPlusLanding from '@/components/ecommerce/CandyPlusLanding';
 import TiendaToastHost from '@/components/ecommerce/TiendaToastHost';
 import { notificarTienda } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  buscarProductosInteligente,
+  normalizarTexto,
+  obtenerCoincidenciasFaceta,
+  obtenerSugerenciaCorreccion,
+  segmentarResaltado
+} from '@/lib/ecommerce/busquedaInteligente';
+import {
+  CONFIG_PLUS_BASE,
+  normalizarConfigPlus,
+  normalizarSeccionCuenta,
+  validarRutaInternaSegura
+} from '@/lib/ecommerce/candyPlusConfig';
 import {
   EVENTO_LISTAS_ACTUALIZADAS,
   alternarFavoritoCliente,
@@ -17,14 +33,390 @@ import {
   registrarVistaProductoUnica
 } from '@/lib/ecommerce/metricasWeb';
 
-export default function TiendaCandy() {
+const LLAVE_RECIENTES_BUSQUEDA = 'candy_busquedas_recientes_v1';
+const MAX_RECIENTES_BUSQUEDA = 6;
+const ATAJOS_BUSQUEDA_BASE = ['Gomitas', 'Chocolates', 'Ricolino', 'Vero', 'Mazapán', 'Piñatas'];
+
+function leerRecientesStorage() {
+  try {
+    const raw = localStorage.getItem(LLAVE_RECIENTES_BUSQUEDA);
+    const arr = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(arr)) return [];
+    const vistos = new Set();
+    const limpias = [];
+    arr.forEach(item => {
+      const t = String(item || '').replace(/\s+/g, ' ').trim();
+      const k = normalizarTexto(t);
+      if (k && !vistos.has(k)) {
+        vistos.add(k);
+        limpias.push(t);
+      }
+    });
+    return limpias.slice(0, MAX_RECIENTES_BUSQUEDA);
+  } catch (_) {
+    return [];
+  }
+}
+
+function guardarRecientesStorage(lista) {
+  try {
+    localStorage.setItem(LLAVE_RECIENTES_BUSQUEDA, JSON.stringify(lista.slice(0, MAX_RECIENTES_BUSQUEDA)));
+  } catch (_) {}
+}
+
+function resolverImgBusqueda(p, categorias = []) {
+  const cat = categorias.find(c => c.id === p.cat);
+  const raw = p.img || cat?.img || '/img/ICONO.png';
+  if (raw.startsWith('http') || raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('/')) {
+    return raw;
+  }
+  return `/${raw}`;
+}
+
+function formatearPrecioBusqueda(n) {
+  return '$' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInicial = 'inicio' } = {}) {
+  const esVistaCandyPlus = vistaInicial === 'candy-plus';
+  const esVistaCuenta = vistaInicial === 'cuenta';
+  const esVistaExterna = esVistaCandyPlus || esVistaCuenta;
+  const pathname = usePathname();
+  const nextRouter = useRouter();
+  const nextRouterRef = useRef(nextRouter);
   const sincronizarRef = useRef(null);
-  const [seccionCuenta, setSeccionCuenta] = useState(null);
+  const actualizarNavRef = useRef(null);
+  const timerTransicionCatRef = useRef(null);
+  const timerBarraProgresoRef = useRef(null);
+  const timerScrollCatRef = useRef(null);
+  const timerFailsafeNavRef = useRef(null);
+  const timerEntradaRutaRef = useRef(null);
+  const prevFavCountRef = useRef(null);
+  const timerFavPopRef = useRef(null);
+  const timerCartPopRef = useRef(null);
+  const verificandoSesionRef = useRef(true);
+  const redirigiendoPlusRef = useRef(false);
+  const [seccionCuenta, setSeccionCuenta] = useState(() =>
+    esVistaCuenta ? normalizarSeccionCuenta(seccionCuentaInicial) : null
+  );
+  const [verificandoSesionPlus, setVerificandoSesionPlus] = useState(true);
+  const [usuarioPlusEstado, setUsuarioPlusEstado] = useState(null);
+  const [configPlusEstado, setConfigPlusEstado] = useState(() => ({ ...CONFIG_PLUS_BASE }));
+  const [redirigiendoPlus, setRedirigiendoPlus] = useState(false);
   const accionesCuentaRef = useRef({
     agregarAlCarrito: null,
     actualizarUsuario: null,
-    cerrarSesion: null
+    cerrarSesion: null,
+    verMiTarjetaPlus: null
   });
+  const [queryBusqueda, setQueryBusqueda] = useState('');
+  const [sugAbierto, setSugAbierto] = useState(false);
+  const [sugIndiceActivo, setSugIndiceActivo] = useState(-1);
+  const [recientesBusqueda, setRecientesBusqueda] = useState([]);
+  const [datosBusqueda, setDatosBusqueda] = useState({ productos: [], categorias: [] });
+  const sugAbiertoRef = useRef(false);
+  const inputBusquedaRef = useRef(null);
+  const sugPanelRef = useRef(null);
+  const accionesBusquedaRef = useRef({
+    cerrarMenusExternos: null,
+    aplicarTextoEnVivo: null,
+    ejecutarBusquedaConfirmada: null,
+    abrirProducto: null,
+    seleccionarFaceta: null,
+    limpiarTextoEnCatalogo: null
+  });
+
+  const registrarRecienteReact = (termino) => {
+    const t = String(termino || '').replace(/\s+/g, ' ').trim();
+    const clave = normalizarTexto(t);
+    if (!clave) return;
+    setRecientesBusqueda(prev => {
+      const base = prev.length > 0 ? prev : leerRecientesStorage();
+      const siguiente = [t, ...base.filter(x => normalizarTexto(x) !== clave)].slice(0, MAX_RECIENTES_BUSQUEDA);
+      guardarRecientesStorage(siguiente);
+      return siguiente;
+    });
+  };
+
+  const eliminarRecienteReact = (claveNorm) => {
+    setRecientesBusqueda(prev => {
+      const siguiente = prev.filter(x => normalizarTexto(x) !== claveNorm);
+      guardarRecientesStorage(siguiente);
+      return siguiente;
+    });
+  };
+
+  const borrarTodosRecientesReact = () => {
+    try {
+      localStorage.removeItem(LLAVE_RECIENTES_BUSQUEDA);
+    } catch (_) {}
+    setRecientesBusqueda([]);
+  };
+
+  const cerrarSugReact = () => {
+    sugAbiertoRef.current = false;
+    setSugAbierto(false);
+    setSugIndiceActivo(-1);
+  };
+
+  const abrirSugReact = () => {
+    accionesBusquedaRef.current.cerrarMenusExternos?.();
+    sugAbiertoRef.current = true;
+    setSugAbierto(true);
+    setSugIndiceActivo(-1);
+  };
+
+  const confirmarBusquedaReact = (termino) => {
+    const textoQ = String(termino || '').replace(/\s+/g, ' ').trim();
+    if (textoQ) registrarRecienteReact(textoQ);
+    setQueryBusqueda(textoQ);
+    cerrarSugReact();
+    accionesBusquedaRef.current.ejecutarBusquedaConfirmada?.(textoQ);
+  };
+
+  const aplicarSugerenciaBorradorReact = (termino) => {
+    const textoQ = String(termino || '').replace(/\s+/g, ' ').trim();
+    if (!textoQ) return;
+    setQueryBusqueda(textoQ);
+    setSugIndiceActivo(-1);
+    sugAbiertoRef.current = true;
+    setSugAbierto(true);
+    inputBusquedaRef.current?.focus({ preventScroll: true });
+    accionesBusquedaRef.current.aplicarTextoEnVivo?.(textoQ);
+  };
+
+  const seleccionarProductoSugReact = (producto) => {
+    const terminoGuardar = queryBusqueda.trim() || producto?.nombre || '';
+    if (terminoGuardar) registrarRecienteReact(terminoGuardar);
+    cerrarSugReact();
+    accionesBusquedaRef.current.abrirProducto?.(producto.id);
+  };
+
+  const seleccionarFacetaSugReact = (faceta) => {
+    if (faceta?.nombre) registrarRecienteReact(faceta.nombre);
+    setQueryBusqueda('');
+    cerrarSugReact();
+    accionesBusquedaRef.current.seleccionarFaceta?.(faceta);
+  };
+
+  const handleLimpiarBusquedaReact = () => {
+    setQueryBusqueda('');
+    setSugIndiceActivo(-1);
+    accionesBusquedaRef.current.limpiarTextoEnCatalogo?.();
+    inputBusquedaRef.current?.focus({ preventScroll: true });
+    abrirSugReact();
+  };
+
+  const resultadoSugerencias = useMemo(() => {
+    const qTrim = queryBusqueda.trim();
+    const { productos, categorias } = datosBusqueda;
+    const obtenerNombreCat = (catId) => {
+      const c = categorias.find(x => x.id === catId);
+      return c ? c.nombre : String(catId || '');
+    };
+
+    const productosConStock = productos.filter(p => p.stock === undefined || p.stock > 0);
+    const vistosFrec = new Set();
+    const frecuentes = [];
+    const intentarFrecuente = (txt) => {
+      const t = String(txt || '').replace(/\s+/g, ' ').trim();
+      const k = normalizarTexto(t);
+      if (!k || vistosFrec.has(k) || frecuentes.length >= 6) return;
+      if (buscarProductosInteligente(productosConStock, t, { obtenerNombreCategoria: obtenerNombreCat }).total > 0) {
+        vistosFrec.add(k);
+        frecuentes.push(t);
+      }
+    };
+
+    ATAJOS_BUSQUEDA_BASE.forEach(intentarFrecuente);
+    if (frecuentes.length < 6) {
+      categorias.forEach(c => intentarFrecuente(c.nombre));
+    }
+    if (frecuentes.length < 6) {
+      productosConStock.forEach(p => {
+        if (p.marca) intentarFrecuente(p.marca);
+      });
+    }
+
+    if (!qTrim) {
+      const opcionesTeclado = [];
+      recientesBusqueda.forEach((r, idx) => {
+        opcionesTeclado.push({ id: `sug-opt-rec-${idx}`, tipo: 'reciente', texto: r });
+      });
+      frecuentes.forEach((f, idx) => {
+        opcionesTeclado.push({ id: `sug-opt-frec-${idx}`, tipo: 'frecuente', texto: f });
+      });
+      return {
+        modo: 'vacio',
+        qTrim: '',
+        recientes: recientesBusqueda,
+        frecuentes,
+        facetas: [],
+        productosTop: [],
+        total: 0,
+        esSoloFuzzy: false,
+        hayResultadosDirectos: false,
+        sugerencia: null,
+        opcionesTeclado,
+        obtenerNombreCat
+      };
+    }
+
+    const res = buscarProductosInteligente(productos, qTrim, {
+      obtenerNombreCategoria: obtenerNombreCat
+    });
+    const facetas = obtenerCoincidenciasFaceta(productos, qTrim, categorias);
+    const productosTop = res.resultados.slice(0, 6);
+    const sugerencia = !res.hayResultadosDirectos
+      ? obtenerSugerenciaCorreccion(productos, qTrim, categorias)
+      : null;
+
+    const opcionesTeclado = [];
+    if (sugerencia) {
+      opcionesTeclado.push({ id: 'sug-opt-dym', tipo: 'sugerencia', texto: sugerencia });
+    }
+    facetas.forEach((fac, idx) => {
+      opcionesTeclado.push({ id: `sug-opt-fac-${idx}`, tipo: 'faceta', faceta: fac });
+    });
+    productosTop.forEach((prod, idx) => {
+      opcionesTeclado.push({ id: `sug-opt-prod-${idx}`, tipo: 'producto', producto: prod });
+    });
+    if (res.total > 0) {
+      opcionesTeclado.push({ id: 'sug-opt-ver-todos', tipo: 'ver-todos', texto: qTrim });
+    } else {
+      frecuentes.forEach((f, idx) => {
+        opcionesTeclado.push({ id: `sug-opt-frec-${idx}`, tipo: 'frecuente', texto: f });
+      });
+    }
+
+    return {
+      modo: 'resultados',
+      qTrim,
+      recientes: recientesBusqueda,
+      frecuentes,
+      facetas,
+      productosTop,
+      total: res.total,
+      esSoloFuzzy: res.esSoloFuzzy,
+      hayResultadosDirectos: res.hayResultadosDirectos,
+      sugerencia,
+      opcionesTeclado,
+      obtenerNombreCat
+    };
+  }, [queryBusqueda, datosBusqueda, recientesBusqueda]);
+
+  const handleInputBusquedaChange = (e) => {
+    const val = e.target.value;
+    setQueryBusqueda(val);
+    setSugIndiceActivo(-1);
+    if (!sugAbiertoRef.current) {
+      accionesBusquedaRef.current.cerrarMenusExternos?.();
+      sugAbiertoRef.current = true;
+      setSugAbierto(true);
+    }
+    accionesBusquedaRef.current.aplicarTextoEnVivo?.(val);
+  };
+
+  const handleKeyDownBusqueda = (e) => {
+    const opts = resultadoSugerencias.opcionesTeclado;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!sugAbiertoRef.current) {
+        abrirSugReact();
+        if (opts.length > 0) setSugIndiceActivo(0);
+      } else if (opts.length > 0) {
+        setSugIndiceActivo(prev => (prev + 1) % opts.length);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!sugAbiertoRef.current) {
+        abrirSugReact();
+        if (opts.length > 0) setSugIndiceActivo(opts.length - 1);
+      } else if (opts.length > 0) {
+        setSugIndiceActivo(prev => (prev <= 0 ? opts.length - 1 : prev - 1));
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (sugAbiertoRef.current) {
+        e.preventDefault();
+        cerrarSugReact();
+      }
+      inputBusquedaRef.current?.blur();
+      return;
+    }
+    if (e.key === 'Enter' && sugAbiertoRef.current && sugIndiceActivo >= 0 && opts[sugIndiceActivo]) {
+      e.preventDefault();
+      const sel = opts[sugIndiceActivo];
+      if (sel.tipo === 'producto') seleccionarProductoSugReact(sel.producto);
+      else if (sel.tipo === 'faceta') seleccionarFacetaSugReact(sel.faceta);
+      else if (sel.tipo === 'sugerencia') aplicarSugerenciaBorradorReact(sel.texto);
+      else confirmarBusquedaReact(sel.texto);
+    }
+  };
+
+  useEffect(() => {
+    if (!sugAbierto || sugIndiceActivo < 0) return;
+    const panel = sugPanelRef.current;
+    const opt = resultadoSugerencias.opcionesTeclado[sugIndiceActivo];
+    if (!panel || !opt) return;
+    const el = document.getElementById(opt.id);
+    if (!el) return;
+    const panelRect = panel.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const margen = 10;
+    if (elRect.top < panelRect.top + margen) {
+      panel.scrollTop -= (panelRect.top + margen) - elRect.top;
+    } else if (elRect.bottom > panelRect.bottom - margen) {
+      panel.scrollTop += elRect.bottom - (panelRect.bottom - margen);
+    }
+  }, [sugAbierto, sugIndiceActivo, resultadoSugerencias.opcionesTeclado]);
+
+  useEffect(() => {
+    nextRouterRef.current = nextRouter;
+  }, [nextRouter]);
+
+  useEffect(() => {
+    redirigiendoPlusRef.current = false;
+    sugAbiertoRef.current = false;
+    if (timerFailsafeNavRef.current) {
+      clearTimeout(timerFailsafeNavRef.current);
+      timerFailsafeNavRef.current = null;
+    }
+    const resetTimer = setTimeout(() => {
+      setRedirigiendoPlus(false);
+      setSugAbierto(false);
+      setSugIndiceActivo(-1);
+      if (esVistaCuenta) {
+        setSeccionCuenta(normalizarSeccionCuenta(seccionCuentaInicial));
+      }
+    }, 0);
+
+    document.getElementById('catnav-dd-panel')?.classList.remove('abierto');
+    document.getElementById('catnav-overlay')?.classList.remove('abierto');
+    document.getElementById('catnav-dd-btn')?.classList.remove('abierto');
+    document.getElementById('catnav-dd-btn')?.setAttribute('aria-expanded', 'false');
+    document.getElementById('orden-wrap')?.classList.remove('abierto');
+    const carritoEl = document.getElementById('carrito');
+    if (carritoEl) {
+      carritoEl.classList.remove('abierto');
+      carritoEl.setAttribute('aria-hidden', 'true');
+      carritoEl.inert = true;
+    }
+    const veloEl = document.getElementById('velo');
+    if (veloEl) {
+      veloEl.classList.remove('abierto');
+      veloEl.setAttribute('aria-hidden', 'true');
+    }
+    const ddCuenta = document.getElementById('cuenta-dropdown');
+    if (ddCuenta) ddCuenta.hidden = true;
+    document.body.style.overflow = '';
+    actualizarNavRef.current?.();
+
+    return () => clearTimeout(resetTimer);
+  }, [pathname, esVistaCuenta, seccionCuentaInicial]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -47,7 +439,63 @@ export default function TiendaCandy() {
       { id:'enchilados', nombre:'Enchilados', img:'/img/Caramelo_enchilado.png',color:'#E63329' },
       { id:'fiesta',     nombre:'Fiesta',     img:'/img/Fiesta.png',            color:'#00A650' }
     ];
-    const colorCat = id => (CATEGORIAS.find(c=>c.id===id)||{}).color || 'var(--marca)';
+    const PALETA_CATS_EXTRA = ['#EC008C', '#7A1E86', '#0085CA', '#F7941D', '#00A650', '#E63329', '#8B5E3C'];
+    const ACENTOS_CAT = {
+      pinateria: 'piñatería',
+      pinatas: 'piñatas',
+      pinata: 'piñata',
+      acidos: 'ácidos',
+      acido: 'ácido',
+      azucar: 'azúcar',
+      confiteria: 'confitería',
+      dulceria: 'dulcería',
+      dulcerias: 'dulcerías',
+      navideno: 'navideño',
+      navidenos: 'navideños',
+      navidena: 'navideña',
+      navidenas: 'navideñas',
+      dia: 'día',
+      ninos: 'niños',
+      nino: 'niño',
+      basico: 'básico',
+      basicos: 'básicos',
+      clasico: 'clásico',
+      clasicos: 'clásicos',
+      economico: 'económico',
+      mexico: 'México',
+      reposteria: 'repostería',
+      panaderia: 'panadería',
+      articulos: 'artículos',
+      articulo: 'artículo',
+      plastico: 'plástico',
+      plasticos: 'plásticos',
+      decoracion: 'decoración',
+      promocion: 'promoción',
+      promociones: 'promociones',
+      linea: 'línea'
+    };
+    const formatearSlugCat = slug => {
+      const limpio = String(slug || '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!limpio) return 'Categoría';
+      return limpio
+        .split(' ')
+        .map((w, idx) => {
+          const low = w.toLowerCase();
+          const corregida = ACENTOS_CAT[low] || low;
+          return idx === 0
+            ? corregida.charAt(0).toUpperCase() + corregida.slice(1)
+            : corregida;
+        })
+        .join(' ');
+    };
+    const colorCat = id => {
+      const base = CATEGORIAS.find(c => c.id === id);
+      if (base?.color) return base.color;
+      const str = String(id || '');
+      let h = 0;
+      for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+      return PALETA_CATS_EXTRA[h % PALETA_CATS_EXTRA.length] || 'var(--marca)';
+    };
 
     const RANGOS = [
       { id:'r1', nombre:'Hasta $50',    min:0,   max:50 },
@@ -155,7 +603,50 @@ export default function TiendaCandy() {
     const limpiar = t => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
     const escapar = t => String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
     const waLink  = m => `https://wa.me/${CONFIG.whatsapp}?text=${encodeURIComponent(m)}`;
-    const nombreCat = id => (CATEGORIAS.find(c=>c.id===id)||{}).nombre || id;
+    const nombreCat = id => {
+      const base = CATEGORIAS.find(c => c.id === id);
+      return base ? base.nombre : formatearSlugCat(id);
+    };
+    const slugMarca = nombre =>
+      limpiar(nombre || '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+    function obtenerCategoriasDisponibles() {
+      const mapa = new Map();
+      CATEGORIAS.forEach(c => mapa.set(c.id, c));
+      PRODUCTOS.forEach(p => {
+        const slug = String(p.cat || '').trim();
+        if (slug && !mapa.has(slug)) {
+          mapa.set(slug, { id: slug, nombre: formatearSlugCat(slug), color: colorCat(slug) });
+        }
+      });
+      return [...mapa.values()];
+    }
+
+    function obtenerMarcasPorCategoria(catId = 'todos') {
+      const mapa = new Map();
+      PRODUCTOS.forEach(p => {
+        if (catId !== 'todos' && p.cat !== catId) return;
+        const raw = String(p.marca || '').trim();
+        if (!raw) return;
+        const slug = slugMarca(raw);
+        if (!slug) return;
+        const prev = mapa.get(slug);
+        if (prev) prev.total += 1;
+        else mapa.set(slug, { slug, nombre: raw, total: 1 });
+      });
+      return [...mapa.values()].sort(
+        (a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre, 'es')
+      );
+    }
+
+    function nombreMarcaActual(marcaSlug) {
+      if (!marcaSlug) return '';
+      const objetivo = slugMarca(marcaSlug);
+      const enc = PRODUCTOS.find(p => p.marca && slugMarca(p.marca) === objetivo);
+      return enc ? String(enc.marca).trim() : formatearSlugCat(marcaSlug);
+    }
     const imgDe = p => {
       const raw = p.img || (CATEGORIAS.find(c=>c.id===p.cat)||{}).img || '/img/ICONO.png';
       if (raw.startsWith('http') || raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('/')) return raw;
@@ -173,12 +664,32 @@ export default function TiendaCandy() {
     /* ─────────── FAVORITOS Y LISTAS EN TIENDA (SINCRONIZADOS CON SUPABASE) ─────────── */
     let idsFavoritos = new Set();
     let totalGuardadosListas = 0;
+    let silenciarEventoListas = false;
 
-    function recalcularEstadoFavoritos() {
+    function dispararReboteBadge(badgeEl, timerRef, icoExtra = null) {
+      if (!badgeEl || quieto()) return;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      badgeEl.classList.remove('acc__n--pop');
+      if (icoExtra) icoExtra.classList.remove('ico-heart--pop');
+      void badgeEl.offsetWidth;
+      badgeEl.classList.add('acc__n--pop');
+      if (icoExtra) icoExtra.classList.add('ico-heart--pop');
+      timerRef.current = setTimeout(() => {
+        badgeEl.classList.remove('acc__n--pop');
+        if (icoExtra) icoExtra.classList.remove('ico-heart--pop');
+        timerRef.current = null;
+      }, 360);
+    }
+
+    function recalcularEstadoFavoritos({ porAccionUsuario = false } = {}) {
       if (!usuario?.id_cliente) {
         idsFavoritos = new Set();
         totalGuardadosListas = 0;
         pintarBadgeFavoritosHeader();
+        prevFavCountRef.current = 0;
         return;
       }
       const listas = leerListasCliente(usuario.id_cliente);
@@ -191,6 +702,16 @@ export default function TiendaCandy() {
       idsFavoritos = nuevoSet;
       totalGuardadosListas = listas.reduce((acc, l) => acc + (l.items?.length || 0), 0);
       pintarBadgeFavoritosHeader();
+
+      const anterior = prevFavCountRef.current;
+      if (porAccionUsuario && anterior !== null && totalGuardadosListas > anterior) {
+        dispararReboteBadge(
+          $('#fav-head-n'),
+          timerFavPopRef,
+          $('#abrir-tus-productos .ico-heart')
+        );
+      }
+      prevFavCountRef.current = totalGuardadosListas;
     }
 
     function pintarBadgeFavoritosHeader() {
@@ -226,16 +747,6 @@ export default function TiendaCandy() {
         );
         btn.title = activo ? 'Guardado en Mis favoritos' : 'Guardar en Mis favoritos';
       });
-
-      const btnFichaFav = $('#f-fav');
-      if (btnFichaFav) {
-        const p = PRODUCTOS.find(x => String(x.id) === String(btnFichaFav.dataset.favFicha));
-        const activo = esProductoFavorito(p);
-        btnFichaFav.classList.toggle('on', activo);
-        btnFichaFav.setAttribute('aria-pressed', String(activo));
-        const lbl = $('span', btnFichaFav);
-        if (lbl) lbl.textContent = activo ? 'Guardado en tus favoritos' : 'Guardar en Mis favoritos';
-      }
     }
 
 function dispararAnimacionLike(el) {
@@ -271,8 +782,14 @@ function dispararAnimacionLike(el) {
         cantidad: 1
       };
 
-      const { agregado } = alternarFavoritoCliente(usuario.id_cliente, payloadProd);
-      recalcularEstadoFavoritos();
+      silenciarEventoListas = true;
+      let agregado = false;
+      try {
+        ({ agregado } = alternarFavoritoCliente(usuario.id_cliente, payloadProd));
+      } finally {
+        silenciarEventoListas = false;
+      }
+      recalcularEstadoFavoritos({ porAccionUsuario: true });
       actualizarCorazonesEnDOM();
 
       if (agregado) {
@@ -317,6 +834,7 @@ function dispararAnimacionLike(el) {
     window.addEventListener(
       EVENTO_LISTAS_ACTUALIZADAS,
       () => {
+        if (silenciarEventoListas) return;
         recalcularEstadoFavoritos();
         actualizarCorazonesEnDOM();
       },
@@ -355,25 +873,21 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }
 
     /* ─────────── CATÁLOGO Y FILTROS ─────────── */
-    const filtro = { cat:'todos', texto:'', rango:null, oferta:false, nuevo:false, temporada:null, orden:'relevancia', pagina:1 };
+    const filtro = { cat:'todos', marca:'', texto:'', rango:null, oferta:false, nuevo:false, temporada:null, orden:'relevancia', pagina:1 };
 
-    function coincide(p){
+    function coincideSinTexto(p){
       if (filtro.temporada) {
         const temps = Array.isArray(p.temporadas) ? p.temporadas : [];
         const objetivo = String(filtro.temporada).trim().toLowerCase();
         if (!temps.some(t => String(t).trim().toLowerCase() === objetivo)) return false;
       }
       if (filtro.cat !== 'todos' && p.cat !== filtro.cat) return false;
+      if (filtro.marca && slugMarca(p.marca) !== slugMarca(filtro.marca)) return false;
       if (filtro.oferta && !p.antes) return false;
       if (filtro.nuevo && p.etiqueta !== 'nuevo') return false;
       if (filtro.rango){
         const r = RANGOS.find(x=>x.id===filtro.rango);
         if (r && (p.precio < r.min || p.precio >= r.max)) return false;
-      }
-      const q = limpiar(filtro.texto);
-      if (q){
-        const heno = limpiar(`${p.nombre} ${p.marca || ''} ${nombreCat(p.cat)} ${p.unidad} ${p.desc || ''}`);
-        if (!q.split(' ').every(w => heno.includes(w))) return false;
       }
       return true;
     }
@@ -387,7 +901,44 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       return l.sort((a,b)=>peso(a)-peso(b));
     }
 
-    const filtrados = () => ordenar(PRODUCTOS.filter(coincide));
+    function evaluarCatalogo(){
+      const base = PRODUCTOS.filter(coincideSinTexto);
+      const texto = String(filtro.texto || '').trim();
+      if (!texto) {
+        return {
+          lista: ordenar(base),
+          esSoloFuzzy: false,
+          hayResultadosDirectos: true,
+          sugerencia: null
+        };
+      }
+      const res = buscarProductosInteligente(base, texto, {
+        obtenerNombreCategoria: nombreCat
+      });
+      const listaOrdenada = filtro.orden === 'relevancia' ? res.resultados : ordenar(res.resultados);
+      const sugerencia = !res.hayResultadosDirectos
+        ? obtenerSugerenciaCorreccion(PRODUCTOS, texto, obtenerCategoriasDisponibles())
+        : null;
+      return {
+        lista: listaOrdenada,
+        esSoloFuzzy: res.esSoloFuzzy,
+        hayResultadosDirectos: res.hayResultadosDirectos,
+        sugerencia
+      };
+    }
+
+    const filtrados = () => evaluarCatalogo().lista;
+
+    const timersAgregarTarjeta = new Map();
+    function capasBotonAgregar(textoBase) {
+      return `<span class="btn-add__capas">
+        <span class="btn-add__capa btn-add__capa--base">${textoBase}</span>
+        <span class="btn-add__capa btn-add__capa--ok" aria-hidden="true">
+          <svg class="btn-add__ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <span>Agregado</span>
+        </span>
+      </span>`;
+    }
 
     function tarjeta(p){
       const off = pctOff(p);
@@ -396,18 +947,18 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const soloCotizar = p.es_transaccional === false;
       const fav = esProductoFavorito(p);
 
-      const sello = agotado ? `<span class="prod__off" style="background:#5F5C68">Agotado</span>`
-                  : off ? `<span class="prod__off">${off}% OFF</span>`
-                  : p.etiqueta==='nuevo' ? `<span class="prod__nuevo">Nuevo</span>` : '';
+      const sello = agotado ? `<span class="prod__badge prod__badge--agotado">Agotado</span>`
+                  : off ? `<span class="prod__badge prod__badge--off"><svg class="prod__badge-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg><span>Rebaja</span></span>`
+                  : p.etiqueta==='nuevo' ? `<span class="prod__badge prod__badge--nuevo">Nuevo</span>` : '';
 
       const botonAccion = agotado
-        ? `<button class="btn btn--fantasma btn--bloque btn--sm" disabled>Agotado</button>`
+        ? `<button type="button" class="btn btn--fantasma btn--bloque btn--sm" disabled>Agotado</button>`
         : soloCotizar
         ? `<a class="btn btn--wa btn--bloque btn--sm" data-wa-cotizar="${p.id}" href="${waLink(`¡Hola! Quiero cotizar por mayoreo: ${p.nombre}`)}" target="_blank" rel="noopener">Cotizar por WhatsApp</a>`
-        : `<button class="btn btn--secundario btn--bloque btn--sm" data-add="${p.id}">Agregar</button>`;
+        : `<button type="button" class="btn btn--secundario btn--bloque btn--sm btn-add prod__add" data-add="${p.id}">${capasBotonAgregar('Agregar')}</button>`;
 
       return `
-      <article class="prod" style="--c:${colorCat(p.cat)}">
+      <article class="prod${agotado ? ' prod--agotado' : ''}" style="--c:${colorCat(p.cat)}">
         ${sello}
         <button
           type="button"
@@ -434,21 +985,375 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       </article>`;
     }
 
-    function pintarCatalogo(){
+    function pintarCabeceraCategoria(total) {
+      const cab = $('#cat-cabecera');
+      if (!cab) return;
+
+      const enTemporada = Boolean(filtro.temporada);
+      const enCategoria = !enTemporada && filtro.cat !== 'todos';
+      const enMarca = Boolean(filtro.marca);
+      const marcaNom = enMarca ? nombreMarcaActual(filtro.marca) : '';
+      const enOferta = !enTemporada && !enCategoria && !enMarca && filtro.oferta;
+      const enNuevo = !enTemporada && !enCategoria && !enMarca && !enOferta && filtro.nuevo;
+
+      const titulo = enTemporada
+        ? `Temporada: ${nombreTemporada(filtro.temporada)}`
+        : enCategoria && enMarca
+        ? `${nombreCat(filtro.cat)} · ${marcaNom}`
+        : enCategoria
+        ? nombreCat(filtro.cat)
+        : enMarca
+        ? marcaNom
+        : enOferta
+        ? 'Ofertas'
+        : enNuevo
+        ? 'Novedades'
+        : 'Todos los productos';
+      const color = enCategoria ? colorCat(filtro.cat) : 'var(--marca)';
+      const mostrarPunto = enCategoria || enMarca || enTemporada || enOferta || enNuevo;
+      const mostrarVolver = enCategoria || enMarca || enTemporada || enOferta || enNuevo;
+      const txtTotal = `${total} ${total === 1 ? 'producto' : 'productos'}`;
+
+      const chevIzqSvg = `<svg class="accion-vertodo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>`;
+
+      cab.innerHTML = `
+        <div class="cat-cab__izq">
+          ${mostrarPunto ? `<span class="cat-cab__dot" style="background:${color}" aria-hidden="true"></span>` : ''}
+          <h2 class="cat-cab__titulo">${escapar(titulo)}</h2>
+          <span class="cat-cab__n">${txtTotal}</span>
+        </div>
+        ${mostrarVolver ? `<button type="button" class="accion-vertodo accion-vertodo--izq" data-ir-cat="todos">${chevIzqSvg}<span>Ver todos los productos</span></button>` : ''}
+      `;
+    }
+
+    function pintarMigasCatalogo() {
+      const migas = $('#migas-catalogo');
+      if (!migas) return;
+      const partes = [`<a href="#/" data-ir-cat="todos">Inicio</a>`];
+      if (filtro.temporada) {
+        partes.push(`<span aria-hidden="true">›</span><span>${escapar(`Temporada: ${nombreTemporada(filtro.temporada)}`)}</span>`);
+      } else if (filtro.cat !== 'todos' && filtro.marca) {
+        partes.push(`<span aria-hidden="true">›</span><a href="#/" data-ir-cat="${escapar(filtro.cat)}">${escapar(nombreCat(filtro.cat))}</a>`);
+        partes.push(`<span aria-hidden="true">›</span><span>${escapar(nombreMarcaActual(filtro.marca))}</span>`);
+      } else if (filtro.cat !== 'todos') {
+        partes.push(`<span aria-hidden="true">›</span><span>${escapar(nombreCat(filtro.cat))}</span>`);
+      } else if (filtro.marca) {
+        partes.push(`<span aria-hidden="true">›</span><span>${escapar(nombreMarcaActual(filtro.marca))}</span>`);
+      } else if (filtro.oferta) {
+        partes.push(`<span aria-hidden="true">›</span><span>Ofertas</span>`);
+      } else if (filtro.nuevo) {
+        partes.push(`<span aria-hidden="true">›</span><span>Novedades</span>`);
+      } else {
+        partes.push(`<span aria-hidden="true">›</span><span>Todos los productos</span>`);
+      }
+      migas.innerHTML = partes.join('');
+    }
+
+    function htmlEsqueletosCatalogo(cantidad = 8) {
+      const total = Math.max(1, Math.min(CONFIG.porPagina, Number(cantidad) || 8));
+      let html = '';
+      for (let i = 0; i < total; i++) {
+        html += `<div class="prod-skel" aria-hidden="true">
+          <div class="prod-skel__foto-wrap"><div class="prod-skel__foto"></div></div>
+          <div class="prod-skel__cuerpo">
+            <div class="prod-skel__cat">
+              <span class="prod-skel__dot"></span>
+              <span class="prod-skel__l prod-skel__l--cat"></span>
+            </div>
+            <div class="prod-skel__nom">
+              <span class="prod-skel__l prod-skel__l--nom1"></span>
+              <span class="prod-skel__l prod-skel__l--nom2"></span>
+            </div>
+            <div class="prod-skel__precios">
+              <span class="prod-skel__l prod-skel__l--precio"></span>
+              <span class="prod-skel__l prod-skel__l--sub"></span>
+              <span class="prod-skel__l prod-skel__l--vol"></span>
+            </div>
+            <span class="prod-skel__btn"></span>
+          </div>
+        </div>`;
+      }
+      return html;
+    }
+
+    function dispararBarraProgresoCatnav() {
+      const barra = $('#catnav-progreso');
+      if (!barra || quieto()) return;
+      if (timerBarraProgresoRef.current) {
+        clearTimeout(timerBarraProgresoRef.current);
+        timerBarraProgresoRef.current = null;
+      }
+      barra.classList.remove('activo');
+      void barra.offsetWidth;
+      barra.classList.add('activo');
+      timerBarraProgresoRef.current = setTimeout(() => {
+        barra.classList.remove('activo');
+        timerBarraProgresoRef.current = null;
+      }, 390);
+    }
+
+    function cancelarTransicionCatalogo({ limpiarBarra = true } = {}) {
+      if (timerTransicionCatRef.current) {
+        clearTimeout(timerTransicionCatRef.current);
+        timerTransicionCatRef.current = null;
+      }
+      if (timerScrollCatRef.current) {
+        clearTimeout(timerScrollCatRef.current);
+        timerScrollCatRef.current = null;
+      }
+      if (timerFavPopRef.current) {
+        clearTimeout(timerFavPopRef.current);
+        timerFavPopRef.current = null;
+      }
+      if (timerCartPopRef.current) {
+        clearTimeout(timerCartPopRef.current);
+        timerCartPopRef.current = null;
+      }
+      if (limpiarBarra && timerBarraProgresoRef.current) {
+        clearTimeout(timerBarraProgresoRef.current);
+        timerBarraProgresoRef.current = null;
+        $('#catnav-progreso')?.classList.remove('activo');
+      }
+      const rej = $('#rejilla');
+      if (rej) {
+        rej.style.minHeight = '';
+        rej.setAttribute('aria-busy', 'false');
+      }
+      $('#paginas')?.classList.remove('paginas--cargando');
+    }
+
+    let seccionNavActiva = null;
+
+    function actualizarEstadoLinksCatnav() {
+      const ruta = window.location.pathname || '/';
+      const hash = window.location.hash || '';
+      const enCuenta = esVistaCuenta || ruta.startsWith('/mi-cuenta') || hash.startsWith('#/cuenta');
+      const enCandyPlus = !enCuenta && (esVistaCandyPlus || ruta.startsWith('/candy-plus'));
+      const enProducto = !$('#vista-producto')?.hidden || hash.startsWith('#/producto/');
+      const menuAbierto = Boolean($('#catnav-dd-panel')?.classList.contains('abierto'));
+      const conCatOMarca = filtro.cat !== 'todos' || Boolean(filtro.marca) || Boolean(filtro.temporada);
+
+      let claveActiva = null;
+      if (enCuenta || enProducto) {
+        claveActiva = null;
+      } else if (enCandyPlus) {
+        claveActiva = 'plus';
+      } else if (seccionNavActiva === 'pinata') {
+        claveActiva = 'pinata';
+      } else if (conCatOMarca || menuAbierto) {
+        claveActiva = null;
+      } else if (filtro.oferta) {
+        claveActiva = 'ofertas';
+      } else if (filtro.nuevo) {
+        claveActiva = 'novedades';
+      } else if (ruta === '/' || ruta === '') {
+        claveActiva = 'inicio';
+      }
+
+      $$('#catnav-links button').forEach(b => {
+        let esActivo = false;
+        if (b.dataset.irInicio) esActivo = claveActiva === 'inicio';
+        else if (b.dataset.irOferta) esActivo = claveActiva === 'ofertas';
+        else if (b.dataset.irNuevo) esActivo = claveActiva === 'novedades';
+        else if (b.dataset.irSeccion === 'pinata') esActivo = claveActiva === 'pinata';
+        else if (b.dataset.irPlus) esActivo = claveActiva === 'plus';
+
+        if (esActivo) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
+
+      const triggerCat = $('#catnav-dd-btn');
+      if (triggerCat) {
+        triggerCat.classList.toggle('catnav__trigger--activo', !enCuenta && !enProducto && !enCandyPlus && conCatOMarca);
+      }
+    }
+    actualizarNavRef.current = actualizarEstadoLinksCatnav;
+
+    function marcarTransicionRuta(direccion) {
+      try {
+        sessionStorage.setItem('candy_nav_transicion', direccion);
+      } catch (_) {}
+      dispararBarraProgresoCatnav();
+    }
+
+    function irAInicio() {
+      cerrarMenuCategorias();
+      cerrarOrden();
+
+      const ruta = window.location.pathname || '/';
+      if (ruta !== '/' && ruta !== '') {
+        marcarTransicionRuta('hacia-inicio');
+        nextRouterRef.current.push('/');
+        return;
+      }
+
+      const veniaDeOtraVista = !$('#vista-producto')?.hidden || $('#vista-tienda')?.hidden || (location.hash || '').startsWith('#/cuenta');
+      const teniaEstado =
+        veniaDeOtraVista ||
+        seccionNavActiva !== null ||
+        Boolean(location.hash && location.hash !== '#/') ||
+        filtro.cat !== 'todos' ||
+        Boolean(filtro.marca) ||
+        Boolean(filtro.temporada) ||
+        filtro.oferta ||
+        filtro.nuevo ||
+        Boolean(filtro.rango) ||
+        Boolean(filtro.texto);
+
+      seccionNavActiva = null;
+
+      if (!teniaEstado) {
+        actualizarEstadoLinksCatnav();
+        window.scrollTo({ top: 0, behavior: quieto() ? 'auto' : 'smooth' });
+        return;
+      }
+
+      Object.assign(filtro, {
+        cat: 'todos',
+        marca: '',
+        texto: '',
+        rango: null,
+        oferta: false,
+        nuevo: false,
+        temporada: null,
+        pagina: 1
+      });
+      establecerTextoBusqueda('');
+      if (location.hash) {
+        try {
+          window.history.pushState({ categoria: 'todos', marca: '' }, '', '/');
+        } catch (_) {
+          location.hash = '';
+        }
+      } else {
+        sincronizarUrlCategoria('todos', '', true);
+      }
+      router({ omitirTransicionVolver: true });
+      transicionarSeccionCatalogo({ hacerScroll: false });
+      window.scrollTo({ top: 0, behavior: quieto() ? 'auto' : 'smooth' });
+    }
+
+    function transicionarSeccionCatalogo({ hacerScroll = true } = {}) {
+      cerrarMenuCategorias();
+      cerrarOrden();
+      cancelarTransicionCatalogo({ limpiarBarra: false });
+
       const lista = filtrados();
+
+      if (quieto()) {
+        pintarCatalogo({ animar: true, stagger: false, animarCabecera: false });
+        if (hacerScroll) irArriba({ soloSiLejos: true });
+        return;
+      }
+
+      if (lista.length === 0) {
+        dispararBarraProgresoCatnav();
+        pintarCatalogo({ animar: true, stagger: false, animarCabecera: true });
+        if (hacerScroll) {
+          timerScrollCatRef.current = setTimeout(() => {
+            timerScrollCatRef.current = null;
+            irArriba({ soloSiLejos: true });
+          }, 20);
+        }
+        return;
+      }
+
+      dispararBarraProgresoCatnav();
+      pintarFiltros();
+      pintarMenuCategorias();
+      actualizarEstadoLinksCatnav();
+      $$('#rubros .rubro').forEach(b =>
+        b.setAttribute('aria-current', String(b.dataset.irCat === filtro.cat && !filtro.temporada))
+      );
+
+      const rej = $('#rejilla');
+      const pag = $('#paginas');
+      if (pag) pag.classList.add('paginas--cargando');
+
+      if (rej) {
+        const altoPrevio = rej.offsetHeight;
+        if (altoPrevio > 220) rej.style.minHeight = `${altoPrevio}px`;
+        rej.setAttribute('aria-busy', 'true');
+        rej.classList.remove('rejilla--entrada', 'rejilla--stagger');
+        rej.innerHTML = htmlEsqueletosCatalogo(Math.min(lista.length, CONFIG.porPagina));
+        $('#vacio').hidden = true;
+      }
+
+      if (hacerScroll) {
+        timerScrollCatRef.current = setTimeout(() => {
+          timerScrollCatRef.current = null;
+          irArriba({ soloSiLejos: true });
+        }, 20);
+      }
+
+      timerTransicionCatRef.current = setTimeout(() => {
+        timerTransicionCatRef.current = null;
+        if (rej) {
+          rej.style.minHeight = '';
+          rej.setAttribute('aria-busy', 'false');
+        }
+        if (pag) pag.classList.remove('paginas--cargando');
+        pintarCatalogo({ animar: true, stagger: true, animarCabecera: true });
+      }, 210);
+    }
+
+    function pintarCatalogo({ animar = false, stagger = false, animarCabecera = false } = {}){
+      const evalCat = evaluarCatalogo();
+      const lista = evalCat.lista;
       const paginas = Math.max(1, Math.ceil(lista.length / CONFIG.porPagina));
       filtro.pagina = Math.min(filtro.pagina, paginas);
 
       const desde = (filtro.pagina - 1) * CONFIG.porPagina;
       const pagina = lista.slice(desde, desde + CONFIG.porPagina);
 
-      $('#rejilla').innerHTML = pagina.map(tarjeta).join('');
-      $('#vacio').hidden = lista.length > 0;
-      $('#migas-cat').textContent = filtro.temporada
-        ? `Temporada: ${nombreTemporada(filtro.temporada)}`
-        : filtro.cat === 'todos'
-        ? 'Todos los productos'
-        : nombreCat(filtro.cat);
+      const pistaEl = $('#busqueda-pista');
+      if (pistaEl) {
+        const textoBusq = String(filtro.texto || '').trim();
+        const mostrarPista = Boolean(textoBusq) && (lista.length === 0 || evalCat.esSoloFuzzy);
+        if (mostrarPista) {
+          const msg = lista.length === 0
+            ? `No encontramos coincidencias exactas para “${escapar(textoBusq)}”.`
+            : `Mostrando resultados aproximados para “${escapar(textoBusq)}”.`;
+          const btnSug = evalCat.sugerencia
+            ? `<button type="button" class="busqueda-pista__sug" data-pista-corregir="${escapar(evalCat.sugerencia)}">¿Quisiste decir <strong>«${escapar(evalCat.sugerencia)}»</strong>?</button>`
+            : '';
+          const btnLimpiar = `<button type="button" class="busqueda-pista__limpiar" data-pista-limpiar="1">Limpiar búsqueda</button>`;
+          pistaEl.innerHTML = `<span class="busqueda-pista__txt">${msg}</span><span class="busqueda-pista__acc">${btnSug}${btnLimpiar}</span>`;
+          pistaEl.hidden = false;
+        } else {
+          pistaEl.innerHTML = '';
+          pistaEl.hidden = true;
+        }
+      }
+
+      const rej = $('#rejilla');
+      if (rej) {
+        rej.style.minHeight = '';
+        rej.setAttribute('aria-busy', 'false');
+        rej.classList.remove('rejilla--entrada', 'rejilla--stagger');
+        rej.innerHTML = pagina.map(tarjeta).join('');
+        if (animar && pagina.length > 0) {
+          void rej.offsetWidth;
+          if (stagger && !quieto()) {
+            rej.classList.add('rejilla--stagger');
+          } else {
+            rej.classList.add('rejilla--entrada');
+          }
+        }
+      }
+
+      const vacioEl = $('#vacio');
+      if (vacioEl) {
+        vacioEl.hidden = lista.length > 0;
+        if (lista.length === 0 && animar) {
+          vacioEl.classList.remove('vacio--entrada');
+          void vacioEl.offsetWidth;
+          vacioEl.classList.add('vacio--entrada');
+        }
+      }
+
+      pintarMigasCatalogo();
+      pintarCabeceraCategoria(lista.length);
 
       $('#conteo').innerHTML = lista.length
         ? `<b>${lista.length}</b> ${lista.length===1?'producto':'productos'}` +
@@ -459,91 +1364,279 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (filtro.temporada) chips.push({k:'temporada', t:`Temporada: ${nombreTemporada(filtro.temporada)}`});
       if (filtro.texto)  chips.push({k:'texto', t:`“${filtro.texto}”`});
       if (filtro.cat!=='todos') chips.push({k:'cat', t:nombreCat(filtro.cat)});
+      if (filtro.marca)  chips.push({k:'marca', t:nombreMarcaActual(filtro.marca)});
       if (filtro.rango)  chips.push({k:'rango', t:(RANGOS.find(r=>r.id===filtro.rango)||{}).nombre});
       if (filtro.oferta) chips.push({k:'oferta', t:'Con descuento'});
       if (filtro.nuevo)  chips.push({k:'nuevo', t:'Novedades'});
 
-      $('#chips-activos').innerHTML = chips.map(c =>
-        `<button class="chip" data-quitar="${c.k}"><b>${escapar(c.t)}</b> ✕</button>`).join('');
+      const svgCerrarChip = `<svg class="chip__x" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+      const chipsCont = $('#chips-activos');
+      if (chipsCont) {
+        chipsCont.innerHTML = chips.map(c =>
+          `<button type="button" class="chip" data-quitar="${c.k}"><span>${escapar(c.t)}</span>${svgCerrarChip}</button>`).join('');
+      }
+
+      if (animarCabecera && !quieto()) {
+        [$('#migas-catalogo'), $('#cat-cabecera'), chipsCont].forEach(el => {
+          if (!el) return;
+          el.classList.remove('cat-cab--entrada');
+          void el.offsetWidth;
+          el.classList.add('cat-cab--entrada');
+        });
+      }
 
       pintarPaginas(paginas);
+      $('#paginas')?.classList.remove('paginas--cargando');
       pintarFiltros();
-      $$('#catnav-links button').forEach(b => b.setAttribute('aria-current', b.dataset.cat === filtro.cat && !filtro.temporada));
+      pintarMenuCategorias();
+      actualizarEstadoLinksCatnav();
+      $$('#rubros .rubro').forEach(b =>
+        b.setAttribute('aria-current', String(b.dataset.irCat === filtro.cat && !filtro.temporada))
+      );
     }
 
     function pintarPaginas(total){
-      if (total <= 1){ $('#paginas').innerHTML=''; return; }
+      const cont = $('#paginas');
+      if (!cont) return;
+      if (total <= 1){ cont.innerHTML=''; return; }
       const act = filtro.pagina;
       const nums = new Set([1, total, act, act-1, act+1]);
       const orden = [...nums].filter(n=>n>=1&&n<=total).sort((a,b)=>a-b);
+      const chevIzq = `<svg class="paginas__ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>`;
+      const chevDer = `<svg class="paginas__ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
 
-      let html = `<button data-pag="${act-1}" ${act===1?'disabled':''}>‹</button>`;
+      let html = `<button type="button" class="paginas__nav" data-pag="${act-1}" aria-label="Página anterior" ${act===1?'disabled':''}>${chevIzq}</button>`;
       let prev = 0;
       orden.forEach(n=>{
-        if (prev && n - prev > 1) html += `<button disabled>…</button>`;
-        html += `<button data-pag="${n}" aria-current="${n===act}">${n}</button>`;
+        if (prev && n - prev > 1) html += `<span class="paginas__dots" aria-hidden="true">…</span>`;
+        html += `<button type="button" data-pag="${n}" aria-current="${n===act}">${n}</button>`;
         prev = n;
       });
-      html += `<button data-pag="${act+1}" ${act===total?'disabled':''}>›</button>`;
-      $('#paginas').innerHTML = html;
+      html += `<button type="button" class="paginas__nav" data-pag="${act+1}" aria-label="Página siguiente" ${act===total?'disabled':''}>${chevDer}</button>`;
+      cont.innerHTML = html;
+    }
+
+    const OPCIONES_ORDEN = [
+      { value: 'relevancia', label: 'Más relevantes' },
+      { value: 'menor',      label: 'Menor precio' },
+      { value: 'mayor',      label: 'Mayor precio' },
+      { value: 'nombre',     label: 'Nombre A-Z' }
+    ];
+
+    function sincronizarOrdenUI() {
+      const actual = OPCIONES_ORDEN.find(o => o.value === filtro.orden) || OPCIONES_ORDEN[0];
+      const lbl = $('#orden-lbl');
+      if (lbl) lbl.textContent = actual.label;
+      $$('#orden-menu [role="option"]').forEach(opt => {
+        const sel = opt.dataset.orden === actual.value;
+        opt.setAttribute('aria-selected', String(sel));
+      });
     }
 
     function pintarFiltros(){
-      const cuenta = id => PRODUCTOS.filter(p => id==='todos' || p.cat===id).length;
-      $('#f-cats').innerHTML =
-        [{id:'todos',nombre:'Todas'},...CATEGORIAS].map(c=>`
-          <li><button data-fcat="${c.id}" aria-current="${filtro.cat===c.id}">
-            <span>${c.nombre}</span><span>${cuenta(c.id)}</span></button></li>`).join('');
+      const chkPrecioSvg = `<svg class="fprecio__chk" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+      const ulPrecio = $('#f-precio');
+      if (ulPrecio) {
+        ulPrecio.innerHTML = RANGOS.map(r=>{
+          const activo = filtro.rango === r.id;
+          return `<li><button type="button" class="fprecio__btn" data-frango="${r.id}" aria-current="${activo}">
+            <span>${r.nombre}</span>${activo ? chkPrecioSvg : ''}
+          </button></li>`;
+        }).join('');
+      }
 
-      $('#f-precio').innerHTML = RANGOS.map(r=>`
-        <li><button data-frango="${r.id}" aria-current="${filtro.rango===r.id}">
-          <span>${r.nombre}</span></button></li>`).join('');
+      const inpOferta = $('#f-oferta');
+      const inpNuevo = $('#f-nuevo');
+      if (inpOferta) inpOferta.checked = filtro.oferta;
+      if (inpNuevo) inpNuevo.checked = filtro.nuevo;
 
-      $('#f-oferta').checked = filtro.oferta;
-      $('#f-nuevo').checked  = filtro.nuevo;
+      const hayActivos =
+        filtro.cat !== 'todos' ||
+        Boolean(filtro.marca) ||
+        Boolean(filtro.rango) ||
+        filtro.oferta ||
+        filtro.nuevo ||
+        Boolean(filtro.temporada) ||
+        Boolean(filtro.texto);
+      const btnLimpiar = $('#f-limpiar');
+      if (btnLimpiar) btnLimpiar.hidden = !hayActivos;
+
+      sincronizarOrdenUI();
     }
 
-    function irArriba(){ $('#catalogo')?.scrollIntoView({behavior:'smooth'}); }
+    function obtenerOffsetFijoCatalogo() {
+      const head = $('.head');
+      const catnav = $('.catnav');
+      const headH = head ? head.getBoundingClientRect().height : 80;
+      const catSticky = catnav && window.getComputedStyle(catnav).position === 'sticky';
+      const catH = catSticky ? catnav.getBoundingClientRect().height : 0;
+      return headH + catH + 14;
+    }
 
-    const abrirFiltros  = ()=>{ $('#filtros').classList.add('on'); $('#velo').hidden=false; };
+    function irArriba({ soloSiLejos = false } = {}) {
+      const el = $('#catalogo');
+      if (!el) return;
+      const offset = obtenerOffsetFijoCatalogo();
+      const rect = el.getBoundingClientRect();
+      if (soloSiLejos) {
+        const porDebajo = rect.top < offset - 16;
+        const muyPorArriba = rect.top > Math.min(offset + 140, window.innerHeight * 0.48);
+        if (!porDebajo && !muyPorArriba) return;
+      }
+      const destinoY = Math.max(0, window.scrollY + rect.top - offset);
+      window.scrollTo({ top: destinoY, behavior: quieto() ? 'auto' : 'smooth' });
+    }
+
+    const abrirVelo = () => {
+      const v = $('#velo');
+      if (!v) return;
+      v.classList.add('abierto');
+      v.setAttribute('aria-hidden', 'false');
+    };
+    const cerrarVelo = () => {
+      const v = $('#velo');
+      if (!v) return;
+      v.classList.remove('abierto');
+      v.setAttribute('aria-hidden', 'true');
+    };
+    const carritoAbierto = () => Boolean($('#carrito')?.classList.contains('abierto'));
+
+    const abrirFiltros  = ()=>{ $('#filtros').classList.add('on'); abrirVelo(); };
     const cerrarFiltros = ()=>{
       $('#filtros').classList.remove('on');
-      if ($('#carrito').hidden) $('#velo').hidden = true;
+      if (!carritoAbierto()) cerrarVelo();
     };
 
     $('#filtros').addEventListener('click', e=>{
-      const c = e.target.closest('[data-fcat]');
-      if (c){ filtro.cat = c.dataset.fcat; filtro.pagina=1; pintarCatalogo(); cerrarFiltros(); return; }
       const r = e.target.closest('[data-frango]');
-      if (r){ filtro.rango = filtro.rango===r.dataset.frango ? null : r.dataset.frango; filtro.pagina=1; pintarCatalogo(); }
+      if (r){
+        seccionNavActiva = null;
+        cancelarTransicionCatalogo();
+        filtro.rango = filtro.rango===r.dataset.frango ? null : r.dataset.frango;
+        filtro.pagina = 1;
+        pintarCatalogo({ animar: true });
+      }
     }, { signal });
 
-    $('#f-oferta').addEventListener('change', e=>{ filtro.oferta=e.target.checked; filtro.pagina=1; pintarCatalogo(); }, { signal });
-    $('#f-nuevo').addEventListener('change',  e=>{ filtro.nuevo =e.target.checked; filtro.pagina=1; pintarCatalogo(); }, { signal });
+    $('#f-oferta').addEventListener('change', e=>{ seccionNavActiva = null; cancelarTransicionCatalogo(); filtro.oferta=e.target.checked; filtro.pagina=1; pintarCatalogo({ animar: true }); }, { signal });
+    $('#f-nuevo').addEventListener('change',  e=>{ seccionNavActiva = null; cancelarTransicionCatalogo(); filtro.nuevo =e.target.checked; filtro.pagina=1; pintarCatalogo({ animar: true }); }, { signal });
     $('#f-limpiar').addEventListener('click', ()=>{
-      Object.assign(filtro,{cat:'todos',texto:'',rango:null,oferta:false,nuevo:false,temporada:null,pagina:1});
-      $('#q').value=''; pintarCatalogo(); cerrarFiltros();
+      seccionNavActiva = null;
+      const teniaSeccion = filtro.cat !== 'todos' || Boolean(filtro.marca) || Boolean(filtro.temporada);
+      Object.assign(filtro,{cat:'todos',marca:'',texto:'',rango:null,oferta:false,nuevo:false,temporada:null,pagina:1});
+      establecerTextoBusqueda(''); sincronizarUrlCategoria('todos', '', true); cerrarFiltros();
+      if (teniaSeccion) transicionarSeccionCatalogo({ hacerScroll: false });
+      else { cancelarTransicionCatalogo(); pintarCatalogo({ animar: true }); }
     }, { signal });
-    $('#orden').addEventListener('change', e=>{ filtro.orden=e.target.value; filtro.pagina=1; pintarCatalogo(); }, { signal });
+
+    const ordenWrap = $('#orden-wrap');
+    const ordenBtn  = $('#orden-btn');
+    const ordenMenu = $('#orden-menu');
+    const ordenAbierto = () => ordenWrap?.classList.contains('abierto');
+    const cerrarOrden = () => {
+      ordenWrap?.classList.remove('abierto');
+      ordenBtn?.setAttribute('aria-expanded', 'false');
+    };
+    const abrirOrden = (enfocarActual = false) => {
+      cerrarSug();
+      ordenWrap?.classList.add('abierto');
+      ordenBtn?.setAttribute('aria-expanded', 'true');
+      if (enfocarActual && ordenMenu) {
+        const sel = ordenMenu.querySelector('[aria-selected="true"]') || ordenMenu.querySelector('[role="option"]');
+        sel?.focus();
+      }
+    };
+    const aplicarOrden = (val, devolverFoco = false) => {
+      if (!OPCIONES_ORDEN.some(o => o.value === val)) return;
+      cancelarTransicionCatalogo();
+      filtro.orden = val;
+      filtro.pagina = 1;
+      cerrarOrden();
+      if (devolverFoco) ordenBtn?.focus();
+      pintarCatalogo({ animar: true });
+    };
+
+    ordenBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (ordenAbierto()) cerrarOrden();
+      else abrirOrden(false);
+    }, { signal });
+    ordenBtn?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        abrirOrden(true);
+      } else if (e.key === 'Escape' && ordenAbierto()) {
+        e.preventDefault();
+        cerrarOrden();
+      }
+    }, { signal });
+    ordenMenu?.addEventListener('click', (e) => {
+      const opt = e.target.closest('[role="option"]');
+      if (!opt) return;
+      aplicarOrden(opt.dataset.orden, false);
+    }, { signal });
+    ordenMenu?.addEventListener('keydown', (e) => {
+      const opts = $$('[role="option"]', ordenMenu);
+      const idx = opts.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        opts[(idx + 1) % opts.length]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        opts[(idx - 1 + opts.length) % opts.length]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        opts[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        opts[opts.length - 1]?.focus();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        const actual = document.activeElement?.closest('[role="option"]');
+        if (actual) aplicarOrden(actual.dataset.orden, true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        cerrarOrden();
+        ordenBtn?.focus();
+      } else if (e.key === 'Tab') {
+        cerrarOrden();
+      }
+    }, { signal });
+    document.addEventListener('click', (e) => {
+      if (ordenAbierto() && !e.target.closest('#orden-wrap')) cerrarOrden();
+    }, { signal });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && ordenAbierto()) {
+        cerrarOrden();
+        ordenBtn?.focus();
+      }
+    }, { signal });
     $('#chips-activos').addEventListener('click', e=>{
       const b = e.target.closest('[data-quitar]');
       if (!b) return;
+      seccionNavActiva = null;
       const k = b.dataset.quitar;
-      if (k==='texto'){ filtro.texto=''; $('#q').value=''; }
-      else if (k==='cat') filtro.cat='todos';
+      const cambiaSeccion = k === 'cat' || k === 'marca' || k === 'temporada';
+      if (k==='texto'){ filtro.texto=''; establecerTextoBusqueda(''); }
+      else if (k==='cat'){ filtro.cat='todos'; sincronizarUrlCategoria('todos', filtro.marca, true); }
+      else if (k==='marca'){ filtro.marca=''; sincronizarUrlCategoria(filtro.cat, '', true); }
       else if (k==='rango') filtro.rango=null;
       else if (k==='temporada') filtro.temporada=null;
       else filtro[k]=false;
-      filtro.pagina=1; pintarCatalogo();
+      filtro.pagina=1;
+      if (cambiaSeccion) transicionarSeccionCatalogo({ hacerScroll: false });
+      else { cancelarTransicionCatalogo(); pintarCatalogo({ animar: true }); }
     }, { signal });
     $('#paginas').addEventListener('click', e=>{
       const b = e.target.closest('[data-pag]');
       if (!b || b.disabled) return;
+      cancelarTransicionCatalogo();
       filtro.pagina = +b.dataset.pag;
-      pintarCatalogo(); irArriba();
+      pintarCatalogo({ animar: true });
+      irArriba();
     }, { signal });
     $('#abrir-filtros').addEventListener('click', abrirFiltros, { signal });
-    $('#filtros-cerrar').addEventListener('click', ()=>{ cerrarFiltros(); $('#velo').hidden=true; }, { signal });
+    $('#filtros-cerrar').addEventListener('click', ()=>{ cerrarFiltros(); }, { signal });
 
     /* ─────────── FICHA DE PRODUCTO ─────────── */
     let cantidadFicha = 1;
@@ -569,11 +1662,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       });
 
       const botonesFicha = agotado
-        ? `<button class="btn btn--fantasma btn--bloque" disabled>Agotado</button>`
+        ? `<button class="btn btn--fantasma ficha__add" disabled>Agotado</button>`
         : soloCotizar
-        ? `<a class="btn btn--wa btn--bloque" data-wa-cotizar="${p.id}" href="${waLink(`¡Hola! Quiero cotizar por mayoreo: ${p.nombre} (${p.unidad})`)}" target="_blank" rel="noopener">Cotizar por WhatsApp</a>`
-        : `<button class="btn btn--primario btn--bloque" id="f-add">Agregar al pedido</button>
-           <button class="btn btn--amarillo btn--bloque" id="f-comprar">Comprar ahora</button>`;
+        ? `<a class="btn btn--wa ficha__add" data-wa-cotizar="${p.id}" href="${waLink(`¡Hola! Quiero cotizar por mayoreo: ${p.nombre} (${p.unidad})`)}" target="_blank" rel="noopener">Cotizar por WhatsApp</a>`
+        : `<button type="button" class="btn btn--primario btn-add ficha__add" id="f-add">${capasBotonAgregar('Agregar al carrito')}</button>`;
 
       $('#vista-producto').innerHTML = `
       <div class="ficha">
@@ -587,7 +1679,20 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <img src="${escapar(imgDe(p))}" alt="${escapar(p.nombre)}" width="420" height="420" onerror="this.src='/img/ICONO.png'">
           </div>
           <div class="ficha__info">
-            <p class="ficha__cat">${nombreCat(p.cat)}${p.marca ? ` · ${escapar(p.marca)}` : ''}${p.etiqueta==='top'?' · Más vendido':''}</p>
+            <div class="ficha__top">
+              <p class="ficha__cat">${nombreCat(p.cat)}${p.marca ? ` · ${escapar(p.marca)}` : ''}${p.etiqueta==='top'?' · Más vendido':''}</p>
+              <button
+                type="button"
+                class="prod__fav prod__fav--ficha ${fav ? 'on' : ''}"
+                id="f-fav"
+                data-fav="${p.id}"
+                aria-pressed="${fav}"
+                aria-label="${fav ? `Quitar ${escapar(p.nombre)} de favoritos` : `Guardar ${escapar(p.nombre)} en favoritos`}"
+                title="${fav ? 'Guardado en Mis favoritos' : 'Guardar en Mis favoritos'}"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              </button>
+            </div>
             <h1 class="ficha__nom">${escapar(p.nombre)}</h1>
             ${p.antes?`<p class="ficha__antes">${dinero(p.antes)}</p>`:''}
             <p class="ficha__precio">${dinero(p.precio)}${off?`<span class="ficha__off">${off}% OFF</span>`:''}</p>
@@ -598,20 +1703,16 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               el precio baja a <b>${dinero(conDesc/CONFIG.piezasParaDescuento)}</b> cada una.
             </div>
             <p class="ficha__desc">${escapar(descripcionFinal)}</p>
-            <div class="cantidad">
-              <div class="cantidad__ctrl">
-                <button type="button" id="f-menos" aria-label="Menos">−</button>
-                <span id="f-cant">1</span>
-                <button type="button" id="f-mas" aria-label="Más">+</button>
+            <div class="ficha__compra">
+              <div class="ficha__compra-fila">
+                <div class="cantidad__ctrl">
+                  <button type="button" id="f-menos" aria-label="Menos">−</button>
+                  <span id="f-cant">1</span>
+                  <button type="button" id="f-mas" aria-label="Más">+</button>
+                </div>
+                ${botonesFicha}
               </div>
-              <small id="f-nota"></small>
-            </div>
-            <div class="ficha__cta">
-              ${botonesFicha}
-              <button type="button" class="ficha__fav ${fav ? 'on' : ''}" id="f-fav" data-fav-ficha="${p.id}" aria-pressed="${fav}">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-                <span>${fav ? 'Guardado en tus favoritos' : 'Guardar en Mis favoritos'}</span>
-              </button>
+              <small class="ficha__nota" id="f-nota"></small>
             </div>
             <div class="ficha__meta">
               <span>Recoge sin costo en cualquiera de nuestras 8 sucursales de entrega.</span>
@@ -635,32 +1736,28 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       $('#f-menos').addEventListener('click', ()=>{ if(cantidadFicha>1) cantidadFicha--; nota(); });
       $('#f-mas').addEventListener('click',   ()=>{ if(cantidadFicha < (p.tope || 20)) cantidadFicha++; nota(); });
-      $('#f-fav')?.addEventListener('click', (ev) => alternarFavoritoEnTienda(p.id, ev.currentTarget));
-
-      const btnComprar = $('#f-comprar');
-      if (btnComprar) {
-        btnComprar.addEventListener('click', ()=>{
-          if (agregar(p.id, cantidadFicha, true, 'ficha_comprar')) abrirPago();
-        });
-      }
 
       const btnAdd = $('#f-add');
       if (btnAdd) {
+        let timerAgregado = null;
         btnAdd.addEventListener('click', function() {
           if (!agregar(p.id, cantidadFicha, false, 'ficha')) return;
-          const txtOriginal = this.innerHTML;
-          this.innerHTML = '¡Agregado! ✔️';
-          this.classList.add('btn--agregado');
-          setTimeout(() => {
-            this.innerHTML = txtOriginal;
-            this.classList.remove('btn--agregado');
-          }, 1500);
+          if (timerAgregado) clearTimeout(timerAgregado);
+          this.classList.add('btn-add--agregado');
+          this.classList.remove('btn-add--pulso');
+          void this.offsetWidth;
+          this.classList.add('btn-add--pulso');
+          timerAgregado = setTimeout(() => {
+            this.classList.remove('btn-add--agregado', 'btn-add--pulso');
+            timerAgregado = null;
+          }, 1200);
         });
       }
     }
 
-    function router(){
+    function router({ omitirTransicionVolver = false } = {}){
       const h = location.hash;
+      const saliaDeProducto = !$('#vista-producto')?.hidden;
       const mCuenta = h.match(/^#\/cuenta(?:\/([a-z0-9_-]+))?$/i);
       if (mCuenta) {
         if (!usuario) {
@@ -668,9 +1765,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           abrirCuenta('entrar', false);
           return;
         }
+        seccionNavActiva = null;
+        cerrarMenuCategorias();
+        cerrarOrden();
         $('#vista-tienda').hidden = true;
         $('#vista-producto').hidden = true;
         setSeccionCuenta(mCuenta[1] || 'inicio');
+        actualizarEstadoLinksCatnav();
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
@@ -680,16 +1781,151 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const m = h.match(/^#\/producto\/(.+)$/);
       if (m){
         const p = PRODUCTOS.find(x=>String(x.id)===String(m[1]));
-        if (p){ pintarFicha(p); return; }
+        if (p){
+          seccionNavActiva = null;
+          cerrarMenuCategorias();
+          cerrarOrden();
+          pintarFicha(p);
+          actualizarEstadoLinksCatnav();
+          return;
+        }
       }
       $('#vista-producto').hidden = true;
+      if (esVistaCuenta) {
+        $('#vista-tienda').hidden = true;
+        actualizarEstadoLinksCatnav();
+        return;
+      }
+      if (esVistaCandyPlus) {
+        $('#vista-tienda').hidden = true;
+        actualizarEstadoLinksCatnav();
+        return;
+      }
       $('#vista-tienda').hidden = false;
-      if (h && h.length>1 && !h.startsWith('#/')){
+      if (!omitirTransicionVolver && h === '#pinata') {
+        seccionNavActiva = 'pinata';
+      } else if (omitirTransicionVolver || (h && h !== '#/' && h !== '#pinata')) {
+        seccionNavActiva = null;
+      }
+      actualizarEstadoLinksCatnav();
+      if (saliaDeProducto && !omitirTransicionVolver && (!h || h === '#/' || h === '#catalogo')) {
+        transicionarSeccionCatalogo({ hacerScroll: true });
+        return;
+      }
+      if (!omitirTransicionVolver && h && h.length>1 && !h.startsWith('#/')){
         const el = document.getElementById(h.slice(1));
-        if (el) setTimeout(()=>el.scrollIntoView({behavior:'smooth'}), 60);
+        if (el) {
+          setTimeout(() => {
+            if (h === '#pinata') {
+              const offset = obtenerOffsetFijoCatalogo();
+              const destinoY = Math.max(0, window.scrollY + el.getBoundingClientRect().top - offset);
+              window.scrollTo({ top: destinoY, behavior: quieto() ? 'auto' : 'smooth' });
+            } else {
+              el.scrollIntoView({ behavior: quieto() ? 'auto' : 'smooth' });
+            }
+          }, 60);
+        }
       }
     }
-    window.addEventListener('hashchange', router, { signal });
+    function sincronizarUrlCategoria(catId, marcaSlug = '', push = true) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('cat');
+        url.searchParams.delete('oferta');
+        url.searchParams.delete('nuevo');
+        url.searchParams.delete('q');
+        if (catId && catId !== 'todos') {
+          url.searchParams.set('categoria', catId);
+        } else {
+          url.searchParams.delete('categoria');
+        }
+        const mLimpia = slugMarca(marcaSlug);
+        if (mLimpia) {
+          url.searchParams.set('marca', mLimpia);
+        } else {
+          url.searchParams.delete('marca');
+        }
+        if (url.hash) {
+          url.hash = '';
+        }
+        const destino = url.pathname + url.search;
+        const actual = window.location.pathname + window.location.search + window.location.hash;
+        if (destino === actual) return;
+        if (push) {
+          window.history.pushState({ categoria: catId || 'todos', marca: mLimpia }, '', destino);
+        } else {
+          window.history.replaceState({ categoria: catId || 'todos', marca: mLimpia }, '', destino);
+        }
+      } catch (_) {}
+    }
+
+    function seleccionarCategoria(catId, { marca = '', pushHistory = true, hacerScroll = true } = {}) {
+      const catFinal = catId || 'todos';
+      const marcaFinal = slugMarca(marca);
+
+      if (esVistaExterna) {
+        cerrarMenuCategorias();
+        cerrarOrden();
+        marcarTransicionRuta('hacia-inicio');
+        const qs = new URLSearchParams();
+        if (catFinal && catFinal !== 'todos') qs.set('categoria', catFinal);
+        if (marcaFinal) qs.set('marca', marcaFinal);
+        const query = qs.toString();
+        nextRouterRef.current.push(query ? `/?${query}` : '/');
+        return;
+      }
+
+      const veniaDeOtraVista = !$('#vista-producto')?.hidden || $('#vista-tienda')?.hidden;
+      const estabaEnPinata = seccionNavActiva === 'pinata';
+      const cambioSeccion =
+        veniaDeOtraVista ||
+        estabaEnPinata ||
+        filtro.cat !== catFinal ||
+        filtro.marca !== marcaFinal ||
+        Boolean(filtro.temporada) ||
+        filtro.oferta ||
+        filtro.nuevo;
+
+      seccionNavActiva = null;
+      cerrarMenuCategorias();
+      cerrarOrden();
+
+      if (!cambioSeccion) {
+        actualizarEstadoLinksCatnav();
+        if (hacerScroll) irArriba({ soloSiLejos: true });
+        return;
+      }
+
+      filtro.cat = catFinal;
+      filtro.marca = marcaFinal;
+      filtro.temporada = null;
+      filtro.oferta = false;
+      filtro.nuevo = false;
+      filtro.pagina = 1;
+
+      sincronizarUrlCategoria(catFinal, marcaFinal, pushHistory);
+      router({ omitirTransicionVolver: true });
+      transicionarSeccionCatalogo({ hacerScroll });
+    }
+
+    window.addEventListener('hashchange', () => router(), { signal });
+    window.addEventListener('popstate', () => {
+      const qs = new URLSearchParams(window.location.search);
+      const catUrl = qs.get('categoria') || qs.get('cat') || 'todos';
+      const marcaUrl = slugMarca(qs.get('marca') || '');
+      const veniaDeOtraVista = !$('#vista-producto')?.hidden || $('#vista-tienda')?.hidden;
+      const cambio = veniaDeOtraVista || filtro.cat !== catUrl || filtro.marca !== marcaUrl || Boolean(filtro.temporada);
+      seccionNavActiva = null;
+      filtro.cat = catUrl;
+      filtro.marca = marcaUrl;
+      filtro.temporada = null;
+      filtro.pagina = 1;
+      cerrarMenuCategorias();
+      cerrarOrden();
+      router({ omitirTransicionVolver: cambio });
+      if (cambio) transicionarSeccionCatalogo({ hacerScroll: false });
+      else pintarCatalogo();
+    }, { signal });
 
     /* ─────────── CARRITO ─────────── */
     const LLAVE = 'candy_pedido_v2';
@@ -756,32 +1992,54 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         });
       }
 
-      $('#cart-n')?.animate([{transform:'scale(1)'},{transform:'scale(1.4)'},{transform:'scale(1)'}], {duration:320, easing:'ease-out'});
+      dispararReboteBadge($('#cart-n'), timerCartPopRef);
       return true;
     }
 
+    const svgTrashItem = `<svg class="item__x-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 11v6M14 11v6" stroke-width="1.9" stroke-linecap="round"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const svgCheckItem = `<svg class="item__hint-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const timersEliminarItem = new Set();
+
     function pintarCarrito(){
       const { piezas, subtotal, descuento, total, lineas, hayDescuento } = totales();
-      $('#carrito-lista').innerHTML = lineas.map(({p,cant,bruto,aplica,neto,faltan})=>`
-        <li class="item">
+      $('#carrito-lista').innerHTML = lineas.map(({p,cant,bruto,aplica,neto,faltan})=>{
+        const pctMeta = Math.min(100, Math.round((cant / CONFIG.piezasParaDescuento) * 100));
+        return `
+        <li class="item" data-item-id="${p.id}">
           <div class="item__foto"><img src="${escapar(imgDe(p))}" alt="" loading="lazy" onerror="this.src='/img/ICONO.png'"></div>
-          <div>
+          <div class="item__info">
             <p class="item__n">${escapar(p.nombre)}</p>
             <p class="item__u">${escapar(p.unidad)} · ${dinero(p.precio)} c/u</p>
-            <div class="item__q">
-              <button data-menos="${p.id}" aria-label="Quitar uno">−</button>
-              <span>${cant}</span>
-              <button data-mas="${p.id}" aria-label="Agregar uno">+</button>
+            <div class="item__ctrl">
+              <div class="item__q">
+                <button type="button" data-menos="${p.id}" aria-label="Quitar uno">−</button>
+                <span>${cant}</span>
+                <button type="button" data-mas="${p.id}" aria-label="Agregar uno">+</button>
+              </div>
             </div>
-            <p class="item__hint ${aplica?'item__hint--on':''}">${
-              aplica ? `−5% aplicado` : `Faltan ${faltan} para −5%`}</p>
+            ${aplica
+              ? `<span class="item__hint item__hint--on">${svgCheckItem}<span>−5% aplicado</span></span>`
+              : `<div class="item__prog">
+                   <p class="item__hint">Faltan ${faltan} para −5%</p>
+                   <span class="item__prog-bar" aria-hidden="true"><i style="width:${pctMeta}%"></i></span>
+                 </div>`
+            }
           </div>
           <div class="item__der">
-            <button class="item__x" data-borrar="${p.id}" aria-label="Eliminar">✕</button>
-            ${aplica?`<span class="item__antes">${dinero(bruto)}</span>`:''}
-            <span class="item__p ${aplica?'item__p--off':''}">${dinero(aplica?neto:bruto)}</span>
+            <button type="button" class="item__x" data-borrar="${p.id}" aria-label="Eliminar ${escapar(p.nombre)}">${svgTrashItem}</button>
+            <div class="item__precios">
+              ${aplica?`<span class="item__antes">${dinero(bruto)}</span>`:''}
+              <span class="item__p ${aplica?'item__p--off':''}">${dinero(aplica?neto:bruto)}</span>
+            </div>
           </div>
-        </li>`).join('');
+        </li>`;
+      }).join('');
+
+      const badgePiezas = $('#carrito-piezas-badge');
+      if (badgePiezas) {
+        badgePiezas.hidden = piezas === 0;
+        badgePiezas.textContent = `${piezas} ${piezas === 1 ? 'pieza' : 'piezas'}`;
+      }
 
       $('#carrito-vacio').hidden = piezas>0;
       $('#c-sub').textContent   = dinero(subtotal);
@@ -803,8 +2061,32 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       guardarPedido();
     }
 
-    const abrirCarrito = ()=>{ $('#carrito').hidden=false; $('#velo').hidden=false; document.body.style.overflow='hidden'; $('#carrito-cerrar')?.focus(); };
-    const cerrarCarrito= ()=>{ $('#carrito').hidden=true; $('#velo').hidden=true; document.body.style.overflow=''; };
+    const abrirCarrito = () => {
+      cerrarSug();
+      cerrarMenuCategorias();
+      cerrarOrden();
+      cerrarMenuCuenta();
+      const c = $('#carrito');
+      if (c) {
+        c.inert = false;
+        c.classList.add('abierto');
+        c.setAttribute('aria-hidden', 'false');
+      }
+      abrirVelo();
+      document.body.style.overflow = 'hidden';
+      $('#carrito-cerrar')?.focus({ preventScroll: true });
+    };
+    const cerrarCarrito = () => {
+      const c = $('#carrito');
+      if (c) {
+        c.classList.remove('abierto');
+        c.setAttribute('aria-hidden', 'true');
+        c.inert = true;
+      }
+      if (!$('#filtros')?.classList.contains('on')) cerrarVelo();
+      document.body.style.overflow = '';
+    };
+    if ($('#carrito')) $('#carrito').inert = true;
 
     $('#abrir-carrito').addEventListener('click', abrirCarrito, { signal });
     $('#movil-abrir').addEventListener('click', abrirCarrito, { signal });
@@ -820,8 +2102,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     document.addEventListener('keydown', e=>{
       if(e.key!=='Escape') return;
       cerrarMenuCuenta();
-      if(!$('#carrito').hidden) cerrarCarrito();
-      else if($('#filtros').classList.contains('on')){ cerrarFiltros(); $('#velo').hidden=true; }
+      if(carritoAbierto()) cerrarCarrito();
+      else if($('#filtros').classList.contains('on')){ cerrarFiltros(); }
     }, { signal });
 
     document.addEventListener('click', e=>{
@@ -874,8 +2156,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           return;
         }
 
-        Object.assign(filtro, { cat: 'todos', texto: '', rango: null, oferta: false, nuevo: false, temporada: null, pagina: 1 });
-        $('#q').value = '';
+        Object.assign(filtro, { cat: 'todos', marca: '', texto: '', rango: null, oferta: false, nuevo: false, temporada: null, pagina: 1 });
+        establecerTextoBusqueda('');
 
         if (dest === '#oferta') {
           filtro.oferta = true;
@@ -886,7 +2168,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         } else if (dest.startsWith('#marca:')) {
           const marcaObjetivo = dest.slice(7);
           filtro.texto = marcaObjetivo;
-          $('#q').value = marcaObjetivo;
+          establecerTextoBusqueda(marcaObjetivo);
         }
 
         pintarCatalogo();
@@ -902,130 +2184,340 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       const a = e.target.closest('[data-add]');
       if(a){
-        if (!agregar(a.dataset.add, 1, false, 'catalogo')) return;
-        const txtOriginal = a.innerHTML;
-        a.innerHTML = '¡Agregado! ✔️';
-        a.classList.add('btn--agregado');
-        setTimeout(() => { a.innerHTML = txtOriginal; a.classList.remove('btn--agregado'); }, 1500);
+        const idProd = String(a.dataset.add);
+        if (!agregar(idProd, 1, false, 'catalogo')) return;
+        const previo = timersAgregarTarjeta.get(idProd);
+        if (previo) {
+          clearTimeout(previo.timer);
+          if (previo.btn && previo.btn !== a) {
+            previo.btn.classList.remove('btn-add--agregado', 'btn-add--pulso');
+          }
+        }
+        a.classList.add('btn-add--agregado');
+        a.classList.remove('btn-add--pulso');
+        void a.offsetWidth;
+        a.classList.add('btn-add--pulso');
+        const timer = setTimeout(() => {
+          a.classList.remove('btn-add--agregado', 'btn-add--pulso');
+          if (timersAgregarTarjeta.get(idProd)?.timer === timer) {
+            timersAgregarTarjeta.delete(idProd);
+          }
+        }, 1200);
+        timersAgregarTarjeta.set(idProd, { timer, btn: a });
         return;
       }
       const m = e.target.closest('[data-mas]');
       if(m){ agregar(m.dataset.mas, 1, true, 'ajuste_carrito'); return; }
+      const eliminarItemConAnim = (id, filaEl) => {
+        if (!filaEl || quieto()) {
+          delete pedido[id];
+          guardarPedido();
+          pintarCarrito();
+          return;
+        }
+        if (filaEl.dataset.eliminando === '1') return;
+        filaEl.dataset.eliminando = '1';
+        filaEl.classList.add('item--saliendo');
+        const t = setTimeout(() => {
+          timersEliminarItem.delete(t);
+          if (signal.aborted) return;
+          delete pedido[id];
+          guardarPedido();
+          pintarCarrito();
+        }, 165);
+        timersEliminarItem.add(t);
+      };
       const n = e.target.closest('[data-menos]');
-      if(n){ const id=n.dataset.menos; pedido[id]--; if(pedido[id]<=0) delete pedido[id]; guardarPedido(); pintarCarrito(); return; }
+      if(n){
+        const id = n.dataset.menos;
+        if ((pedido[id] || 0) <= 1) {
+          eliminarItemConAnim(id, n.closest('.item'));
+          return;
+        }
+        pedido[id]--;
+        guardarPedido();
+        pintarCarrito();
+        return;
+      }
       const x = e.target.closest('[data-borrar]');
-      if(x){ delete pedido[x.dataset.borrar]; guardarPedido(); pintarCarrito(); return; }
+      if(x){
+        eliminarItemConAnim(x.dataset.borrar, x.closest('.item'));
+        return;
+      }
       const f = e.target.closest('[data-ficha]');
       if(f){ location.hash = `#/producto/${f.dataset.ficha}`; return; }
+      const ini = e.target.closest('[data-ir-inicio]');
+      if(ini){
+        e.preventDefault();
+        irAInicio();
+        return;
+      }
       const ic = e.target.closest('[data-ir-cat]');
-      if(ic){ e.preventDefault(); filtro.cat=ic.dataset.irCat; filtro.temporada=null; filtro.pagina=1; location.hash='#/'; pintarCatalogo(); setTimeout(irArriba,80); return; }
+      if(ic){
+        e.preventDefault();
+        seleccionarCategoria(ic.dataset.irCat, { marca: ic.dataset.irMarca || '', pushHistory: true, hacerScroll: true });
+        return;
+      }
       const io = e.target.closest('[data-ir-oferta]');
       if(io){
-        filtro.oferta=true; filtro.cat='todos'; filtro.temporada=null; filtro.pagina=1;
+        e.preventDefault();
+        if (esVistaExterna) {
+          cerrarMenuCategorias();
+          cerrarOrden();
+          marcarTransicionRuta('hacia-inicio');
+          nextRouterRef.current.push('/?oferta=1');
+          return;
+        }
+        const veniaDeOtraVista = !$('#vista-producto')?.hidden || $('#vista-tienda')?.hidden;
+        const estabaEnPinata = seccionNavActiva === 'pinata' || location.hash === '#pinata';
+        const yaEnOfertas = !veniaDeOtraVista && !estabaEnPinata && filtro.oferta && filtro.cat === 'todos' && !filtro.marca && !filtro.temporada && !filtro.nuevo;
+        seccionNavActiva = null;
+        cerrarMenuCategorias();
+        cerrarOrden();
+        if (yaEnOfertas) {
+          actualizarEstadoLinksCatnav();
+          irArriba({ soloSiLejos: true });
+          return;
+        }
+        filtro.oferta=true; filtro.nuevo=false; filtro.cat='todos'; filtro.marca=''; filtro.temporada=null; filtro.pagina=1;
+        sincronizarUrlCategoria('todos', '', true);
+        router({ omitirTransicionVolver: true });
+        transicionarSeccionCatalogo({ hacerScroll: true });
+        return;
+      }
+      const inuevo = e.target.closest('[data-ir-nuevo]');
+      if(inuevo){
+        e.preventDefault();
+        if (esVistaExterna) {
+          cerrarMenuCategorias();
+          cerrarOrden();
+          marcarTransicionRuta('hacia-inicio');
+          nextRouterRef.current.push('/?nuevo=1');
+          return;
+        }
+        const veniaDeOtraVista = !$('#vista-producto')?.hidden || $('#vista-tienda')?.hidden;
+        const estabaEnPinata = seccionNavActiva === 'pinata' || location.hash === '#pinata';
+        const yaEnNovedades = !veniaDeOtraVista && !estabaEnPinata && filtro.nuevo && filtro.cat === 'todos' && !filtro.marca && !filtro.oferta && !filtro.temporada;
+        seccionNavActiva = null;
+        cerrarMenuCategorias();
+        cerrarOrden();
+        if (yaEnNovedades) {
+          actualizarEstadoLinksCatnav();
+          irArriba({ soloSiLejos: true });
+          return;
+        }
+        filtro.nuevo=true; filtro.oferta=false; filtro.cat='todos'; filtro.marca=''; filtro.temporada=null; filtro.pagina=1;
+        sincronizarUrlCategoria('todos', '', true);
+        router({ omitirTransicionVolver: true });
+        transicionarSeccionCatalogo({ hacerScroll: true });
+        return;
+      }
+      const isec = e.target.closest('[data-ir-seccion]');
+      if(isec){
+        e.preventDefault();
+        cerrarMenuCategorias();
+        cerrarOrden();
+        const destino = isec.dataset.irSeccion;
+        const ruta = window.location.pathname || '/';
+        if (esVistaExterna || (ruta !== '/' && ruta !== '')) {
+          marcarTransicionRuta('hacia-inicio');
+          nextRouterRef.current.push(`/#${destino}`);
+          return;
+        }
+        seccionNavActiva = destino === 'pinata' ? 'pinata' : null;
         if (location.hash.startsWith('#/')) location.hash = '#/';
-        pintarCatalogo();
-        setTimeout(irArriba, 80);
+        router({ omitirTransicionVolver: true });
+        actualizarEstadoLinksCatnav();
+        setTimeout(() => {
+          const targetEl = document.getElementById(destino);
+          if (!targetEl) return;
+          const offset = obtenerOffsetFijoCatalogo();
+          const destinoY = Math.max(0, window.scrollY + targetEl.getBoundingClientRect().top - offset);
+          window.scrollTo({ top: destinoY, behavior: quieto() ? 'auto' : 'smooth' });
+        }, 60);
+        return;
       }
-    }, { signal });
-
-    /* ─────────── BUSCADOR ─────────── */
-    const input = $('#q');
-    const sug   = $('#sugerencias');
-    const ATAJOS = ['Gomitas','Chocolates','Ricolino','Vero','Mazapán','Piñatas'];
-    let sugI = -1;
-
-    function cerrarSug(){ sug.classList.remove('on'); sug.innerHTML=''; sugI=-1; input.setAttribute('aria-expanded','false'); }
-    function pintarSug(){
-      const q = limpiar(input.value);
-      if(!q){
-        sug.innerHTML = `<p class="sug__t">Búsquedas frecuentes</p>
-          <div class="sug__chips">${ATAJOS.map(a=>`<button class="sug__chip" data-txt="${escapar(a)}">${escapar(a)}</button>`).join('')}</div>`;
-      } else {
-        const hits = PRODUCTOS.filter(p=>{
-          const heno = limpiar(`${p.nombre} ${p.marca || ''} ${nombreCat(p.cat)} ${p.unidad} ${p.desc || ''}`);
-          return q.split(' ').every(w=>heno.includes(w));
-        }).slice(0,7);
-        sug.innerHTML = hits.length
-          ? hits.map((p,i)=>`
-              <button class="sug__it" role="option" aria-selected="false" data-id="${p.id}" data-i="${i}">
-                <img src="${escapar(imgDe(p))}" alt="" loading="lazy" onerror="this.src='/img/ICONO.png'">
-                <span><span class="sug__n">${escapar(p.nombre)}</span><br>
-                      <span class="sug__c">${nombreCat(p.cat)}${p.marca ? ` · ${escapar(p.marca)}` : ''} · ${escapar(p.unidad)}</span></span>
-                <span class="sug__p">${dinero(p.precio)}</span>
-              </button>`).join('')
-          : `<p class="sug__nada">Sin resultados para “${escapar(input.value)}”. Manejamos más de mil productos en tienda — pregúntanos por WhatsApp.</p>`;
+      const iplus = e.target.closest('[data-ir-plus]');
+      if(iplus){
+        e.preventDefault();
+        seccionNavActiva = null;
+        cerrarMenuCategorias();
+        cerrarOrden();
+        if (esVistaCandyPlus || window.location.pathname === '/candy-plus') {
+          window.scrollTo({ top: 0, behavior: quieto() ? 'auto' : 'smooth' });
+          return;
+        }
+        marcarTransicionRuta('hacia-plus');
+        nextRouterRef.current.push('/candy-plus');
+        return;
       }
-      sug.classList.add('on');
-      input.setAttribute('aria-expanded','true');
-      sugI = -1;
-    }
-    function moverSug(paso){
-      const it = $$('.sug__it', sug);
-      if(!it.length) return;
-      sugI = (sugI+paso+it.length)%it.length;
-      it.forEach((el,i)=>{ el.classList.toggle('on', i===sugI); el.setAttribute('aria-selected', i===sugI); });
-    }
-    input.addEventListener('input', ()=>{
-      pintarSug();
-      filtro.texto = input.value;
-      filtro.pagina = 1;
-      if (location.hash.startsWith('#/')) location.hash = '#/';
-      pintarCatalogo();
-
-      clearTimeout(busquedaTimer);
-      const textoBuscado = input.value.trim();
-      if (textoBuscado.length >= 3) {
-        busquedaTimer = setTimeout(() => {
-          if (signal.aborted) return;
-          const q = limpiar(textoBuscado);
-          if (!q) return;
-          const hits = PRODUCTOS.filter(p => {
-            const heno = limpiar(`${p.nombre} ${p.marca || ''} ${nombreCat(p.cat)} ${p.unidad} ${p.desc || ''}`);
-            return q.split(' ').every(w => heno.includes(w));
-          });
-          if (hits.length === 0 && q !== ultimaBusquedaSinResultado) {
-            ultimaBusquedaSinResultado = q;
-            registrarMetricaWeb(supabase, {
-              tipo_evento: 'busqueda_sin_resultados',
-              valor_texto: textoBuscado,
-              id_cliente: usuario?.id_cliente || null
-            });
+      if (esVistaExterna) {
+        const anclaPie = e.target.closest('footer.pie a[href^="#"]');
+        if (anclaPie) {
+          const destinoHash = anclaPie.getAttribute('href');
+          if (destinoHash && destinoHash.length > 1) {
+            e.preventDefault();
+            nextRouterRef.current.push(`/${destinoHash}`);
+            return;
           }
-        }, 1200);
+        }
       }
     }, { signal });
-    input.addEventListener('focus', pintarSug, { signal });
-    input.addEventListener('keydown', e=>{
-      if(e.key==='ArrowDown'){ e.preventDefault(); moverSug(1); }
-      else if(e.key==='ArrowUp'){ e.preventDefault(); moverSug(-1); }
-      else if(e.key==='Escape'){ cerrarSug(); input.blur(); }
-      else if(e.key==='Enter'){
-        const it = $$('.sug__it', sug);
-        if(sugI>=0 && it[sugI]){ e.preventDefault(); location.hash=`#/producto/${it[sugI].dataset.id}`; cerrarSug(); }
-      }
-    }, { signal });
-    $('#form-busqueda').addEventListener('submit', e=>{
-      e.preventDefault();
-      filtro.texto = input.value;
+
+    /* ─────────── BUSCADOR INTELIGENTE (PUENTE REACT <-> CATÁLOGO) ─────────── */
+    function establecerTextoBusqueda(valor) {
+      setQueryBusqueda(String(valor || ''));
+    }
+
+    function cerrarSug() {
+      if (!sugAbiertoRef.current) return;
+      sugAbiertoRef.current = false;
+      setSugAbierto(false);
+      setSugIndiceActivo(-1);
+    }
+
+    function ejecutarBusquedaConfirmada(termino) {
+      const textoQ = String(termino || '').replace(/\s+/g, ' ').trim();
+      establecerTextoBusqueda(textoQ);
       cerrarSug();
-      if (location.hash.startsWith('#/')) location.hash = '#/';
-      pintarCatalogo();
+
+      if (esVistaExterna) {
+        marcarTransicionRuta('hacia-inicio');
+        nextRouterRef.current.push(textoQ ? `/?q=${encodeURIComponent(textoQ)}` : '/');
+        return;
+      }
+      seccionNavActiva = null;
+      filtro.texto = textoQ;
+      filtro.pagina = 1;
+      if (location.hash.startsWith('#/producto/') || location.hash.startsWith('#/cuenta')) {
+        try {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        } catch (_) {
+          location.hash = '';
+        }
+        router({ omitirTransicionVolver: true });
+      } else if (location.hash === '#/') {
+        try {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        } catch (_) {}
+      }
+      pintarCatalogo({ animar: true });
       setTimeout(irArriba, 60);
-    }, { signal });
-    sug.addEventListener('click', e=>{
-      const it = e.target.closest('.sug__it');
-      if(it){ location.hash=`#/producto/${it.dataset.id}`; cerrarSug(); return; }
-      const ch = e.target.closest('.sug__chip');
-      if(ch){
-        input.value=ch.dataset.txt;
-        filtro.texto=ch.dataset.txt;
-        cerrarSug();
+    }
+
+    accionesBusquedaRef.current = {
+      cerrarMenusExternos: () => {
+        cerrarMenuCategorias();
+        cerrarOrden();
+        cerrarMenuCuenta();
+      },
+      aplicarTextoEnVivo: (valor) => {
+        clearTimeout(busquedaTimer);
+        const textoBuscado = String(valor || '').trim();
+        if (textoBuscado.length >= 3) {
+          busquedaTimer = setTimeout(() => {
+            if (signal.aborted) return;
+            const qNorm = normalizarTexto(textoBuscado);
+            if (!qNorm) return;
+            const res = buscarProductosInteligente(PRODUCTOS, textoBuscado, {
+              obtenerNombreCategoria: nombreCat
+            });
+            if (res.total === 0 && qNorm !== ultimaBusquedaSinResultado) {
+              ultimaBusquedaSinResultado = qNorm;
+              registrarMetricaWeb(supabase, {
+                tipo_evento: 'busqueda_sin_resultados',
+                valor_texto: textoBuscado,
+                id_cliente: usuario?.id_cliente || null
+              });
+            }
+          }, 1200);
+        }
+      },
+      ejecutarBusquedaConfirmada,
+      abrirProducto: (idProd) => {
+        if (esVistaExterna) {
+          marcarTransicionRuta('hacia-inicio');
+          nextRouterRef.current.push(`/#/producto/${encodeURIComponent(idProd)}`);
+          return;
+        }
+        location.hash = `#/producto/${idProd}`;
+      },
+      seleccionarFaceta: (faceta) => {
+        if (!faceta) return;
+        if (esVistaExterna) {
+          marcarTransicionRuta('hacia-inicio');
+          if (faceta.tipo === 'categoria') {
+            nextRouterRef.current.push(`/?categoria=${encodeURIComponent(faceta.id)}`);
+          } else {
+            nextRouterRef.current.push(`/?marca=${encodeURIComponent(faceta.id)}`);
+          }
+          return;
+        }
+        seccionNavActiva = null;
+        Object.assign(filtro, {
+          cat: faceta.tipo === 'categoria' ? faceta.id : 'todos',
+          marca: faceta.tipo === 'marca' ? faceta.id : '',
+          texto: '',
+          temporada: null,
+          oferta: false,
+          nuevo: false,
+          pagina: 1
+        });
         if (location.hash.startsWith('#/')) location.hash = '#/';
-        pintarCatalogo();
-        setTimeout(irArriba, 60);
+        sincronizarUrlCategoria(filtro.cat, filtro.marca, true);
+        transicionarSeccionCatalogo({ hacerScroll: true });
+      },
+      limpiarTextoEnCatalogo: () => {
+        if (!esVistaExterna && filtro.texto) {
+          const catEl = $('#catalogo');
+          const catRect = catEl ? catEl.getBoundingClientRect() : null;
+          const estaDebajoCatalogo = Boolean(catRect && catRect.bottom < 0);
+          const estaFueraCatalogo = Boolean(catRect && (catRect.bottom < 0 || catRect.top > window.innerHeight));
+          const prevScrollHeight = document.documentElement.scrollHeight;
+          const prevScrollY = window.scrollY;
+          filtro.texto = '';
+          filtro.pagina = 1;
+          pintarCatalogo({ animar: !estaFueraCatalogo });
+          if (estaDebajoCatalogo) {
+            const delta = document.documentElement.scrollHeight - prevScrollHeight;
+            if (delta !== 0) {
+              window.scrollTo({ top: Math.max(0, prevScrollY + delta), behavior: 'instant' });
+            }
+          }
+        }
+      }
+    };
+
+    $('#busqueda-pista')?.addEventListener('click', (e) => {
+      const btnSug = e.target.closest('[data-pista-corregir]');
+      if (btnSug) {
+        const termino = btnSug.dataset.pistaCorregir || '';
+        if (termino) {
+          const clave = normalizarTexto(termino);
+          setRecientesBusqueda(prev => {
+            const base = prev.length > 0 ? prev : leerRecientesStorage();
+            const siguiente = [termino, ...base.filter(x => normalizarTexto(x) !== clave)].slice(0, MAX_RECIENTES_BUSQUEDA);
+            guardarRecientesStorage(siguiente);
+            return siguiente;
+          });
+          ejecutarBusquedaConfirmada(termino);
+        }
+        return;
+      }
+      if (e.target.closest('[data-pista-limpiar]')) {
+        filtro.texto = '';
+        filtro.pagina = 1;
+        establecerTextoBusqueda('');
+        pintarCatalogo({ animar: true });
       }
     }, { signal });
-    document.addEventListener('click', e=>{ if(!e.target.closest('.buscador')) cerrarSug(); }, { signal });
+
+    document.addEventListener('click', e => {
+      if (!e.target.closest('.buscador')) cerrarSug();
+    }, { signal });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && sugAbiertoRef.current) cerrarSug();
+    }, { signal });
 
     /* ─────────── BANNERS ─────────── */
     let banner = 0, bannerTimer;
@@ -1091,21 +2583,164 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       pista.scrollBy({left: (+b.dataset.dir) * pista.clientWidth * .8, behavior:'smooth'});
     }, { signal }));
 
+    function imagenRubro(c) {
+      if (c.img) return c.img;
+      const conFoto = PRODUCTOS.find(p => p.cat === c.id && p.img);
+      if (conFoto) return imgDe(conFoto);
+      return '/img/ICONO.png';
+    }
+
     function pintarRubros(){
-      $('#rubros').innerHTML = CATEGORIAS.map(c=>{
+      const cont = $('#rubros');
+      if (!cont) return;
+      const cats = obtenerCategoriasDisponibles();
+      cont.innerHTML = cats.map(c=>{
         const n = PRODUCTOS.filter(p=>p.cat===c.id).length;
-        return `<button class="rubro" data-ir-cat="${c.id}" style="--c:${c.color}">
-          <span class="rubro__disco"><img src="${c.img}" alt="" loading="lazy" width="52" height="52"></span>
-          <span class="rubro__n">${c.nombre}</span><small>${n} productos</small></button>`;
+        const activa = filtro.cat === c.id && !filtro.temporada;
+        const imgSrc = imagenRubro(c);
+        return `<button type="button" class="rubro" data-ir-cat="${escapar(c.id)}" aria-current="${activa}" style="--c:${c.color}">
+          <span class="rubro__disco"><img src="${escapar(imgSrc)}" alt="" loading="lazy" width="52" height="52" onerror="this.src='/img/ICONO.png'"></span>
+          <span class="rubro__n"><span class="rubro__dot" aria-hidden="true"></span><span>${escapar(c.nombre)}</span></span>
+          <small>${n} ${n === 1 ? 'producto' : 'productos'}</small>
+        </button>`;
       }).join('');
+    }
+
+    let catResaltadaMenu = 'todos';
+    let catAcordeonMovil = null;
+
+    function htmlListaMarcas(catId) {
+      const marcas = obtenerMarcasPorCategoria(catId);
+      if (marcas.length === 0) {
+        return `<p class="catnav__dd-vacio">Todas las presentaciones disponibles en esta categoría.</p>`;
+      }
+      const marcaAct = slugMarca(filtro.marca);
+      const esTresCol = catId === 'todos' && marcas.length > 8;
+      return `<div class="catnav__dd-marcas${esTresCol ? ' catnav__dd-marcas--3col' : ''}">` +
+        marcas.map(m => {
+          const activa = filtro.cat === catId && marcaAct === m.slug && !filtro.temporada;
+          return `<button type="button" class="catnav__dd-marca" role="menuitem" data-ir-cat="${escapar(catId)}" data-ir-marca="${escapar(m.slug)}" aria-current="${activa}">
+            <span class="catnav__dd-marca-nom">${escapar(m.nombre)}</span>
+            <span class="catnav__dd-marca-n">${m.total}</span>
+          </button>`;
+        }).join('') +
+        `</div>`;
+    }
+
+    function pintarSubpanelMarcas(catId, animar = false) {
+      const sub = $('#catnav-dd-subpanel');
+      if (!sub) return;
+      catResaltadaMenu = catId || 'todos';
+
+      $$('#catnav-dd-panel [data-dd-hover]').forEach(btn => {
+        btn.classList.toggle('resaltado', btn.dataset.ddHover === catResaltadaMenu);
+      });
+
+      const esTodos = catResaltadaMenu === 'todos';
+      const titulo = esTodos ? 'Todos los productos' : nombreCat(catResaltadaMenu);
+      const color = esTodos ? 'var(--marca)' : colorCat(catResaltadaMenu);
+      const textoVerTodo = esTodos ? 'Ver todo el catálogo' : `Ver todo en ${titulo}`;
+      const tituloMarcas = esTodos ? 'Explorar por marca' : 'Por marca';
+      const chevDerSvg = `<svg class="accion-vertodo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
+
+      sub.innerHTML = `
+        <div class="catnav__dd-subin${animar && !quieto() ? ' catnav__dd-subin--anim' : ''}">
+          <div class="catnav__dd-subhead">
+            <div class="catnav__dd-subtit-wrap">
+              ${!esTodos ? `<span class="catnav__dd-dot catnav__dd-dot--lg" style="background:${color}" aria-hidden="true"></span>` : ''}
+              <h3 class="catnav__dd-subtit">${escapar(titulo)}</h3>
+            </div>
+            <button type="button" class="accion-vertodo accion-vertodo--der" role="menuitem" data-ir-cat="${escapar(catResaltadaMenu)}"><span>${escapar(textoVerTodo)}</span>${chevDerSvg}</button>
+          </div>
+          <p class="catnav__dd-sublabel">${tituloMarcas}</p>
+          ${htmlListaMarcas(catResaltadaMenu)}
+        </div>
+      `;
+    }
+
+    function pintarMenuCategorias(){
+      const panel = $('#catnav-dd-panel');
+      if (!panel) return;
+      const cuenta = id => PRODUCTOS.filter(p => id === 'todos' || p.cat === id).length;
+      const catsDisponibles = obtenerCategoriasDisponibles();
+      const todosActivo = filtro.cat === 'todos' && !filtro.marca && !filtro.temporada && !filtro.oferta && !filtro.nuevo;
+      const chevSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`;
+
+      if (catResaltadaMenu !== 'todos' && !catsDisponibles.some(c => c.id === catResaltadaMenu)) {
+        catResaltadaMenu = 'todos';
+      }
+
+      const filaTodos = `
+        <div class="catnav__dd-fila${catAcordeonMovil === 'todos' ? ' expandido' : ''}">
+          <button type="button" class="catnav__dd-all${catResaltadaMenu === 'todos' ? ' resaltado' : ''}" role="menuitem" data-dd-hover="todos" data-ir-cat="todos" aria-current="${todosActivo}">
+            <span class="catnav__dd-txt">Ver todos los productos</span>
+            <span class="catnav__dd-n">${PRODUCTOS.length}</span>
+            <span class="catnav__dd-arr" aria-hidden="true">${chevSvg}</span>
+          </button>
+          <button type="button" class="catnav__dd-acord-btn" data-dd-acord="todos" aria-expanded="${catAcordeonMovil === 'todos'}" aria-label="Explorar marcas de todo el catálogo">${chevSvg}</button>
+          <div class="catnav__dd-movil-sub" ${catAcordeonMovil === 'todos' ? '' : 'hidden'}>
+            <p class="catnav__dd-sublabel">Explorar por marca</p>
+            ${htmlListaMarcas('todos')}
+          </div>
+        </div>`;
+
+      const filasCats = catsDisponibles.map(c => {
+        const activo = filtro.cat === c.id && !filtro.temporada;
+        const expandido = catAcordeonMovil === c.id;
+        return `
+          <div class="catnav__dd-fila${expandido ? ' expandido' : ''}">
+            <button type="button" class="catnav__dd-item${catResaltadaMenu === c.id ? ' resaltado' : ''}" role="menuitem" data-dd-hover="${escapar(c.id)}" data-ir-cat="${escapar(c.id)}" aria-current="${activo}">
+              <span class="catnav__dd-dot" style="background:${c.color}" aria-hidden="true"></span>
+              <span class="catnav__dd-txt">${escapar(c.nombre)}</span>
+              <span class="catnav__dd-n">${cuenta(c.id)}</span>
+              <span class="catnav__dd-arr" aria-hidden="true">${chevSvg}</span>
+            </button>
+            <button type="button" class="catnav__dd-acord-btn" data-dd-acord="${escapar(c.id)}" aria-expanded="${expandido}" aria-label="Ver marcas en ${escapar(c.nombre)}">${chevSvg}</button>
+            <div class="catnav__dd-movil-sub" ${expandido ? '' : 'hidden'}>
+              <p class="catnav__dd-sublabel">Por marca</p>
+              ${htmlListaMarcas(c.id)}
+            </div>
+          </div>`;
+      }).join('');
+
+      panel.innerHTML = `
+        <div class="catnav__dd-grid">
+          <div class="catnav__dd-izq">
+            ${filaTodos}
+            <div class="catnav__dd-div" role="separator"></div>
+            <div class="catnav__dd-lista">${filasCats}</div>
+          </div>
+          <div class="catnav__dd-der" id="catnav-dd-subpanel"></div>
+        </div>
+      `;
+
+      pintarSubpanelMarcas(catResaltadaMenu, false);
+    }
+
+    function pintarPieCategorias(){
+      const cont = $('#pie-cats');
+      if (!cont) return;
+      const rapidos = [
+        `<button type="button" data-ir-cat="todos">Ver todos</button>`,
+        `<button type="button" data-ir-oferta="1">Ofertas</button>`,
+        `<button type="button" data-ir-nuevo="1">Novedades</button>`
+      ];
+      const cats = obtenerCategoriasDisponibles().map(
+        c => `<button type="button" data-ir-cat="${escapar(c.id)}">${escapar(c.nombre)}</button>`
+      );
+      cont.innerHTML = [...rapidos, ...cats].join('');
     }
 
     function pintarCatnav(){
       $('#catnav-links').innerHTML =
-        `<button data-cat="todos" data-ir-cat="todos" aria-current="true">Todos</button>` +
-        CATEGORIAS.map(c=>`<button data-cat="${c.id}" data-ir-cat="${c.id}">${c.nombre}</button>`).join('') +
-        `<button class="destacado" data-ir-oferta="1">Ofertas</button>`;
-      $('#pie-cats').innerHTML = CATEGORIAS.map(c=>`<button data-ir-cat="${c.id}">${c.nombre}</button>`).join('');
+        `<button type="button" data-ir-inicio="1" aria-current="page">Inicio</button>` +
+        `<button type="button" data-ir-oferta="1">Ofertas</button>` +
+        `<button type="button" data-ir-nuevo="1">Novedades</button>` +
+        `<button type="button" data-ir-seccion="pinata">Llenar Piñata</button>` +
+        `<button type="button" data-ir-plus="1">Candy Plus</button>`;
+      pintarPieCategorias();
+      pintarMenuCategorias();
+      actualizarEstadoLinksCatnav();
     }
 
     function pintarMarcas(){
@@ -1133,7 +2768,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     let nBolsas = 20;
 
     const enBolsa   = () => modo === 'bolsa';
-    const objetivo  = () => enBolsa() ? $('#bolsa-img') : $('#pinata-img');
+    const objetivo  = () => {
+      if (enBolsa()) return $('#bolsa-img');
+      const img = $('#pinata-img');
+      return img && img.dataset.roto === '1' ? $('#pinata-svg-fallback') : img;
+    };
     const contenido = () => enBolsa() ? bolsa : pinata;
     const sumar     = o => Object.values(o).reduce((a,b)=>a+b,0);
     const sirveParaBolsa = p => p.cat !== 'fiesta' && Number(p.piezas) > 0;
@@ -1223,13 +2862,15 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           : `${piezas} ${piezas===1?'dulce':'dulces'} adentro · ${dinero(importe)}`;
       }
 
+      const svgSacar = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
       $('#pinata-lista').innerHTML = ids.map(id=>{
         const p = PRODUCTOS.find(x=>String(x.id)===String(id));
         const detalle = enBolsa() ? `<small>${paq[id]} × ${escapar(p.unidad)}</small>` : '';
         return `<li class="pieza">
-          <img src="${escapar(imgDe(p))}" alt="" loading="lazy" onerror="this.src='/img/ICONO.png'">
-          <span>${escapar(p.nombre)}${detalle}</span><b>${cont[id]}${enBolsa()?' c/u':''}</b>
-          <button data-sacar="${id}" aria-label="Sacar ${escapar(p.nombre)}">✕</button></li>`;
+          <span class="pieza__thumb"><img src="${escapar(imgDe(p))}" alt="" loading="lazy" onerror="this.src='/img/ICONO.png'"></span>
+          <span class="pieza__info"><b>${escapar(p.nombre)}</b>${detalle}</span>
+          <span class="pieza__qty">${cont[id]}${enBolsa()?' c/u':''}</span>
+          <button type="button" class="pieza__del" data-sacar="${id}" aria-label="Sacar ${escapar(p.nombre)}">${svgSacar}</button></li>`;
       }).join('');
 
       const res = $('#bolsa-resumen');
@@ -1237,11 +2878,18 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if(enBolsa() && piezas){
         const cel = PRODUCTOS.find(x=>String(x.id)===CELOFAN);
         const totalPaq = sumar(paq);
-        res.innerHTML = `Para <b>${nBolsas} bolsitas</b> necesitas <b>${totalPaq} paquetes</b>`
+        res.innerHTML =
+          `<div class="pinata__resumen-top">`
+          + `<strong>${dinero(importe)}</strong>`
+          + `<small class="pinata__resumen-unit">Aprox. ${dinero(importe / nBolsas)} por bolsita</small>`
+          + `</div>`
+          + `<p class="pinata__resumen-det">Para <b>${nBolsas} bolsitas</b> necesitas <b>${totalPaq} paquetes</b>`
           + (cel && paq[CELOFAN] ? ` (incluye ${paq[CELOFAN]} de ${escapar(cel.nombre.toLowerCase())})` : '')
-          + `<strong>${dinero(importe)}</strong><small>Aprox. ${dinero(importe / nBolsas)} por bolsita</small>`;
+          + `</p>`;
       }
 
+      const listaHead = $('#pinata-lista-head');
+      if (listaHead) listaHead.hidden = piezas === 0;
       $('#pinata-add').disabled = piezas===0;
       $('#pinata-vaciar').hidden = piezas===0;
       $('#pinata-comprar').disabled = piezas===0;
@@ -1259,8 +2907,15 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         ? 'Arma una bolsita dulce por dulce y dinos cuántas necesitas. Te calculamos cuántos paquetes comprar, con todo y bolsitas de celofán.'
         : 'Toca dulces y míralos caer dentro. Cuando quedes conforme, pásalo a tu pedido o cómpralo de una vez.';
       $('#dulces-tip').textContent = b ? 'Toca un dulce para meterlo a la bolsita' : 'Toca un dulce para echarlo';
-      $('#pinata-vaciar').textContent = b ? 'Vaciar la bolsita' : 'Vaciar la piñata';
-      $('#pinata-img').hidden = b;
+      const lblLista = $('#pinata-lista-titulo');
+      if (lblLista) lblLista.textContent = b ? 'En tu bolsita' : 'En tu piñata';
+      const lblVaciar = $('#pinata-vaciar-txt');
+      if (lblVaciar) lblVaciar.textContent = b ? 'Vaciar la bolsita' : 'Vaciar la piñata';
+      const imgPin = $('#pinata-img');
+      const svgPin = $('#pinata-svg-fallback');
+      const pinRota = imgPin?.dataset.roto === '1';
+      if (imgPin) imgPin.hidden = b || pinRota;
+      if (svgPin) svgPin.toggleAttribute('hidden', b || !pinRota);
       $('#bolsa-img').toggleAttribute('hidden', !b);
       $('#bolsa-cuantas').hidden = !b;
       $('#bolsa-n').value = nBolsas;
@@ -1334,23 +2989,84 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if(!abierto){ bloque.classList.add('on'); b.setAttribute('aria-expanded','true'); }
     }, { signal }));
 
-    const menuAbierto = ()=> $('#catnav-links').classList.contains('on');
-    const altoHead = ()=> document.documentElement.style
-      .setProperty('--head-h', Math.round($('.head').getBoundingClientRect().bottom) + 'px');
-    const cerrarMenu = ()=>{
-      $('#catnav-links').classList.remove('on');
-      $('#burger').setAttribute('aria-expanded','false');
+    const menuCategoriasAbierto = () => $('#catnav-dd-panel')?.classList.contains('abierto');
+    const actualizarPosicionCatnav = () => {
+      const nav = $('#catnav');
+      if (!nav) return;
+      const bottom = Math.max(0, Math.round(nav.getBoundingClientRect().bottom));
+      document.documentElement.style.setProperty('--catnav-bottom', `${bottom}px`);
     };
-    $('#burger').addEventListener('click', ()=>{
-      altoHead();
-      const on = $('#catnav-links').classList.toggle('on');
-      $('#burger').setAttribute('aria-expanded', on);
+    const cerrarMenuCategorias = () => {
+      $('#catnav-dd-panel')?.classList.remove('abierto');
+      $('#catnav-overlay')?.classList.remove('abierto');
+      $('#catnav-dd-btn')?.classList.remove('abierto');
+      $('#catnav-dd-btn')?.setAttribute('aria-expanded', 'false');
+      $('#burger')?.setAttribute('aria-expanded', 'false');
+      actualizarEstadoLinksCatnav();
+    };
+    const abrirMenuCategorias = () => {
+      cerrarSug();
+      cerrarOrden();
+      actualizarPosicionCatnav();
+      catResaltadaMenu = filtro.cat || 'todos';
+      catAcordeonMovil = filtro.cat && filtro.cat !== 'todos' ? filtro.cat : null;
+      pintarMenuCategorias();
+      $('#catnav-dd-panel')?.classList.add('abierto');
+      $('#catnav-overlay')?.classList.add('abierto');
+      $('#catnav-dd-btn')?.classList.add('abierto');
+      $('#catnav-dd-btn')?.setAttribute('aria-expanded', 'true');
+      $('#burger')?.setAttribute('aria-expanded', 'true');
+      actualizarEstadoLinksCatnav();
+    };
+    const toggleMenuCategorias = () => {
+      if (menuCategoriasAbierto()) cerrarMenuCategorias();
+      else abrirMenuCategorias();
+    };
+
+    const panelCatnav = $('#catnav-dd-panel');
+    panelCatnav?.addEventListener('mouseover', (e) => {
+      if (window.innerWidth <= 760) return;
+      const btn = e.target.closest('[data-dd-hover]');
+      if (!btn || btn.dataset.ddHover === catResaltadaMenu) return;
+      pintarSubpanelMarcas(btn.dataset.ddHover, true);
     }, { signal });
-    $('#catnav-links').addEventListener('click', cerrarMenu, { signal });
-    window.addEventListener('scroll', ()=>{ if(menuAbierto()) altoHead(); }, { passive: true, signal });
-    window.addEventListener('resize', ()=>{ if(menuAbierto()) altoHead(); }, { signal });
-    document.addEventListener('click', e=>{
-      if(menuAbierto() && !e.target.closest('#catnav, #burger')) cerrarMenu();
+    panelCatnav?.addEventListener('focusin', (e) => {
+      if (window.innerWidth <= 760) return;
+      const btn = e.target.closest('[data-dd-hover]');
+      if (!btn || btn.dataset.ddHover === catResaltadaMenu) return;
+      pintarSubpanelMarcas(btn.dataset.ddHover, true);
+    }, { signal });
+    panelCatnav?.addEventListener('click', (e) => {
+      const btnAcord = e.target.closest('[data-dd-acord]');
+      if (!btnAcord) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const id = btnAcord.dataset.ddAcord;
+      catAcordeonMovil = catAcordeonMovil === id ? null : id;
+      pintarMenuCategorias();
+    }, { signal });
+
+    $('#catnav-dd-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMenuCategorias();
+    }, { signal });
+    $('#catnav-overlay')?.addEventListener('click', cerrarMenuCategorias, { signal });
+    $('#burger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleMenuCategorias();
+    }, { signal });
+    window.addEventListener('scroll', () => { if (menuCategoriasAbierto()) actualizarPosicionCatnav(); }, { passive: true, signal });
+    window.addEventListener('resize', () => { if (menuCategoriasAbierto()) actualizarPosicionCatnav(); }, { signal });
+    document.addEventListener('click', e => {
+      if (menuCategoriasAbierto() && !e.target.closest('.catnav__dd-wrap, #burger')) {
+        cerrarMenuCategorias();
+      }
+    }, { signal });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && menuCategoriasAbierto()) {
+        cerrarMenuCategorias();
+        $('#catnav-dd-btn')?.focus();
+      }
     }, { signal });
 
     const M_GENERAL = '¡Hola! 👋 Vi su tienda en línea y me gustaría más información.';
@@ -1365,13 +3081,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const LLAVE_SESION  = 'candy_sesion_v1';
     const LLAVE_ENTREGA = 'candy_entrega_v1';
 
-    let configPlus = {
-      plus_min_pedidos: 10,
-      plus_min_monto: 5000,
-      plus_envio_gratis: true,
-      plus_envio_gratis_minimo: 400,
-      plus_descuento_pct: 0
-    };
+    let configPlus = { ...CONFIG_PLUS_BASE };
+    let pendienteIrAPlus = false;
 
     async function cargarConfigPlus() {
       try {
@@ -1381,13 +3092,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           .eq('id', 1)
           .maybeSingle();
         if (data && !signal.aborted) {
-          configPlus = {
-            plus_min_pedidos: Number(data.plus_min_pedidos ?? 10),
-            plus_min_monto: Number(data.plus_min_monto ?? 5000),
-            plus_envio_gratis: Boolean(data.plus_envio_gratis ?? true),
-            plus_envio_gratis_minimo: Number(data.plus_envio_gratis_minimo ?? 400),
-            plus_descuento_pct: Number(data.plus_descuento_pct ?? 0)
-          };
+          configPlus = normalizarConfigPlus(data);
+          setConfigPlusEstado(configPlus);
         }
       } catch (_) {}
     }
@@ -1508,17 +3214,32 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           throw new Error(payload.error || 'No se pudo crear tu cuenta en este momento.');
         }
 
-        const { error: errLogin } = await supabase.auth.signInWithPassword({
+        const { data: loginData, error: errLogin } = await supabase.auth.signInWithPassword({
           email: correo,
           password: clave
         });
         if (errLogin) {
+          if (/email not confirmed|confirm/i.test(errLogin.message)) {
+            return {
+              requiere_confirmacion: true,
+              correo,
+              nombre
+            };
+          }
           throw new Error('Tu cuenta se creó, pero no pudimos iniciar sesión automáticamente. Intenta entrar con tu correo y contraseña.');
+        }
+        if (!loginData?.session) {
+          return {
+            requiere_confirmacion: true,
+            correo,
+            nombre
+          };
         }
 
         return {
           ...mapearClienteSesion(payload.cliente || { nombre_completo: nombre, correo, telefono: tel }),
-          correo_enviado: Boolean(payload.correo_enviado)
+          correo_enviado: Boolean(payload.correo_enviado),
+          requiere_confirmacion: false
         };
       },
 
@@ -1622,12 +3343,18 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       $('#cuenta-t').textContent =
         v === 'perfil'
           ? `Hola, ${primerNombre(usuario.nombre)}`
+          : pendienteIrAPlus && (v === 'entrar' || v === 'crear')
+          ? (v === 'crear' ? 'Crea tu cuenta para activar Candy Plus' : 'Inicia sesión para ver tu tarjeta')
           : pendienteIrAPago && (v === 'entrar' || v === 'crear')
           ? (v === 'crear' ? 'Crea tu cuenta para continuar' : 'Inicia sesión para finalizar tu compra')
           : cfg.t;
 
       $('#cuenta-sub').textContent =
-        pendienteIrAPago && (v === 'entrar' || v === 'crear')
+        pendienteIrAPlus && (v === 'entrar' || v === 'crear')
+          ? (v === 'crear'
+              ? 'Regístrate en un minuto y te llevaremos directo a tu tarjeta digital Candy Plus.'
+              : 'Entra con tu cuenta para consultar tu avance y tu tarjeta Candy Plus.')
+          : pendienteIrAPago && (v === 'entrar' || v === 'crear')
           ? (v === 'crear'
               ? 'Regístrate en un minuto y enseguida te llevamos a concluir tu pedido.'
               : 'Tu carrito está guardado. Entra con tu cuenta o regístrate para completar tu compra.')
@@ -1669,16 +3396,35 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       vistaCuenta(v);
     }
 
+    function redirigirATarjetaPlus() {
+      if (redirigiendoPlusRef.current) return;
+      redirigiendoPlusRef.current = true;
+      setRedirigiendoPlus(true);
+      if (timerFailsafeNavRef.current) clearTimeout(timerFailsafeNavRef.current);
+      timerFailsafeNavRef.current = setTimeout(() => {
+        redirigiendoPlusRef.current = false;
+        setRedirigiendoPlus(false);
+        timerFailsafeNavRef.current = null;
+      }, 3500);
+      const qs = new URLSearchParams(window.location.search);
+      const destino = validarRutaInternaSegura(qs.get('next') || '/mi-cuenta?tab=plus', '/mi-cuenta?tab=plus');
+      nextRouterRef.current.push(destino);
+    }
+
     async function ejecutarCerrarSesion(silencioso = false) {
       cerrarMenuCuenta();
       await API.salir();
       usuario = null;
+      setUsuarioPlusEstado(null);
+      pendienteIrAPlus = false;
       try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
       recalcularEstadoFavoritos();
       actualizarCorazonesEnDOM();
       pintarCuenta();
       if (dlg.open) dlg.close();
-      if (location.hash.startsWith('#/cuenta')) {
+      if (esVistaCuenta) {
+        nextRouterRef.current.push('/');
+      } else if (location.hash.startsWith('#/cuenta')) {
         location.hash = '#/';
       }
       if (!silencioso) avisar('Cerraste sesión. ¡Vuelve pronto!', '👋');
@@ -1691,14 +3437,29 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       actualizarUsuario: cli => {
         if (!cli) return;
         usuario = mapearClienteSesion(cli);
+        setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
         guardarJSON(LLAVE_SESION, usuario);
         pintarCuenta();
       },
-      cerrarSesion: ejecutarCerrarSesion
+      cerrarSesion: ejecutarCerrarSesion,
+      verMiTarjetaPlus: () => {
+        if (verificandoSesionRef.current || redirigiendoPlusRef.current) return;
+        cerrarMenuCategorias();
+        cerrarOrden();
+        cerrarMenuCuenta();
+        if (usuario) {
+          redirigirATarjetaPlus();
+          return;
+        }
+        pendienteIrAPlus = true;
+        pendienteIrAPago = false;
+        abrirCuenta('entrar', false);
+      }
     };
 
     dlg.addEventListener('close', () => {
       pendienteIrAPago = false;
+      pendienteIrAPlus = false;
       if ($('#carrito').hidden && !dlgPago.open) document.body.style.overflow = '';
     }, { signal });
 
@@ -1732,13 +3493,20 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         ? ` · Saldo a favor: <b>${dinero(usuario.saldo_a_favor)}</b>`
         : '';
 
+      const svgUsuarioCarrito = `<svg class="carrito__cuenta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="7" r="4" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const svgEstrellaPlus = `<svg class="carrito__plus-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const badgePlus = usuario?.es_miembro_plus
+        ? ` <span class="carrito__plus-pill">${svgEstrellaPlus}Plus</span>`
+        : '';
+
       $('#carrito-cuenta').innerHTML = usuario
-        ? `<span aria-hidden="true">👤</span> Pedido a nombre de <b>${escapar(usuario.nombre)}</b>${usuario.es_miembro_plus ? ' · <b>⭐ Plus</b>' : ''}${badgeSaldo}`
-        : `Para finalizar tu compra te pediremos <button type="button" class="link" data-abrir-cuenta>iniciar sesión o crear una cuenta</button>.`;
+        ? `${svgUsuarioCarrito}<span class="carrito__cuenta-txt">Pedido a nombre de <b>${escapar(usuario.nombre)}</b>${badgePlus}${badgeSaldo}</span>`
+        : `${svgUsuarioCarrito}<span class="carrito__cuenta-txt">Para finalizar tu compra te pediremos <button type="button" class="link" data-abrir-cuenta>iniciar sesión o crear una cuenta</button>.</span>`;
     }
 
     function entrar(u, saludo){
       usuario = mapearClienteSesion(u);
+      setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
       guardarJSON(LLAVE_SESION, usuario);
       recalcularEstadoFavoritos();
       actualizarCorazonesEnDOM();
@@ -1746,22 +3514,42 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       sincronizarListasDesdeServidor();
 
       const continuarPago = pendienteIrAPago;
+      const continuarPlus = pendienteIrAPlus;
       pendienteIrAPago = false;
+      pendienteIrAPlus = false;
       dlg.close();
       avisar(saludo, '👋');
+
+      if (continuarPlus) {
+        redirigirATarjetaPlus();
+        return;
+      }
 
       if (continuarPago && totales().piezas > 0) {
         setTimeout(() => abrirPago(), 120);
       }
     }
 
-    $('#abrir-cuenta').addEventListener('click', () => abrirCuenta('entrar', false), { signal });
+    $('#abrir-cuenta').addEventListener('click', () => {
+      pendienteIrAPlus = false;
+      abrirCuenta('entrar', false);
+    }, { signal });
 
     $('#abrir-tus-productos')?.addEventListener('click', () => {
       cerrarMenuCuenta();
       if (!usuario) {
+        pendienteIrAPlus = false;
         avisar('Inicia sesión para ver tus favoritos y compras anteriores', '💜');
         abrirCuenta('entrar', false);
+        return;
+      }
+      if (esVistaExterna) {
+        if (esVistaCuenta) {
+          setSeccionCuenta('favoritos');
+          window.history.replaceState({}, '', '/mi-cuenta?tab=favoritos');
+          return;
+        }
+        nextRouterRef.current.push('/mi-cuenta?tab=favoritos');
         return;
       }
       location.hash = '#/cuenta/favoritos';
@@ -1771,7 +3559,17 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const btnSec = e.target.closest('[data-cuenta-sec]');
       if (btnSec) {
         cerrarMenuCuenta();
-        location.hash = `#/cuenta/${btnSec.dataset.cuentaSec}`;
+        const secNorm = normalizarSeccionCuenta(btnSec.dataset.cuentaSec);
+        if (esVistaCuenta) {
+          setSeccionCuenta(secNorm);
+          window.history.replaceState({}, '', `/mi-cuenta?tab=${encodeURIComponent(secNorm)}`);
+          return;
+        }
+        if (esVistaCandyPlus) {
+          nextRouterRef.current.push(`/mi-cuenta?tab=${encodeURIComponent(secNorm)}`);
+          return;
+        }
+        location.hash = `#/cuenta/${secNorm}`;
         return;
       }
       if (e.target.closest('#dd-salir')) {
@@ -1836,6 +3634,18 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }));
       if (r.ok){
         f.reset();
+        if (r.valor?.requiere_confirmacion) {
+          pendienteIrAPlus = false;
+          pendienteIrAPago = false;
+          dlg.close();
+          notificarTienda({
+            titulo: 'Revisa tu correo para confirmar tu cuenta',
+            mensaje: 'Te enviamos un enlace de verificación. Al confirmarlo podrás iniciar sesión y consultar tu tarjeta Candy Plus.',
+            tipo: 'marca',
+            icono: 'cuenta'
+          });
+          return;
+        }
         const textoBienvenida = r.valor.correo_enviado
           ? `¡Bienvenido a la Familia Candy, ${primerNombre(r.valor.nombre)}! Revisa tu correo`
           : `¡Bienvenido a la Familia Candy, ${primerNombre(r.valor.nombre)}!`;
@@ -1860,7 +3670,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     $('#cerrar-sesion').addEventListener('click', () => ejecutarCerrarSesion(false), { signal });
 
     (async () => {
-      await cargarConfigPlus();
+      cargarConfigPlus();
       try {
         const { data: sessData } = await supabase.auth.getSession();
         if (signal.aborted) return;
@@ -1873,17 +3683,31 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             recalcularEstadoFavoritos();
             actualizarCorazonesEnDOM();
             pintarCuenta();
-            if (location.hash.startsWith('#/cuenta')) {
+            if (esVistaCuenta) {
+              nextRouterRef.current.push('/?cuenta=entrar');
+            } else if (location.hash.startsWith('#/cuenta')) {
               location.hash = '#/';
             }
+          } else if (esVistaCuenta) {
+            nextRouterRef.current.push('/?cuenta=entrar');
           }
+          verificandoSesionRef.current = false;
+          setUsuarioPlusEstado(null);
+          setVerificandoSesionPlus(false);
           const qs = new URLSearchParams(window.location.search);
           const vista = qs.get('cuenta');
-          if (vista === 'entrar' || vista === 'crear') {
+          if (!esVistaCuenta && (vista === 'entrar' || vista === 'crear')) {
             window.history.replaceState({}, '', window.location.pathname + window.location.hash);
             setTimeout(() => abrirCuenta(vista, false), 120);
           }
           return;
+        }
+
+        // Sesión local confirmada: alinear el botón "Ver mi tarjeta" de inmediato con el encabezado
+        if (usuario) {
+          verificandoSesionRef.current = false;
+          setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
+          setVerificandoSesionPlus(false);
         }
 
         const res = await fetch('/api/clientes/perfil', {
@@ -1901,7 +3725,9 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             recalcularEstadoFavoritos();
             actualizarCorazonesEnDOM();
             pintarCuenta();
-            if (location.hash.startsWith('#/cuenta')) {
+            if (esVistaCuenta) {
+              nextRouterRef.current.push('/?cuenta=entrar');
+            } else if (location.hash.startsWith('#/cuenta')) {
               location.hash = '#/';
             }
           }
@@ -1909,6 +3735,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
 
         usuario = mapearClienteSesion(payload.cliente);
+        setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
         guardarJSON(LLAVE_SESION, usuario);
         if (Array.isArray(payload.listas)) {
           guardarListasCliente(usuario.id_cliente, payload.listas);
@@ -1916,7 +3743,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         recalcularEstadoFavoritos();
         actualizarCorazonesEnDOM();
         pintarCuenta();
-      } catch (_) {}
+      } catch (_) {} finally {
+        if (!signal.aborted) {
+          verificandoSesionRef.current = false;
+          setUsuarioPlusEstado(usuario ? { es_miembro_plus: usuario.es_miembro_plus } : null);
+          setVerificandoSesionPlus(false);
+        }
+      }
     })();
 
     /* ─────────── FINALIZAR COMPRA (tbl_pedidos y tbl_detalle_pedidos) ─────────── */
@@ -2265,18 +4098,79 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     function pintarBotonPago(){
       const btn = $('#pago-btn');
-      if (btn.disabled) return;
+      if (!btn || btn.disabled) return;
       const c = cuentas();
+      let texto = '';
       if (c.aPagar <= 0 && c.saldoAplicado > 0) {
-        btn.textContent = 'Confirmar pedido con Saldo a Favor';
-        return;
+        texto = 'Confirmar pedido con Saldo a Favor';
+      } else {
+        texto = metodoPago() === 'tarjeta'
+          ? `Pagar ${dinero(c.aPagar)}`
+          : 'Confirmar pedido';
       }
-      btn.textContent = metodoPago() === 'tarjeta'
-        ? `Pagar ${dinero(c.aPagar)}`
-        : 'Confirmar pedido';
+      const lbl = $('#pago-btn-txt', btn);
+      if (lbl) lbl.textContent = texto;
+      else btn.textContent = texto;
     }
 
-    function irPaso(n){
+    function animarBloquePago(el, clase = 'pago-anim-in') {
+      if (!el || quieto()) return;
+      el.classList.remove(clase);
+      void el.offsetWidth;
+      el.classList.add(clase);
+    }
+
+    const sucDdWrap = $('#suc-dd-wrap');
+    const sucDdBtn  = $('#suc-dd-btn');
+    const sucDdMenu = $('#suc-dd-menu');
+    const sucDdLbl  = $('#suc-dd-lbl');
+    const sucDdAbierto = () => Boolean(sucDdWrap?.classList.contains('abierto'));
+
+    function sincronizarSelectorSucursal() {
+      const sel = $('#p-suc');
+      if (!sel) return;
+      const val = sel.value || SUCURSALES[0]?.lista?.[0] || '';
+      if (val && sel.value !== val) sel.value = val;
+      if (sucDdLbl) sucDdLbl.textContent = val || 'Selecciona una sucursal';
+      if (sucDdMenu) {
+        $$('[role="option"]', sucDdMenu).forEach(opt => {
+          opt.setAttribute('aria-selected', String(opt.dataset.suc === val));
+        });
+      }
+    }
+
+    function cerrarSucDd(devolverFoco = false) {
+      if (!sucDdWrap) return;
+      sucDdWrap.classList.remove('abierto', 'suc-dd--arriba');
+      sucDdBtn?.setAttribute('aria-expanded', 'false');
+      if (devolverFoco) sucDdBtn?.focus({ preventScroll: true });
+    }
+
+    function abrirSucDd(enfocarActual = false) {
+      if (!sucDdWrap || !sucDdBtn || !sucDdMenu) return;
+      const cuerpo = $('.pago__cuerpo', dlgPago);
+      const btnRect = sucDdBtn.getBoundingClientRect();
+      const contRect = cuerpo ? cuerpo.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      const espacioAbajo = Math.min(contRect.bottom, window.innerHeight) - btnRect.bottom;
+      const espacioArriba = btnRect.top - Math.max(contRect.top, 0);
+      sucDdWrap.classList.toggle('suc-dd--arriba', espacioAbajo < 250 && espacioArriba > espacioAbajo);
+      sucDdWrap.classList.add('abierto');
+      sucDdBtn.setAttribute('aria-expanded', 'true');
+      if (enfocarActual) {
+        const sel = sucDdMenu.querySelector('[aria-selected="true"]') || sucDdMenu.querySelector('[role="option"]');
+        sel?.focus({ preventScroll: true });
+      }
+    }
+
+    function seleccionarSucursalCustom(valor, devolverFoco = false) {
+      const sel = $('#p-suc');
+      if (sel) sel.value = valor;
+      sincronizarSelectorSucursal();
+      cerrarSucDd(devolverFoco);
+    }
+
+    function irPaso(n, { animar = true } = {}){
+      cerrarSucDd(false);
       $('#pago-entrega').hidden = n !== 1;
       $('#pago-metodo').hidden  = n !== 2;
       $('#pago-listo').hidden   = n !== 3;
@@ -2287,18 +4181,27 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         li.classList.toggle('hecho', p < n);
         if (p === n) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
       });
-      $('.pago__caja', dlgPago).scrollTop = 0;
+      if (animar) {
+        const destinoEl = n === 1 ? $('#pago-entrega') : n === 2 ? $('#pago-metodo') : $('#pago-listo');
+        animarBloquePago(destinoEl, 'pago-paso-in');
+      }
+      const cuerpo = $('.pago__cuerpo', dlgPago);
+      if (cuerpo) cuerpo.scrollTop = 0;
       dlgPago.scrollTop = 0;
     }
 
-    function pintarEntrega(){
+    function pintarEntrega({ animar = false } = {}){
       const suc = tipoEntrega() === 'sucursal';
       $('#bloque-domicilio').hidden = suc;
       $('#bloque-sucursal').hidden  = !suc;
+      if (!suc) cerrarSucDd(false);
+      if (animar) {
+        animarBloquePago(suc ? $('#bloque-sucursal') : $('#bloque-domicilio'));
+      }
       pintarResumen();
     }
 
-    function pintarMetodo(){
+    function pintarMetodo({ animar = false } = {}){
       const c = cuentas();
       const cubierto100 = c.aPagar <= 0 && c.saldoAplicado > 0;
       if ($('#bloque-metodos-pago')) $('#bloque-metodos-pago').hidden = cubierto100;
@@ -2308,14 +4211,81 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       $('#bloque-tarjeta').hidden = cubierto100 || m !== 'tarjeta';
       $('#info-spei').hidden      = cubierto100 || m !== 'spei';
       $('#info-efectivo').hidden  = cubierto100 || m !== 'efectivo';
+      if (animar && !cubierto100) {
+        const panelActivo = m === 'tarjeta' ? $('#bloque-tarjeta') : m === 'spei' ? $('#info-spei') : $('#info-efectivo');
+        animarBloquePago(panelActivo);
+      }
       pintarBotonPago();
     }
+
+    const svgCheckSuc = `<svg class="suc-dd__chk" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
     function llenarSucursales(){
       $('#p-suc').innerHTML = SUCURSALES.map(g =>
         `<optgroup label="${escapar(g.zona)}">${g.lista.map(s =>
           `<option value="${escapar(s)}">${escapar(s)}</option>`).join('')}</optgroup>`).join('');
+      if (sucDdMenu) {
+        sucDdMenu.innerHTML = SUCURSALES.map(g => `
+          <div class="suc-dd__grupo" role="group" aria-label="${escapar(g.zona)}">
+            <p class="suc-dd__zona">${escapar(g.zona)}</p>
+            ${g.lista.map(s => `
+              <button type="button" class="suc-dd__opt" role="option" tabindex="-1" data-suc="${escapar(s)}" aria-selected="false">
+                <span>${escapar(s)}</span>
+                ${svgCheckSuc}
+              </button>`).join('')}
+          </div>`).join('');
+      }
+      sincronizarSelectorSucursal();
     }
+
+    sucDdBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (sucDdAbierto()) cerrarSucDd(false);
+      else abrirSucDd(false);
+    }, { signal });
+    sucDdBtn?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        abrirSucDd(true);
+      } else if (e.key === 'Escape' && sucDdAbierto()) {
+        e.preventDefault();
+        e.stopPropagation();
+        cerrarSucDd(true);
+      }
+    }, { signal });
+    sucDdMenu?.addEventListener('click', (e) => {
+      const opt = e.target.closest('[role="option"]');
+      if (!opt) return;
+      seleccionarSucursalCustom(opt.dataset.suc, true);
+    }, { signal });
+    sucDdMenu?.addEventListener('keydown', (e) => {
+      const opts = $$('[role="option"]', sucDdMenu);
+      if (!opts.length) return;
+      const idx = opts.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        opts[(idx + 1) % opts.length]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        opts[(idx - 1 + opts.length) % opts.length]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        opts[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        opts[opts.length - 1]?.focus();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        const actual = document.activeElement?.closest('[role="option"]');
+        if (actual) seleccionarSucursalCustom(actual.dataset.suc, true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cerrarSucDd(true);
+      } else if (e.key === 'Tab') {
+        cerrarSucDd(false);
+      }
+    }, { signal });
 
     function precargar(){
       const guardado = leerJSON(LLAVE_ENTREGA, {}) || {};
@@ -2331,6 +4301,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         if (inp && !inp.value && datos[k]) inp.value = datos[k];
       });
       if (datos.sucursal) f.elements.sucursal.value = datos.sucursal;
+      sincronizarSelectorSucursal();
       if (datos.tipo){
         const r = $(`input[name="entrega"][value="${datos.tipo}"]`, f);
         if (r) r.checked = true;
@@ -2392,25 +4363,66 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       precargar();
       $$('form', dlgPago).forEach(limpiarErrores);
-      pintarEntrega();
-      pintarMetodo();
-      irPaso(1);
+      pintarEntrega({ animar: false });
+      pintarMetodo({ animar: false });
+      irPaso(1, { animar: false });
       $('#pago-resumen').open = matchMedia('(min-width: 861px)').matches;
+      dlgPago.classList.remove('pago--cerrando');
       if (!dlgPago.open){ dlgPago.showModal(); document.body.style.overflow = 'hidden'; }
     }
 
+    let timerCerrarPago = null;
+    function cerrarPago() {
+      cerrarSucDd(false);
+      if (!dlgPago.open || dlgPago.classList.contains('pago--cerrando')) return;
+      if (quieto()) {
+        dlgPago.close();
+        return;
+      }
+      dlgPago.classList.add('pago--cerrando');
+      if (timerCerrarPago) clearTimeout(timerCerrarPago);
+      timerCerrarPago = setTimeout(() => {
+        timerCerrarPago = null;
+        dlgPago.classList.remove('pago--cerrando');
+        if (dlgPago.open) dlgPago.close();
+      }, 190);
+    }
+
+    dlgPago.addEventListener('cancel', (e) => {
+      if (sucDdAbierto()) {
+        e.preventDefault();
+        cerrarSucDd(true);
+        return;
+      }
+      if ($('#pago-btn')?.disabled) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      cerrarPago();
+    }, { signal });
+
     dlgPago.addEventListener('close', () => {
-      if ($('#carrito').hidden && !dlg.open) document.body.style.overflow = '';
-      if (!$('#pago-listo').hidden) irPaso(1);
+      if (timerCerrarPago) {
+        clearTimeout(timerCerrarPago);
+        timerCerrarPago = null;
+      }
+      dlgPago.classList.remove('pago--cerrando');
+      cerrarSucDd(false);
+      if (!carritoAbierto() && !dlg.open) document.body.style.overflow = '';
+      if (!$('#pago-listo').hidden) irPaso(1, { animar: false });
     }, { signal });
 
     dlgPago.addEventListener('click', e => {
+      if (sucDdAbierto() && !e.target.closest('#suc-dd-wrap')) {
+        cerrarSucDd(false);
+      }
       if (e.target === dlgPago || e.target.closest('[data-cerrar-pago]')){
-        if (!$('#pago-btn').disabled) dlgPago.close();
+        if (!$('#pago-btn').disabled) cerrarPago();
         return;
       }
       if (e.target.closest('a[href^="#/cuenta"]')) {
-        dlgPago.close();
+        cerrarPago();
         return;
       }
       const ir = e.target.closest('[data-paso-ir]');
@@ -2420,11 +4432,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     matchMedia('(min-width: 861px)').addEventListener('change', e => { if (e.matches) $('#pago-resumen').open = true; }, { signal });
 
     dlgPago.addEventListener('change', e => {
-      if (e.target.name === 'entrega') pintarEntrega();
-      if (e.target.name === 'metodo')  pintarMetodo();
+      if (e.target.name === 'entrega') pintarEntrega({ animar: true });
+      if (e.target.name === 'metodo')  pintarMetodo({ animar: true });
       if (e.target.id === 'p-usar-saldo') {
         pintarResumen();
-        pintarMetodo();
+        pintarMetodo({ animar: true });
       }
     }, { signal });
 
@@ -2451,11 +4463,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         sucursal: f.elements.sucursal.value
       };
 
+      const svgTiendaPago = `<svg class="pago__ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 11.5V20h14v-8.5" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 20v-5h5v5" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const svgCamionPago = `<svg class="pago__ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4" width="14" height="11" rx="2" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 8h4l3 3.5V15h-7V8z" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="2.2" stroke-width="1.9"/><circle cx="18.5" cy="18" r="2.2" stroke-width="1.9"/></svg>`;
+
       $('#pago-entrega-res').innerHTML = tipo === 'sucursal'
-        ? `<span aria-hidden="true">🏪</span><div><small>Recoges en</small><b>Sucursal ${escapar(entregaActual.sucursal)}</b></div>`
-        : `<span aria-hidden="true">🚚</span><div><small>Enviamos a</small><b>${escapar(entregaActual.calle)}, ${escapar(entregaActual.colonia)}, C.P. ${escapar(entregaActual.cp)}</b></div>`;
+        ? `<span class="pago__entrega-ico" aria-hidden="true">${svgTiendaPago}</span><div><small>Recoges en</small><b>Sucursal ${escapar(entregaActual.sucursal)}</b></div>`
+        : `<span class="pago__entrega-ico" aria-hidden="true">${svgCamionPago}</span><div><small>Enviamos a</small><b>${escapar(entregaActual.calle)}, ${escapar(entregaActual.colonia)}, C.P. ${escapar(entregaActual.cp)}</b></div>`;
       $('#pago-entrega-res').insertAdjacentHTML('beforeend',
-        '<button type="button" class="link" data-paso-ir="1">Cambiar</button>');
+        '<button type="button" class="pago__cambiar-btn" data-paso-ir="1">Cambiar</button>');
 
       const suc = tipo === 'sucursal';
       const efectivo = $('input[name="metodo"][value="efectivo"]', dlgPago);
@@ -2506,6 +4521,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }, { signal });
     tCvv.addEventListener('input', () => { tCvv.value = soloDigitos(tCvv.value).slice(0, 4); pintarTarjeta(); }, { signal });
     tNom.addEventListener('input', pintarTarjeta, { signal });
+    tNum.addEventListener('focus', () => $('#tarjeta-vista').classList.add('foco-num'), { signal });
+    tNum.addEventListener('blur',  () => $('#tarjeta-vista').classList.remove('foco-num'), { signal });
+    tNom.addEventListener('focus', () => $('#tarjeta-vista').classList.add('foco-nombre'), { signal });
+    tNom.addEventListener('blur',  () => $('#tarjeta-vista').classList.remove('foco-nombre'), { signal });
+    tVen.addEventListener('focus', () => $('#tarjeta-vista').classList.add('foco-venc'), { signal });
+    tVen.addEventListener('blur',  () => $('#tarjeta-vista').classList.remove('foco-venc'), { signal });
     tCvv.addEventListener('focus', () => $('#tarjeta-vista').classList.add('volteada'), { signal });
     tCvv.addEventListener('blur',  () => $('#tarjeta-vista').classList.remove('volteada'), { signal });
 
@@ -2546,41 +4567,50 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       $('#listo-t').textContent = `¡Gracias, ${primerNombre(ent.nombre)}!`;
       $('#listo-folio').textContent = folio;
 
+      const svgSaldoListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5" stroke-width="1.9"/><path d="M16 10h6v4h-6a2 2 0 0 1 0-4z" stroke-width="1.9"/></svg>`;
+      const svgTarjetaListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5" stroke-width="1.9"/><line x1="2" y1="10" x2="22" y2="10" stroke-width="1.9"/></svg>`;
+      const svgEfectivoListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2" stroke-width="1.9"/><circle cx="12" cy="12" r="2.6" stroke-width="1.9"/></svg>`;
+      const svgPlusListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" stroke-width="1.9" stroke-linejoin="round"/></svg>`;
+      const svgTiendaListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 11.5V20h14v-8.5" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const svgCamionListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4" width="14" height="11" rx="2" stroke-width="1.9" stroke-linejoin="round"/><path d="M15 8h4l3 3.5V15h-7V8z" stroke-width="1.9" stroke-linejoin="round"/><circle cx="6" cy="18" r="2.2" stroke-width="1.9"/><circle cx="18.5" cy="18" r="2.2" stroke-width="1.9"/></svg>`;
+      const svgRelojListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-width="1.9"/><path d="M12 7.5v4.8l3 1.8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const svgRayoListo = `<svg class="listo__det-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" stroke-width="1.9" stroke-linejoin="round"/></svg>`;
+
       const mFinal = metodoFinal || metodo;
       let pagoHtml = '';
       if (mFinal === 'saldo_a_favor') {
-        pagoHtml = `<p><span aria-hidden="true">💰</span><span>Cubriste el total de tu pedido usando <b>${dinero(c.saldoAplicado)}</b> de tu <b>Saldo a Favor</b>.</span></p>`;
+        pagoHtml = `<p><span class="listo__det-badge" aria-hidden="true">${svgSaldoListo}</span><span>Cubriste el total de tu pedido usando <b>${dinero(c.saldoAplicado)}</b> de tu <b>Saldo a Favor</b>.</span></p>`;
       } else if (mFinal === 'tarjeta'){
-        pagoHtml = `<p><span aria-hidden="true">💳</span><span>Cobramos <b>${dinero(c.aPagar)}</b> a tu ${escapar(NOMBRE_MARCA[marca] || 'tarjeta')}${ultimos ? ` terminación <b>${escapar(ultimos)}</b>` : ''}.</span></p>`;
+        pagoHtml = `<p><span class="listo__det-badge" aria-hidden="true">${svgTarjetaListo}</span><span>Cobramos <b>${dinero(c.aPagar)}</b> a tu ${escapar(NOMBRE_MARCA[marca] || 'tarjeta')}${ultimos ? ` terminación <b>${escapar(ultimos)}</b>` : ''}.</span></p>`;
       } else if (mFinal === 'spei'){
         pagoHtml = `<div class="spei">
           <p class="spei__t">Transfiere <b>${dinero(c.aPagar)}</b> en las próximas 24 horas:</p>
           <dl>
             <div><dt>Banco</dt><dd>${escapar(DATOS_SPEI.banco)}</dd></div>
             <div><dt>CLABE</dt><dd><span id="spei-clabe">${escapar(DATOS_SPEI.clabe)}</span>
-              <button type="button" class="link" id="copiar-clabe">Copiar</button></dd></div>
+              <button type="button" class="pago__cambiar-btn" id="copiar-clabe">Copiar</button></dd></div>
             <div><dt>Beneficiario</dt><dd>${escapar(DATOS_SPEI.beneficiario)}</dd></div>
             <div><dt>Concepto</dt><dd>${escapar(folio)}</dd></div>
           </dl></div>`;
       } else {
-        pagoHtml = `<p><span aria-hidden="true">💵</span><span>Pagas <b>${dinero(c.aPagar)}</b> en efectivo al recoger en la sucursal.</span></p>`;
+        pagoHtml = `<p><span class="listo__det-badge" aria-hidden="true">${svgEfectivoListo}</span><span>Pagas <b>${dinero(c.aPagar)}</b> en efectivo al recoger en la sucursal.</span></p>`;
       }
 
       const saldoParcialHtml = c.saldoAplicado > 0 && mFinal !== 'saldo_a_favor'
-        ? `<p><span aria-hidden="true">💰</span><span>Se descontaron <b>${dinero(c.saldoAplicado)}</b> de tu Saldo a Favor.</span></p>`
+        ? `<p><span class="listo__det-badge" aria-hidden="true">${svgSaldoListo}</span><span>Se descontaron <b>${dinero(c.saldoAplicado)}</b> de tu Saldo a Favor.</span></p>`
         : '';
 
       const plusNuevoHtml = subioAPlus
-        ? `<p><span aria-hidden="true">⭐</span><span><b>¡Felicidades! Alcanzaste el nivel Miembro Plus.</b> Consulta tu tarjeta digital y beneficios en <a href="#/cuenta/plus" class="link">Candy Plus</a>.</span></p>`
+        ? `<p><span class="listo__det-badge listo__det-badge--plus" aria-hidden="true">${svgPlusListo}</span><span><b>¡Felicidades! Alcanzaste el nivel Miembro Plus.</b> Consulta tu tarjeta digital y beneficios en <a href="#/cuenta/plus" class="link">Candy Plus</a>.</span></p>`
         : '';
 
       const entregaHtml = ent.tipo === 'sucursal'
-        ? `<p><span aria-hidden="true">🏪</span><span>Recógelo en la sucursal <b>${escapar(ent.sucursal)}</b> presentando tu código de entrega <b>${escapar(codigo_qr)}</b> (también disponible en <a href="#/cuenta/pedidos" class="link">Mis Pedidos</a>).</span></p>`
-        : `<p><span aria-hidden="true">🚚</span><span>Lo llevamos a <b>${escapar(ent.calle)}, ${escapar(ent.colonia)}</b>.</span></p>`;
+        ? `<p><span class="listo__det-badge" aria-hidden="true">${svgTiendaListo}</span><span>Recógelo en la sucursal <b>${escapar(ent.sucursal)}</b> presentando tu código de entrega <b>${escapar(codigo_qr)}</b> (también disponible en <a href="#/cuenta/pedidos" class="link">Mis Pedidos</a>).</span></p>`
+        : `<p><span class="listo__det-badge" aria-hidden="true">${svgCamionListo}</span><span>Lo llevamos a <b>${escapar(ent.calle)}, ${escapar(ent.colonia)}</b>.</span></p>`;
 
       const corteHtml = turno_surtido === 'siguiente_dia'
-        ? `<p><span aria-hidden="true">🕓</span><span>Tu pedido entró después del corte de las <b>4:30 PM</b>, por lo que se surtirá a primera hora del <b>siguiente día hábil</b>.</span></p>`
-        : `<p><span aria-hidden="true">⚡</span><span>Tu pedido entró antes del corte de las <b>4:30 PM</b> y ya está en cola de surtido de hoy.</span></p>`;
+        ? `<p><span class="listo__det-badge" aria-hidden="true">${svgRelojListo}</span><span>Tu pedido entró después del corte de las <b>4:30 PM</b>, por lo que se surtirá a primera hora del <b>siguiente día hábil</b>.</span></p>`
+        : `<p><span class="listo__det-badge listo__det-badge--ok" aria-hidden="true">${svgRayoListo}</span><span>Tu pedido entró antes del corte de las <b>4:30 PM</b> y ya está en cola de surtido de hoy.</span></p>`;
 
       $('#listo-detalle').innerHTML = pagoHtml + saldoParcialHtml + plusNuevoHtml + entregaHtml + corteHtml +
         `<p class="listo__correo">Te mandamos la confirmación a <b>${escapar(ent.correo)}</b>.</p>`;
@@ -2769,9 +4799,16 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
         pintarBanners();
         pintarRubros();
+        pintarPieCategorias();
         pintarEstantes();
         pintarDulces();
         pintarCatalogo();
+        if (!signal.aborted) {
+          setDatosBusqueda({
+            productos: [...PRODUCTOS],
+            categorias: obtenerCategoriasDisponibles()
+          });
+        }
         pintarCarrito();
         pintarPinata();
         actualizarCorazonesEnDOM();
@@ -2807,20 +4844,32 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     const qsInicial = new URLSearchParams(window.location.search);
     const vistaCuentaInicial = qsInicial.get('cuenta');
-    const catInicial = qsInicial.get('cat');
+    const catInicial = qsInicial.get('categoria') || qsInicial.get('cat');
+    const marcaInicial = slugMarca(qsInicial.get('marca') || '');
     const qInicial = qsInicial.get('q');
     const ofertaInicial = qsInicial.get('oferta');
+    const nuevoInicial = qsInicial.get('nuevo');
     const abrirInicial = qsInicial.get('abrir');
 
     if (catInicial) filtro.cat = catInicial;
+    if (marcaInicial) filtro.marca = marcaInicial;
     if (qInicial) {
       filtro.texto = qInicial;
-      if ($('#q')) $('#q').value = qInicial;
     }
+    const timerHidratarBusqueda = setTimeout(() => {
+      if (signal.aborted) return;
+      setRecientesBusqueda(leerRecientesStorage());
+      setDatosBusqueda({
+        productos: [...PRODUCTOS],
+        categorias: obtenerCategoriasDisponibles()
+      });
+      if (qInicial) setQueryBusqueda(qInicial);
+    }, 0);
     if (ofertaInicial === '1') filtro.oferta = true;
+    if (nuevoInicial === '1') filtro.nuevo = true;
 
-    if (catInicial || qInicial || ofertaInicial || abrirInicial || vistaCuentaInicial) {
-      window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+    if (!esVistaExterna && (qsInicial.has('cat') || qInicial || ofertaInicial || nuevoInicial || abrirInicial || vistaCuentaInicial)) {
+      sincronizarUrlCategoria(filtro.cat, filtro.marca, false);
     }
 
     if (!usuario && (vistaCuentaInicial === 'entrar' || vistaCuentaInicial === 'crear')) {
@@ -2843,16 +4892,93 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     router();
     registrarVisitaUnica(supabase, usuario?.id_cliente || null);
 
+    try {
+      const transPendiente = sessionStorage.getItem('candy_nav_transicion');
+      if (transPendiente) sessionStorage.removeItem('candy_nav_transicion');
+      if (esVistaCandyPlus) {
+        dispararBarraProgresoCatnav();
+      } else if (!esVistaExterna && transPendiente === 'hacia-inicio') {
+        dispararBarraProgresoCatnav();
+        const vistaTiendaEl = $('#vista-tienda');
+        if (vistaTiendaEl) {
+          vistaTiendaEl.classList.remove('tienda--entrada-ruta');
+          void vistaTiendaEl.offsetWidth;
+          vistaTiendaEl.classList.add('tienda--entrada-ruta');
+          if (timerEntradaRutaRef.current) clearTimeout(timerEntradaRutaRef.current);
+          timerEntradaRutaRef.current = setTimeout(() => {
+            vistaTiendaEl.classList.remove('tienda--entrada-ruta');
+            timerEntradaRutaRef.current = null;
+          }, 320);
+        }
+      }
+    } catch (_) {}
+
+    let pasosObserver = null;
+    const listaPasos = $('.pasos__lista');
+    if (listaPasos) {
+      if (!quieto() && 'IntersectionObserver' in window) {
+        listaPasos.classList.add('pasos__lista--obs');
+        pasosObserver = new IntersectionObserver((entries) => {
+          entries.forEach(entry => {
+            if (entry.isIntersecting) {
+              listaPasos.classList.add('pasos__lista--visible');
+              pasosObserver?.disconnect();
+            }
+          });
+        }, { threshold: 0.16 });
+        pasosObserver.observe(listaPasos);
+      } else {
+        listaPasos.classList.add('pasos__lista--visible');
+      }
+    }
+
     sincronizarRef.current = sincronizarConSupabase;
     sincronizarConSupabase();
 
     return () => {
+      pasosObserver?.disconnect();
       clearInterval(bannerTimer);
       clearTimeout(busquedaTimer);
+      clearTimeout(timerHidratarBusqueda);
+      if (timerCerrarPago) clearTimeout(timerCerrarPago);
+      if (timerTransicionCatRef.current) {
+        clearTimeout(timerTransicionCatRef.current);
+        timerTransicionCatRef.current = null;
+      }
+      if (timerBarraProgresoRef.current) {
+        clearTimeout(timerBarraProgresoRef.current);
+        timerBarraProgresoRef.current = null;
+      }
+      if (timerScrollCatRef.current) {
+        clearTimeout(timerScrollCatRef.current);
+        timerScrollCatRef.current = null;
+      }
+      if (timerFavPopRef.current) {
+        clearTimeout(timerFavPopRef.current);
+        timerFavPopRef.current = null;
+      }
+      if (timerCartPopRef.current) {
+        clearTimeout(timerCartPopRef.current);
+        timerCartPopRef.current = null;
+      }
+      if (timerFailsafeNavRef.current) {
+        clearTimeout(timerFailsafeNavRef.current);
+        timerFailsafeNavRef.current = null;
+      }
+      if (timerEntradaRutaRef.current) {
+        clearTimeout(timerEntradaRutaRef.current);
+        timerEntradaRutaRef.current = null;
+      }
+      redirigiendoPlusRef.current = false;
+      actualizarNavRef.current = null;
+      timersAgregarTarjeta.forEach(({ timer }) => clearTimeout(timer));
+      timersAgregarTarjeta.clear();
+      timersEliminarItem.forEach(t => clearTimeout(t));
+      timersEliminarItem.clear();
       ac.abort();
       sincronizarRef.current = null;
     };
-  }, []);
+  }, [esVistaCandyPlus, esVistaCuenta, esVistaExterna]);
 
   useEffect(() => {
     const supabase = createClient();
@@ -2912,37 +5038,419 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       {/* ENCABEZADO */}
       <header className="head">
         <div className="head__in">
-          <a
-            href="#/"
+          <Link
+            href="/"
             className="logo"
+            data-ir-inicio="1"
             aria-label="Dulcerías Candy, inicio"
-            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            title="Ir al inicio"
           >
             <img
               src="/img/LOGO%20CANDY.png"
               alt="Dulcerías Candy"
               onError={(e) => { e.currentTarget.src = '/img/ICONO.png'; }}
             />
-          </a>
+          </Link>
 
           <div className="buscador">
-            <form className="buscador__caja" id="form-busqueda" role="search">
+            <form
+              className="buscador__caja"
+              id="form-busqueda"
+              role="search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                confirmarBusquedaReact(queryBusqueda);
+              }}
+            >
               <label className="sr" htmlFor="q">Buscar productos</label>
               <input
+                ref={inputBusquedaRef}
                 type="search"
                 id="q"
+                value={queryBusqueda}
+                onChange={handleInputBusquedaChange}
+                onFocus={abrirSugReact}
+                onKeyDown={handleKeyDownBusqueda}
                 placeholder="Buscar gomitas, chocolates, mazapán, piñatas…"
                 autoComplete="off"
                 role="combobox"
-                aria-expanded="false"
+                aria-expanded={sugAbierto}
                 aria-controls="sugerencias"
                 aria-autocomplete="list"
+                aria-activedescendant={
+                  sugAbierto && sugIndiceActivo >= 0 && resultadoSugerencias.opcionesTeclado[sugIndiceActivo]
+                    ? resultadoSugerencias.opcionesTeclado[sugIndiceActivo].id
+                    : undefined
+                }
               />
+              <button
+                type="button"
+                className={`buscador__limpiar${queryBusqueda.length > 0 ? ' visible' : ''}`}
+                id="btn-limpiar-q"
+                aria-label="Limpiar búsqueda"
+                aria-hidden={queryBusqueda.length === 0}
+                tabIndex={queryBusqueda.length > 0 ? 0 : -1}
+                onClick={handleLimpiarBusquedaReact}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.2" strokeLinecap="round" />
+                  <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.2" strokeLinecap="round" />
+                </svg>
+              </button>
               <button type="submit" className="buscador__btn" aria-label="Buscar">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2a8 8 0 105.3 14l5.4 5.4 1.4-1.4-5.4-5.4A8 8 0 0010 2zm0 2a6 6 0 110 12 6 6 0 010-12z"/></svg>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6.8" strokeWidth="2.2" />
+                  <path d="M16.2 16.2L20.5 20.5" strokeWidth="2.2" strokeLinecap="round" />
+                </svg>
               </button>
             </form>
-            <div className="sug" id="sugerencias" role="listbox" aria-label="Sugerencias"></div>
+            <div
+              ref={sugPanelRef}
+              className={`sug${sugAbierto ? ' on' : ''}`}
+              id="sugerencias"
+              role="listbox"
+              aria-label="Sugerencias de búsqueda"
+            >
+              <div
+                key={
+                  resultadoSugerencias.modo === 'vacio'
+                    ? 'vacio'
+                    : resultadoSugerencias.productosTop.length > 0 || resultadoSugerencias.facetas.length > 0
+                      ? 'resultados'
+                      : 'sin-resultados'
+                }
+                className="sug__body"
+              >
+              {resultadoSugerencias.modo === 'vacio' ? (
+                <>
+                  {resultadoSugerencias.recientes.length > 0 && (
+                    <div className="sug__sec">
+                      <div className="sug__head">
+                        <p className="sug__t">Búsquedas recientes</p>
+                        <button
+                          type="button"
+                          className="sug__borrar-todo"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            borrarTodosRecientesReact();
+                            inputBusquedaRef.current?.focus({ preventScroll: true });
+                          }}
+                        >
+                          Borrar todo
+                        </button>
+                      </div>
+                      <div className="sug__rec-lista">
+                        {resultadoSugerencias.recientes.map((rec, idx) => {
+                          const optId = `sug-opt-rec-${idx}`;
+                          const optIdx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === optId);
+                          const activo = optIdx >= 0 && sugIndiceActivo === optIdx;
+                          return (
+                            <div
+                              key={optId}
+                              className={`sug__rec-row${activo ? ' on' : ''}`}
+                              onMouseEnter={() => setSugIndiceActivo(optIdx)}
+                            >
+                              <button
+                                id={optId}
+                                type="button"
+                                role="option"
+                                aria-selected={activo}
+                                className="sug__rec-btn"
+                                onClick={() => confirmarBusquedaReact(rec)}
+                              >
+                                <svg className="sug__rec-ico" viewBox="0 0 24 24" aria-hidden="true">
+                                  <circle cx="12" cy="12" r="9" strokeWidth="1.85" />
+                                  <path d="M12 7.5v4.8l3 1.8" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" />
+                                </svg>
+                                <span>{rec}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="sug__rec-del"
+                                aria-label={`Eliminar ${rec} de búsquedas recientes`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  eliminarRecienteReact(normalizarTexto(rec));
+                                  inputBusquedaRef.current?.focus({ preventScroll: true });
+                                }}
+                              >
+                                <svg viewBox="0 0 24 24" aria-hidden="true">
+                                  <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                                  <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                                </svg>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {resultadoSugerencias.frecuentes.length > 0 && (
+                    <div className="sug__sec">
+                      <div className="sug__head">
+                        <p className="sug__t">Búsquedas frecuentes</p>
+                      </div>
+                      <div className="sug__chips">
+                        {resultadoSugerencias.frecuentes.map((frec, idx) => {
+                          const optId = `sug-opt-frec-${idx}`;
+                          const optIdx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === optId);
+                          const activo = optIdx >= 0 && sugIndiceActivo === optIdx;
+                          return (
+                            <button
+                              key={optId}
+                              id={optId}
+                              type="button"
+                              role="option"
+                              aria-selected={activo}
+                              className={`sug__chip${activo ? ' on' : ''}`}
+                              onMouseEnter={() => setSugIndiceActivo(optIdx)}
+                              onClick={() => confirmarBusquedaReact(frec)}
+                            >
+                              <svg className="sug__chip-ico" viewBox="0 0 24 24" aria-hidden="true">
+                                <circle cx="11" cy="11" r="6.5" strokeWidth="2" />
+                                <path d="M16 16l4 4" strokeWidth="2" strokeLinecap="round" />
+                              </svg>
+                              <span>{frec}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  {resultadoSugerencias.sugerencia && resultadoSugerencias.total > 0 && (
+                    <div className="sug__didyoumean">
+                      <svg className="sug__didyoumean-ico" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M19 16l.85 2.15L22 19l-2.15.85L19 22l-.85-2.15L16 19l2.15-.85L19 16z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      <span className="sug__didyoumean-txt">
+                        ¿Quisiste decir{' '}
+                        <button
+                          id="sug-opt-dym"
+                          type="button"
+                          role="option"
+                          aria-selected={
+                            resultadoSugerencias.opcionesTeclado[sugIndiceActivo]?.id === 'sug-opt-dym'
+                          }
+                          className={`sug__didyoumean-btn${
+                            resultadoSugerencias.opcionesTeclado[sugIndiceActivo]?.id === 'sug-opt-dym' ? ' on' : ''
+                          }`}
+                          onMouseEnter={() => {
+                            const idx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === 'sug-opt-dym');
+                            if (idx >= 0) setSugIndiceActivo(idx);
+                          }}
+                          onClick={() => aplicarSugerenciaBorradorReact(resultadoSugerencias.sugerencia)}
+                        >
+                          {resultadoSugerencias.sugerencia}
+                        </button>
+                        ?
+                      </span>
+                    </div>
+                  )}
+
+                  {resultadoSugerencias.facetas.length > 0 && (
+                    <div className="sug__sec">
+                      <div className="sug__head">
+                        <p className="sug__t">Categorías y marcas</p>
+                      </div>
+                      <div className="sug__facetas">
+                        {resultadoSugerencias.facetas.map((fac, idx) => {
+                          const optId = `sug-opt-fac-${idx}`;
+                          const optIdx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === optId);
+                          const activo = optIdx >= 0 && sugIndiceActivo === optIdx;
+                          return (
+                            <button
+                              key={`${fac.tipo}-${fac.id}`}
+                              id={optId}
+                              type="button"
+                              role="option"
+                              aria-selected={activo}
+                              className={`sug__faceta${activo ? ' on' : ''}`}
+                              onMouseEnter={() => setSugIndiceActivo(optIdx)}
+                              onClick={() => seleccionarFacetaSugReact(fac)}
+                            >
+                              <span
+                                className="sug__faceta-dot"
+                                style={{ backgroundColor: fac.color }}
+                                aria-hidden="true"
+                              />
+                              <span className="sug__faceta-nom">{fac.nombre}</span>
+                              <span className="sug__faceta-tipo">
+                                {fac.tipo === 'categoria' ? 'Categoría' : 'Marca'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {resultadoSugerencias.productosTop.length > 0 ? (
+                    <div className="sug__sec">
+                      <div className="sug__head">
+                        <p className="sug__t">Productos sugeridos</p>
+                      </div>
+                      <div className="sug__lista">
+                        {resultadoSugerencias.productosTop.map((p, idx) => {
+                          const optId = `sug-opt-prod-${idx}`;
+                          const optIdx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === optId);
+                          const activo = optIdx >= 0 && sugIndiceActivo === optIdx;
+                          const agotado = p.stock !== undefined && p.stock <= 0;
+                          const tieneRebaja = !agotado && Boolean(p.antes && p.antes > p.precio);
+                          const meta = [p.marca || resultadoSugerencias.obtenerNombreCat(p.cat), p.unidad]
+                            .filter(Boolean)
+                            .join(' · ');
+                          return (
+                            <button
+                              key={p.id}
+                              id={optId}
+                              type="button"
+                              role="option"
+                              aria-selected={activo}
+                              className={`sug__it${activo ? ' on' : ''}`}
+                              onMouseEnter={() => setSugIndiceActivo(optIdx)}
+                              onClick={() => seleccionarProductoSugReact(p)}
+                            >
+                              <span className="sug__thumb">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={resolverImgBusqueda(p, datosBusqueda.categorias)}
+                                  alt=""
+                                  loading="lazy"
+                                  onError={(e) => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                />
+                              </span>
+                              <span className="sug__it-info">
+                                <span className="sug__n">
+                                  {segmentarResaltado(p.nombre, resultadoSugerencias.qTrim).map((seg, sIdx) =>
+                                    seg.resaltado ? (
+                                      <mark key={sIdx} className="sug__hl">{seg.texto}</mark>
+                                    ) : (
+                                      <span key={sIdx}>{seg.texto}</span>
+                                    )
+                                  )}
+                                </span>
+                                <span className="sug__c">{meta}</span>
+                              </span>
+                              <span className="sug__it-der">
+                                <span className="sug__p">{formatearPrecioBusqueda(p.precio)}</span>
+                                {agotado ? (
+                                  <span className="sug__badge sug__badge--agotado">Agotado</span>
+                                ) : tieneRebaja ? (
+                                  <span className="sug__badge sug__badge--off">Rebaja</span>
+                                ) : null}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="sug__pie">
+                        <button
+                          id="sug-opt-ver-todos"
+                          type="button"
+                          role="option"
+                          aria-selected={
+                            resultadoSugerencias.opcionesTeclado[sugIndiceActivo]?.id === 'sug-opt-ver-todos'
+                          }
+                          className={`sug__ver-todos${
+                            resultadoSugerencias.opcionesTeclado[sugIndiceActivo]?.id === 'sug-opt-ver-todos' ? ' on' : ''
+                          }`}
+                          onMouseEnter={() => {
+                            const idx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === 'sug-opt-ver-todos');
+                            if (idx >= 0) setSugIndiceActivo(idx);
+                          }}
+                          onClick={() => confirmarBusquedaReact(resultadoSugerencias.qTrim)}
+                        >
+                          <span className="sug__ver-txt">
+                            {resultadoSugerencias.total === 1 ? (
+                              <>Ver <strong>1</strong> resultado para «<strong>{resultadoSugerencias.qTrim}</strong>»</>
+                            ) : (
+                              <>Ver los <strong>{resultadoSugerencias.total}</strong> resultados para «<strong>{resultadoSugerencias.qTrim}</strong>»</>
+                            )}
+                          </span>
+                          <svg className="sug__ver-ico" viewBox="0 0 24 24" aria-hidden="true">
+                            <polyline points="9 18 15 12 9 6" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="sug__sec">
+                      <p className="sug__nada">
+                        No encontramos resultados para “{resultadoSugerencias.qTrim}”. Prueba revisando la ortografía o elige una búsqueda frecuente.
+                      </p>
+                      {resultadoSugerencias.sugerencia && (
+                        <div className="sug__didyoumean sug__didyoumean--vacio">
+                          <svg className="sug__didyoumean-ico" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="M19 16l.85 2.15L22 19l-2.15.85L19 22l-.85-2.15L16 19l2.15-.85L19 16z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          <span className="sug__didyoumean-txt">
+                            ¿Quisiste decir{' '}
+                            <button
+                              id="sug-opt-dym"
+                              type="button"
+                              role="option"
+                              aria-selected={
+                                resultadoSugerencias.opcionesTeclado[sugIndiceActivo]?.id === 'sug-opt-dym'
+                              }
+                              className={`sug__didyoumean-btn${
+                                resultadoSugerencias.opcionesTeclado[sugIndiceActivo]?.id === 'sug-opt-dym' ? ' on' : ''
+                              }`}
+                              onMouseEnter={() => {
+                                const idx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === 'sug-opt-dym');
+                                if (idx >= 0) setSugIndiceActivo(idx);
+                              }}
+                              onClick={() => aplicarSugerenciaBorradorReact(resultadoSugerencias.sugerencia)}
+                            >
+                              {resultadoSugerencias.sugerencia}
+                            </button>
+                            ?
+                          </span>
+                        </div>
+                      )}
+                      {resultadoSugerencias.frecuentes.length > 0 && (
+                        <div className="sug__sec">
+                          <div className="sug__head">
+                            <p className="sug__t">Búsquedas frecuentes</p>
+                          </div>
+                          <div className="sug__chips">
+                            {resultadoSugerencias.frecuentes.map((frec, idx) => {
+                              const optId = `sug-opt-frec-${idx}`;
+                              const optIdx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === optId);
+                              const activo = optIdx >= 0 && sugIndiceActivo === optIdx;
+                              return (
+                                <button
+                                  key={optId}
+                                  id={optId}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={activo}
+                                  className={`sug__chip${activo ? ' on' : ''}`}
+                                  onMouseEnter={() => setSugIndiceActivo(optIdx)}
+                                  onClick={() => confirmarBusquedaReact(frec)}
+                                >
+                                  <svg className="sug__chip-ico" viewBox="0 0 24 24" aria-hidden="true">
+                                    <circle cx="11" cy="11" r="6.5" strokeWidth="2" />
+                                    <path d="M16 16l4 4" strokeWidth="2" strokeLinecap="round" />
+                                  </svg>
+                                  <span>{frec}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+              </div>
+            </div>
           </div>
 
           <div className="head__acc">
@@ -3019,12 +5527,18 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               </div>
             </div>
 
-            <button className="acc acc--cart" id="abrir-carrito">
+            <button
+              type="button"
+              className="acc acc--cart"
+              id="abrir-carrito"
+              aria-label="Mi carrito"
+              title="Mi carrito"
+            >
               <span className="acc__ico" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><path d="M7 4h-3v2h2l2.6 8.6a2 2 0 001.9 1.4h7.4a2 2 0 001.9-1.4L22 8H7.3L7 4zm2.5 15a1.5 1.5 0 100 3 1.5 1.5 0 000-3zm8 0a1.5 1.5 0 100 3 1.5 1.5 0 000-3z"/></svg>
                 <b className="acc__n" id="cart-n">0</b>
               </span>
-              <span className="acc__txt"><small>Mi pedido</small><b id="cart-total-head">$0.00</b></span>
+              <span className="acc__txt"><small>Mi carrito</small><b id="cart-total-head">$0.00</b></span>
             </button>
 
             <button className="burger" id="burger" aria-label="Abrir menú" aria-expanded="false" aria-controls="catnav">
@@ -3035,11 +5549,40 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       </header>
 
       <nav className="catnav" id="catnav" aria-label="Categorías">
-        <div className="catnav__in" id="catnav-links"></div>
+        <div className="catnav__wrap">
+          <div className="catnav__dd-wrap">
+            <button
+              type="button"
+              className="catnav__trigger"
+              id="catnav-dd-btn"
+              aria-expanded="false"
+              aria-haspopup="menu"
+              aria-controls="catnav-dd-panel"
+            >
+              <svg className="catnav__trigger-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                <rect x="14" y="14" width="7" height="7" rx="1.5" />
+              </svg>
+              <span>Categorías</span>
+              <svg className="catnav__trigger-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+
+            <div className="catnav__dd" id="catnav-dd-panel" role="menu" aria-label="Todas las categorías"></div>
+          </div>
+
+          <span className="catnav__sep" aria-hidden="true"></span>
+          <div className="catnav__in" id="catnav-links"></div>
+        </div>
+        <div className="catnav__progreso" id="catnav-progreso" aria-hidden="true"><span></span></div>
       </nav>
+      <div className="catnav__overlay" id="catnav-overlay" aria-hidden="true"></div>
 
       <main id="principal">
-        <div id="vista-tienda">
+        <div id="vista-tienda" hidden={esVistaExterna}>
           <section className="portada" aria-label="Promociones">
             <div className="banners">
               <div className="banners__viewport" id="banners"></div>
@@ -3058,7 +5601,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <section className="estante" aria-labelledby="e1">
               <div className="estante__head">
                 <h2 id="e1">Los más vendidos</h2>
-                <button className="link" data-ir-cat="todos">Ver todo</button>
+                <button type="button" className="accion-vertodo accion-vertodo--der" data-ir-cat="todos">
+                  <span>Ver todo</span>
+                  <svg className="accion-vertodo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
               </div>
               <div className="estante__wrap">
                 <button className="estante__nav estante__nav--prev" data-scroll="e-top" data-dir="-1" aria-label="Anterior">‹</button>
@@ -3071,35 +5619,71 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           <div className="banda banda--lavanda">
             <section className="pasos" id="como-comprar">
               <div className="centrado">
-                <p className="antetitulo"><span aria-hidden="true">🛍️</span> Sin complicaciones</p><br />
+                <p className="antetitulo">
+                  <svg className="antetitulo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" /><line x1="3" y1="6" x2="21" y2="6" /><path d="M16 10a4 4 0 0 1-8 0" />
+                  </svg>
+                  <span>Sin complicaciones</span>
+                </p><br />
                 <h2 className="titulo">Comprar aquí es fácil</h2>
                 <p className="subtitulo">Cuatro pasos y tu pedido queda pagado y apartado.</p>
               </div>
               <ol className="pasos__lista">
                 <li className="paso" data-n="1" style={{ '--c': '#EC008C' }}>
-                  <span className="paso__n">1</span><span className="paso__ico" aria-hidden="true">🔎</span>
-                  <h3>Busca lo que necesitas</h3><p>Usa el buscador de arriba o filtra por categoría y precio.</p>
+                  <span className="paso__n">Paso 01</span>
+                  <span className="paso__ico" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                  </span>
+                  <h3>Busca lo que necesitas</h3>
+                  <p>Explora desde Categorías por producto o marca, o usa el buscador de arriba.</p>
                 </li>
                 <li className="paso" data-n="2" style={{ '--c': '#0085CA' }}>
-                  <span className="paso__n">2</span><span className="paso__ico" aria-hidden="true">🛒</span>
-                  <h3>Agrégalo a tu pedido</h3><p>Ajusta cantidades. Desde 5 piezas del mismo producto baja 5%.</p>
+                  <span className="paso__n">Paso 02</span>
+                  <span className="paso__ico" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="9" cy="21" r="1" /><circle cx="20" cy="21" r="1" /><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+                    </svg>
+                  </span>
+                  <h3>Agrégalo a tu carrito</h3>
+                  <p>Ajusta cantidades. Desde 5 piezas del mismo producto baja 5%.</p>
                 </li>
                 <li className="paso" data-n="3" style={{ '--c': '#00A650' }}>
-                  <span className="paso__n">3</span><span className="paso__ico" aria-hidden="true">💳</span>
-                  <h3>Paga seguro</h3><p>Con tarjeta de crédito o débito, transferencia SPEI o efectivo al recoger.</p>
+                  <span className="paso__n">Paso 03</span>
+                  <span className="paso__ico" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" />
+                    </svg>
+                  </span>
+                  <h3>Paga seguro</h3>
+                  <p>Con tarjeta de crédito o débito, transferencia SPEI o efectivo al recoger.</p>
                 </li>
                 <li className="paso" data-n="4" style={{ '--c': '#F7941D' }}>
-                  <span className="paso__n">4</span><span className="paso__ico" aria-hidden="true">📦</span>
-                  <h3>Recibe o recoge</h3><p>Te lo llevamos a casa en Puebla o lo recoges en cualquiera de nuestras 8 sucursales de entrega.</p>
+                  <span className="paso__n">Paso 04</span>
+                  <span className="paso__ico" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><polyline points="3.27 6.96 12 12.01 20.73 6.96" /><line x1="12" y1="22.08" x2="12" y2="12" />
+                    </svg>
+                  </span>
+                  <h3>Recibe o recoge</h3>
+                  <p>Te lo llevamos a casa en Puebla o lo recoges en cualquiera de nuestras 8 sucursales de entrega.</p>
                 </li>
               </ol>
             </section>
 
+            <div className="sep-seccion" aria-hidden="true"></div>
+
             <section className="rubros">
               <div className="centrado">
-                <p className="antetitulo"><span aria-hidden="true">🍭</span> Elige tu antojo</p><br />
+                <p className="antetitulo">
+                  <svg className="antetitulo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
+                  </svg>
+                  <span>Elige tu antojo</span>
+                </p><br />
                 <h2 className="titulo">Compra por categoría</h2>
-                <p className="subtitulo">Toca una categoría y el catálogo de abajo se filtra solo.</p>
+                <p className="subtitulo">Toca una categoría para explorar sus productos al instante.</p>
               </div>
               <div className="rubros__in" id="rubros"></div>
             </section>
@@ -3107,41 +5691,93 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
           <div className="banda banda--blanca">
             <section className="tienda" id="catalogo">
-              <nav className="migas" aria-label="Ubicación">
-                <a href="#/">Inicio</a><span aria-hidden="true">›</span><span id="migas-cat">Todos los productos</span>
+              <nav className="migas" id="migas-catalogo" aria-label="Ubicación">
+                <a href="#/" data-ir-cat="todos">Inicio</a><span aria-hidden="true">›</span><span id="migas-cat">Todos los productos</span>
               </nav>
 
+              <div className="cat-cab" id="cat-cabecera"></div>
+
               <div className="tienda__grid">
-                <aside className="filtros" id="filtros">
-                  <button className="filtros__cerrar" id="filtros-cerrar" aria-label="Cerrar filtros">✕</button>
-                  <div className="fbloque"><h3>Categorías</h3><ul id="f-cats"></ul></div>
-                  <div className="fbloque"><h3>Precio</h3><ul id="f-precio"></ul></div>
-                  <div className="fbloque">
-                    <h3>Opciones</h3>
-                    <label className="fcheck"><input type="checkbox" id="f-oferta" /><span>Solo con descuento</span></label>
-                    <label className="fcheck"><input type="checkbox" id="f-nuevo" /><span>Solo novedades</span></label>
+                <aside className="filtros" id="filtros" aria-label="Filtros de productos">
+                  <button type="button" className="filtros__cerrar" id="filtros-cerrar" aria-label="Cerrar filtros">✕</button>
+                  <div className="filtros__head">
+                    <svg className="filtros__head-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <line x1="4" y1="6" x2="20" y2="6" />
+                      <line x1="7" y1="12" x2="17" y2="12" />
+                      <line x1="10" y1="18" x2="14" y2="18" />
+                    </svg>
+                    <span>Filtros</span>
                   </div>
-                  <button className="btn btn--fantasma btn--bloque" id="f-limpiar">Limpiar filtros</button>
+                  <div className="fbloque"><h3>Precio</h3><ul id="f-precio"></ul></div>
+                  <div className="fbloque fbloque--ultimo">
+                    <h3>Opciones</h3>
+                    <label className="fcheck">
+                      <input type="checkbox" className="fcheck__inp" id="f-oferta" />
+                      <span className="fcheck__box" aria-hidden="true">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      </span>
+                      <span className="fcheck__txt">Solo con descuento</span>
+                    </label>
+                    <label className="fcheck">
+                      <input type="checkbox" className="fcheck__inp" id="f-nuevo" />
+                      <span className="fcheck__box" aria-hidden="true">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      </span>
+                      <span className="fcheck__txt">Solo novedades</span>
+                    </label>
+                  </div>
+                  <button type="button" className="filtros__limpiar" id="f-limpiar" hidden>Limpiar filtros</button>
                 </aside>
 
                 <div className="resultados">
                   <div className="barra">
                     <p className="barra__n" id="conteo" role="status"></p>
                     <div className="barra__acc">
-                      <button className="btn btn--fantasma btn--sm" id="abrir-filtros">Filtros</button>
-                      <label className="orden">
-                        <span className="sr">Ordenar por</span>
-                        <select id="orden">
-                          <option value="relevancia">Más relevantes</option>
-                          <option value="menor">Menor precio</option>
-                          <option value="mayor">Mayor precio</option>
-                          <option value="nombre">Nombre A-Z</option>
-                        </select>
-                      </label>
+                      <button type="button" className="btn btn--fantasma btn--sm" id="abrir-filtros">Filtros</button>
+                      <div className="orden-dd" id="orden-wrap">
+                        <button
+                          type="button"
+                          className="orden-dd__btn"
+                          id="orden-btn"
+                          aria-haspopup="listbox"
+                          aria-expanded="false"
+                          aria-controls="orden-menu"
+                        >
+                          <span className="sr">Ordenar por:</span>
+                          <span id="orden-lbl">Más relevantes</span>
+                          <svg className="orden-dd__chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </button>
+                        <div className="orden-dd__menu" id="orden-menu" role="listbox" aria-label="Ordenar por">
+                          {[
+                            { value: 'relevancia', label: 'Más relevantes' },
+                            { value: 'menor', label: 'Menor precio' },
+                            { value: 'mayor', label: 'Mayor precio' },
+                            { value: 'nombre', label: 'Nombre A-Z' }
+                          ].map(op => (
+                            <button
+                              key={op.value}
+                              type="button"
+                              className="orden-dd__opt"
+                              role="option"
+                              tabIndex={-1}
+                              data-orden={op.value}
+                              aria-selected={op.value === 'relevancia' ? 'true' : 'false'}
+                            >
+                              <span>{op.label}</span>
+                              <svg className="orden-dd__chk" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <polyline points="20 6 9 17 4 12" />
+                              </svg>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
                   <div className="chips" id="chips-activos"></div>
+                  <div className="busqueda-pista" id="busqueda-pista" hidden></div>
                   <div className="rejilla" id="rejilla"></div>
 
                   <div className="vacio" id="vacio" hidden>
@@ -3159,7 +5795,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <section className="estante" aria-labelledby="e2">
               <div className="estante__head">
                 <h2 id="e2">Con descuento esta semana</h2>
-                <button className="link" data-ir-oferta="1">Ver todo</button>
+                <button type="button" className="accion-vertodo accion-vertodo--der" data-ir-oferta="1">
+                  <span>Ver todo</span>
+                  <svg className="accion-vertodo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
               </div>
               <div className="estante__wrap">
                 <button className="estante__nav estante__nav--prev" data-scroll="e-off" data-dir="-1" aria-label="Anterior">‹</button>
@@ -3171,38 +5812,75 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
           {/* BANDA MENTA: PIÑATA + AGUINALDOS + GARANTÍAS + SUCURSALES + FAQ */}
           <div className="banda banda--menta">
+            <div className="sep-seccion sep-seccion--top" aria-hidden="true"></div>
+
             <section className="pinata" id="pinata">
+              <div className="pinata__head">
+                <span className="pinata__head-ico" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2z" />
+                  </svg>
+                </span>
+                <h2 className="pinata__head-t">Arma tu piñata y aguinaldos</h2>
+              </div>
+
               <div className="pinata__in">
-                <div className="pinata__lado">
+                <div className="pinata__lado pinata__lado--ctrl">
                   <p className="etiqueta">Herramienta gratis</p>
 
                   <div className="modos" role="group" aria-label="¿Qué quieres llenar?">
-                    <button type="button" className="modo" data-modo="pinata" aria-pressed="true"><span aria-hidden="true">🪅</span> Piñata</button>
-                    <button type="button" className="modo" data-modo="bolsa" aria-pressed="false"><span aria-hidden="true">🎁</span> Aguinaldos</button>
+                    <button type="button" className="modo" data-modo="pinata" aria-pressed="true">
+                      <svg className="modo__ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                      <span>Piñata</span>
+                    </button>
+                    <button type="button" className="modo" data-modo="bolsa" aria-pressed="false">
+                      <svg className="modo__ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <polyline points="20 12 20 22 4 22 4 12" />
+                        <rect x="2" y="7" width="20" height="5" />
+                        <line x1="12" y1="22" x2="12" y2="7" />
+                        <path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" />
+                        <path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" />
+                      </svg>
+                      <span>Aguinaldos</span>
+                    </button>
                   </div>
 
-                  <h2 id="pinata-titulo">Llena tu piñata</h2>
+                  <h3 className="pinata__subt" id="pinata-titulo">Llena tu piñata</h3>
                   <p className="pinata__txt" id="pinata-txt">
                     Toca dulces y míralos caer dentro. Cuando quedes conforme, pásalo a tu pedido o cómpralo de una vez.
                   </p>
 
                   <div className="pinata__escena">
                     <img
-                      src="/img/PI%C3%91ATA.png"
+                      src="/img/pinata.png"
                       alt="Piñata de estrella"
                       id="pinata-img"
                       className="pinata__obj"
                       width="220"
                       height="220"
                       onError={(e) => {
-                        const paso = Number(e.currentTarget.dataset.fallback || 0);
-                        const respaldos = ['/img/pinata.png', '/img/Fiesta.png', '/img/ICONO.png'];
-                        if (paso < respaldos.length) {
-                          e.currentTarget.dataset.fallback = String(paso + 1);
-                          e.currentTarget.src = respaldos[paso];
-                        }
+                        e.currentTarget.dataset.roto = '1';
+                        e.currentTarget.hidden = true;
+                        const fb = document.getElementById('pinata-svg-fallback');
+                        if (fb) fb.hidden = false;
                       }}
                     />
+
+                    <svg className="pinata__obj pinata__svg-fb" id="pinata-svg-fallback" viewBox="0 0 220 220" role="img" aria-label="Piñata de estrella" hidden>
+                      <line x1="110" y1="6" x2="110" y2="32" stroke="rgba(255,255,255,.7)" strokeWidth="3" strokeLinecap="round" />
+                      <polygon points="110,24 134,76 190,64 156,110 190,156 134,144 110,196 86,144 30,156 64,110 30,64 86,76" fill="rgba(255,255,255,.16)" stroke="rgba(255,255,255,.92)" strokeWidth="3" strokeLinejoin="round" />
+                      <polygon points="110,24 126,64 94,64" fill="#FEDD00" />
+                      <polygon points="190,64 154,78 168,100" fill="#EC008C" />
+                      <polygon points="190,156 168,120 154,142" fill="#00A650" />
+                      <polygon points="110,196 94,156 126,156" fill="#0085CA" />
+                      <polygon points="30,156 66,142 52,120" fill="#F7941D" />
+                      <polygon points="30,64 52,100 66,78" fill="#EC008C" />
+                      <circle cx="110" cy="110" r="36" fill="#EC008C" stroke="rgba(255,255,255,.9)" strokeWidth="3" />
+                      <circle cx="110" cy="110" r="22" fill="#FEDD00" />
+                      <circle cx="110" cy="110" r="9" fill="#3C1053" />
+                    </svg>
 
                     <svg className="pinata__obj bolsa" id="bolsa-img" viewBox="0 0 200 240" role="img" aria-label="Bolsita de aguinaldo" hidden>
                       <defs>
@@ -3248,35 +5926,92 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                     </div>
                   </div>
 
+                  <div className="pinata__lista-head" id="pinata-lista-head" hidden>
+                    <span className="pinata__lista-tit" id="pinata-lista-titulo">En tu piñata</span>
+                    <button type="button" className="pinata__vaciar" id="pinata-vaciar" hidden>
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                        <path d="M10 11v6" />
+                        <path d="M14 11v6" />
+                        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                      </svg>
+                      <span id="pinata-vaciar-txt">Vaciar la piñata</span>
+                    </button>
+                  </div>
+
                   <ul className="pinata__lista" id="pinata-lista"></ul>
-                  <p className="pinata__resumen" id="bolsa-resumen" hidden></p>
+                  <div className="pinata__resumen" id="bolsa-resumen" hidden></div>
 
                   <div className="pinata__cta">
-                    <button type="button" className="btn btn--primario" id="pinata-add" disabled>Pasar a mi pedido</button>
-                    <button type="button" className="btn btn--amarillo" id="pinata-comprar" disabled>Comprar ahora</button>
+                    <button type="button" className="btn btn--primario pinata__btn" id="pinata-add" disabled>
+                      <svg className="pinata__btn-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+                        <line x1="3" y1="6" x2="21" y2="6" />
+                        <path d="M16 10a4 4 0 0 1-8 0" />
+                      </svg>
+                      <span>Pasar a mi pedido</span>
+                    </button>
+                    <button type="button" className="btn btn--amarillo pinata__btn" id="pinata-comprar" disabled>Comprar ahora</button>
                   </div>
-                  <button type="button" className="link link--tenue" id="pinata-vaciar" hidden>Vaciar la piñata</button>
                 </div>
 
-                <div className="pinata__lado">
+                <div className="pinata__lado pinata__lado--dulces">
                   <p className="etiqueta" id="dulces-tip">Toca un dulce para echarlo</p>
-                  <div className="dulces" id="dulces"></div>
+                  <div className="pinata__dulces-wrap">
+                    <div className="dulces" id="dulces"></div>
+                  </div>
                 </div>
               </div>
             </section>
 
             <section className="garantias" aria-label="Por qué comprarnos">
               <div className="garantias__in">
-                <div className="gar" style={{ '--c': '#00A650' }}><span aria-hidden="true">🚚</span><b>Envío a domicilio</b><small>Dentro de la ciudad de Puebla</small></div>
-                <div className="gar" style={{ '--c': '#EC008C' }}><span aria-hidden="true">🏷️</span><b>5% desde 5 piezas</b><small>Por producto, sin monto mínimo</small></div>
-                <div className="gar" style={{ '--c': '#0085CA' }}><span aria-hidden="true">🏪</span><b>12 sucursales</b><small>8 para recoger tu pedido</small></div>
-                <div className="gar" style={{ '--c': '#F7941D' }}><span aria-hidden="true">🔒</span><b>Pago seguro</b><small>Tarjeta, SPEI o efectivo</small></div>
+                <div className="gar" style={{ '--c': '#00A650' }}>
+                  <span className="gar__ico" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="1" y="3" width="15" height="13" rx="1" /><polygon points="16 8 20 8 23 11 23 16 16 16 16 8" /><circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" />
+                    </svg>
+                  </span>
+                  <div className="gar__txt"><b>Envío a domicilio</b><small>Dentro de la ciudad de Puebla</small></div>
+                </div>
+                <div className="gar" style={{ '--c': '#EC008C' }}>
+                  <span className="gar__ico" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><line x1="7" y1="7" x2="7.01" y2="7" />
+                    </svg>
+                  </span>
+                  <div className="gar__txt"><b>5% desde 5 piezas</b><small>Por producto, sin monto mínimo</small></div>
+                </div>
+                <div className="gar" style={{ '--c': '#0085CA' }}>
+                  <span className="gar__ico" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M3 9l1.5-5h15L21 9" /><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" /><path d="M5 12v8h14v-8" /><path d="M10 20v-5h4v5" />
+                    </svg>
+                  </span>
+                  <div className="gar__txt"><b>12 sucursales</b><small>8 para recoger tu pedido</small></div>
+                </div>
+                <div className="gar" style={{ '--c': '#F7941D' }}>
+                  <span className="gar__ico" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" />
+                    </svg>
+                  </span>
+                  <div className="gar__txt"><b>Pago seguro</b><small>Tarjeta, SPEI o efectivo</small></div>
+                </div>
               </div>
             </section>
 
+            <div className="sep-seccion" aria-hidden="true"></div>
+
             <section className="sucursales" id="sucursales">
               <div className="centrado">
-                <p className="antetitulo"><span aria-hidden="true">📍</span> Cerca de ti</p><br />
+                <p className="antetitulo">
+                  <svg className="antetitulo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" />
+                  </svg>
+                  <span>Cerca de ti</span>
+                </p><br />
                 <h2 className="titulo">Dónde estamos</h2>
                 <p className="subtitulo">Doce sucursales en Puebla. Todas surten menudeo y mayoreo.</p>
               </div>
@@ -3315,35 +6050,84 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               </div>
             </section>
 
+            <div className="sep-seccion" aria-hidden="true"></div>
+
             <section className="faq" id="preguntas">
               <div className="centrado">
-                <p className="antetitulo"><span aria-hidden="true">💡</span> Dudas comunes</p><br />
+                <p className="antetitulo">
+                  <svg className="antetitulo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><line x1="12" y1="17" x2="12.01" y2="17" />
+                  </svg>
+                  <span>Dudas comunes</span>
+                </p><br />
                 <h2 className="titulo">Preguntas frecuentes</h2>
               </div>
               <div className="faq__lista">
                 <article className="qa">
-                  <h3><button className="qa__q" aria-expanded="false">¿Cómo funciona el descuento del 5%?<span className="qa__i" aria-hidden="true">+</span></button></h3>
-                  <div className="qa__a"><p>Se aplica producto por producto, no sobre el total: si llevas 5 o más piezas del mismo producto, esa línea baja 5%. Puedes tener unos productos con descuento y otros sin él en el mismo pedido.</p></div>
+                  <h3>
+                    <button type="button" className="qa__q" aria-expanded="false">
+                      <span>¿Cómo funciona el descuento del 5%?</span>
+                      <span className="qa__i" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                      </span>
+                    </button>
+                  </h3>
+                  <div className="qa__a"><div className="qa__a-in"><p>Se aplica producto por producto, no sobre el total: si llevas 5 o más piezas del mismo producto, esa línea baja 5%. Puedes tener unos productos con descuento y otros sin él en el mismo pedido.</p></div></div>
                 </article>
                 <article className="qa">
-                  <h3><button className="qa__q" aria-expanded="false">¿Hacen envíos?<span className="qa__i" aria-hidden="true">+</span></button></h3>
-                  <div className="qa__a"><p>Sí, dentro de la ciudad de Puebla. El envío cuesta $59 sin importar el monto de tu compra y lo ves en el total antes de pagar. Si prefieres, recoge gratis en sucursal. Por ahora el envío a domicilio es solo dentro de la ciudad; si estás fuera, recoge en sucursal o escríbenos.</p></div>
+                  <h3>
+                    <button type="button" className="qa__q" aria-expanded="false">
+                      <span>¿Hacen envíos?</span>
+                      <span className="qa__i" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                      </span>
+                    </button>
+                  </h3>
+                  <div className="qa__a"><div className="qa__a-in"><p>Sí, dentro de la ciudad de Puebla. El envío cuesta $59 sin importar el monto de tu compra y lo ves en el total antes de pagar. Si prefieres, recoge gratis en sucursal. Por ahora el envío a domicilio es solo dentro de la ciudad; si estás fuera, recoge en sucursal o escríbenos.</p></div></div>
                 </article>
                 <article className="qa">
-                  <h3><button className="qa__q" aria-expanded="false">¿Cómo puedo pagar?<span className="qa__i" aria-hidden="true">+</span></button></h3>
-                  <div className="qa__a"><p>Al finalizar tu compra eliges: tarjeta de crédito o débito (Visa, Mastercard o American Express), transferencia SPEI, o efectivo en la sucursal al recoger tu pedido. El efectivo no está disponible para envíos a domicilio.</p></div>
+                  <h3>
+                    <button type="button" className="qa__q" aria-expanded="false">
+                      <span>¿Cómo puedo pagar?</span>
+                      <span className="qa__i" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                      </span>
+                    </button>
+                  </h3>
+                  <div className="qa__a"><div className="qa__a-in"><p>Al finalizar tu compra eliges: tarjeta de crédito o débito (Visa, Mastercard o American Express), transferencia SPEI, o efectivo en la sucursal al recoger tu pedido. El efectivo no está disponible para envíos a domicilio.</p></div></div>
                 </article>
                 <article className="qa">
-                  <h3><button className="qa__q" aria-expanded="false">¿Es seguro pagar con tarjeta?<span className="qa__i" aria-hidden="true">+</span></button></h3>
-                  <div className="qa__a"><p>Sí. El cobro lo procesa una plataforma de pagos certificada y los datos de tu tarjeta viajan cifrados directo a ella: nosotros nunca vemos ni guardamos el número completo.</p></div>
+                  <h3>
+                    <button type="button" className="qa__q" aria-expanded="false">
+                      <span>¿Es seguro pagar con tarjeta?</span>
+                      <span className="qa__i" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                      </span>
+                    </button>
+                  </h3>
+                  <div className="qa__a"><div className="qa__a-in"><p>Sí. El cobro lo procesa una plataforma de pagos certificada y los datos de tu tarjeta viajan cifrados directo a ella: nosotros nunca vemos ni guardamos el número completo.</p></div></div>
                 </article>
                 <article className="qa">
-                  <h3><button className="qa__q" aria-expanded="false">¿Con cuánto tiempo debo pedir?<span className="qa__i" aria-hidden="true">+</span></button></h3>
-                  <div className="qa__a"><p>De 24 a 48 horas antes si necesitas envío o es pedido grande para evento. Pedidos chicos para recoger en sucursal casi siempre salen el mismo día.</p></div>
+                  <h3>
+                    <button type="button" className="qa__q" aria-expanded="false">
+                      <span>¿Con cuánto tiempo debo pedir?</span>
+                      <span className="qa__i" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                      </span>
+                    </button>
+                  </h3>
+                  <div className="qa__a"><div className="qa__a-in"><p>De 24 a 48 horas antes si necesitas envío o es pedido grande para evento. Pedidos chicos para recoger en sucursal casi siempre salen el mismo día.</p></div></div>
                 </article>
                 <article className="qa">
-                  <h3><button className="qa__q" aria-expanded="false">¿Arman paquetes para piñata?<span className="qa__i" aria-hidden="true">+</span></button></h3>
-                  <div className="qa__a"><p>Sí, y también bolsitas de aguinaldo. Usa la herramienta &ldquo;Llena tu piñata&rdquo; de esta página (tiene modo para aguinaldos) o dinos cuántos niños y qué presupuesto traes, y te armamos el surtido.</p></div>
+                  <h3>
+                    <button type="button" className="qa__q" aria-expanded="false">
+                      <span>¿Arman paquetes para piñata?</span>
+                      <span className="qa__i" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+                      </span>
+                    </button>
+                  </h3>
+                  <div className="qa__a"><div className="qa__a-in"><p>Sí, y también bolsitas de aguinaldo. Usa la herramienta &ldquo;Llena tu piñata&rdquo; de esta página (tiene modo para aguinaldos) o dinos cuántos niños y qué presupuesto traes, y te armamos el surtido.</p></div></div>
                 </article>
               </div>
             </section>
@@ -3352,11 +6136,27 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
         <div id="vista-producto" hidden></div>
 
+        {esVistaCandyPlus && !seccionCuenta && (
+          <CandyPlusLanding
+            configPlus={configPlusEstado}
+            verificandoSesion={verificandoSesionPlus}
+            usuarioActual={usuarioPlusEstado}
+            redirigiendo={redirigiendoPlus}
+            onVerMiTarjeta={() => accionesCuentaRef.current.verMiTarjetaPlus?.()}
+          />
+        )}
+
         {seccionCuenta && (
           <MiCuentaPanel
             seccion={seccionCuenta}
             onCambiarSeccion={sec => {
-              window.location.hash = `#/cuenta/${sec}`;
+              const secNorm = normalizarSeccionCuenta(sec);
+              if (esVistaCuenta) {
+                setSeccionCuenta(secNorm);
+                window.history.replaceState({}, '', `/mi-cuenta?tab=${encodeURIComponent(secNorm)}`);
+                return;
+              }
+              window.location.hash = `#/cuenta/${secNorm}`;
             }}
             onAgregarCarrito={(codigo, nombre, cant) => {
               accionesCuentaRef.current.agregarAlCarrito?.(codigo, nombre, cant);
@@ -3368,6 +6168,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               accionesCuentaRef.current.cerrarSesion?.(silencioso);
             }}
             onIrATienda={hashDestino => {
+              if (esVistaCuenta) {
+                const dest = hashDestino && hashDestino.startsWith('#') && hashDestino !== '#/' ? `/${hashDestino}` : '/';
+                nextRouterRef.current.push(dest);
+                return;
+              }
               window.location.hash = hashDestino || '#/';
             }}
           />
@@ -3378,10 +6183,27 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       <footer className="pie">
         <div className="pie__cta">
           <div className="pie__cta-in">
-            <div><h2>¿Ya sabes qué quieres?</h2><p>Compra en línea y paga con tarjeta, o escríbenos si tienes dudas.</p></div>
+            <div className="pie__cta-txt">
+              <h2>¿Ya sabes qué quieres?</h2>
+              <p>Compra en línea y paga con tarjeta, o escríbenos si tienes dudas.</p>
+            </div>
             <div className="pie__cta-btns">
-              <a className="btn btn--amarillo" href="#catalogo">Ver el catálogo</a>
-              <a className="btn btn--wa" id="wa-cta" href="#" target="_blank" rel="noopener">Escríbenos</a>
+              <a className="pie__cta-btn pie__cta-btn--primario" href="#catalogo">
+                <svg className="pie__cta-ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 7h12l-1 13H7L6 7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M9 7V6a3 3 0 0 1 6 0v1" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span>Ver el catálogo</span>
+                <svg className="pie__cta-ico pie__cta-ico--desliza" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 6l6 6-6 6" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </a>
+              <a className="pie__cta-btn pie__cta-btn--glass" id="wa-cta" href="#" target="_blank" rel="noopener">
+                <svg className="pie__cta-ico pie__cta-ico--wa" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51a12.8 12.8 0 0 0-.57-.01c-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884a9.82 9.82 0 0 1 6.988 2.896 9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893A11.821 11.821 0 0 0 20.465 3.488" />
+                </svg>
+                <span>Escríbenos</span>
+              </a>
             </div>
           </div>
         </div>
@@ -3395,18 +6217,32 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <p className="pie__rotulo">Síguenos</p>
             <div className="pie__redes">
               <a href="https://www.facebook.com/DulceriaCandy" target="_blank" rel="noopener" aria-label="Facebook">
-                <img src="/img/facebook.png" alt="" /><span>Facebook</span>
+                <svg className="pie__red-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M13.5 21v-7.5h2.5l.4-3h-2.9V8.6c0-.87.24-1.46 1.49-1.46H16.6V4.45c-.28-.04-1.24-.12-2.36-.12-2.34 0-3.94 1.43-3.94 4.05V10.5H7.8v3h2.5V21h3.2z" />
+                </svg>
+                <span>Facebook</span>
               </a>
               <a href="https://www.instagram.com/dulcerias_candy/" target="_blank" rel="noopener" aria-label="Instagram">
-                <img src="/img/instagram.png" alt="" /><span>Instagram</span>
+                <svg className="pie__red-ico pie__red-ico--linea" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="5" strokeWidth="1.9" />
+                  <circle cx="12" cy="12" r="4" strokeWidth="1.9" />
+                  <circle cx="17.3" cy="6.7" r="1.1" fill="currentColor" stroke="none" />
+                </svg>
+                <span>Instagram</span>
               </a>
               <a href="https://www.tiktok.com/@dulceriacandyoficial" target="_blank" rel="noopener" aria-label="TikTok">
-                <img src="/img/tiktok.png" alt="" /><span>TikTok</span>
+                <svg className="pie__red-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V8.84a6.33 6.33 0 0 0-.79-.05A6.34 6.34 0 0 0 3.15 15.13 6.34 6.34 0 0 0 9.49 21.47a6.34 6.34 0 0 0 6.34-6.34V8.56a8.27 8.27 0 0 0 4.76 1.5V6.69h-1z" />
+                </svg>
+                <span>TikTok</span>
               </a>
             </div>
           </div>
 
-          <div className="pie__col"><h4>Comprar</h4><div id="pie-cats"></div></div>
+          <div className="pie__col">
+            <h4>Comprar</h4>
+            <div id="pie-cats" className="pie__cats"></div>
+          </div>
 
           <div className="pie__col">
             <h4>Ayuda</h4>
@@ -3416,60 +6252,127 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <a href="#pinata">Piñata y aguinaldos</a>
           </div>
 
-          <div className="pie__col">
+          <div className="pie__col pie__col--contacto">
             <h4>Contacto</h4>
             <a id="wa-pie" href="#" target="_blank" rel="noopener" className="pie__tel">
-              <b>221 434 9590</b><small>WhatsApp y teléfono</small>
+              <span className="pie__tel-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+              <span className="pie__tel-txt">
+                <b>221 434 9590</b>
+                <small>WhatsApp y teléfono</small>
+              </span>
             </a>
-            <p className="pie__horario"><b>Lunes a sábado</b>9:00 a 19:00</p>
-            <p className="pie__horario"><b>Domingo</b>9:00 a 19:00</p>
-            <p className="pie__rotulo">Formas de pago</p>
-            <span className="marcas-pago" aria-label="Visa, Mastercard, American Express y SPEI">
-              <span className="mp mp--visa" aria-hidden="true">VISA</span>
-              <span className="mp mp--mc" aria-hidden="true"><i></i><i></i></span>
-              <span className="mp mp--amex" aria-hidden="true">AMEX</span>
-              <span className="mp mp--spei" aria-hidden="true">SPEI</span>
-            </span>
+
+            <div className="pie__horarios">
+              <span className="pie__horarios-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="9" strokeWidth="1.8" />
+                  <path d="M12 7v5l3 2" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+              <div className="pie__horarios-txt">
+                <p className="pie__horario"><b>Lunes a sábado</b><span>9:00 a 19:00</span></p>
+                <p className="pie__horario"><b>Domingo</b><span>9:00 a 19:00</span></p>
+              </div>
+            </div>
           </div>
         </div>
 
         <div className="pie__pago">
-          <span>Formas de pago</span>
-          <b>Efectivo</b><b>Transferencia SPEI</b><b>Tarjeta</b>
-          <span className="pie__pago-sep"></span>
-          <span>Entrega</span>
-          <b>Envío en Puebla</b><b>Recoge en 8 sucursales</b>
+          <div className="pie__pago-in">
+            <div className="pie__pago-grupo">
+              <span className="pie__pago-lbl">Formas de pago</span>
+              <div className="pie__pago-items" aria-label="Visa, Mastercard, American Express, SPEI y Efectivo">
+                <span className="marcas-pago">
+                  <span className="mp mp--visa" aria-hidden="true">VISA</span>
+                  <span className="mp mp--mc" aria-hidden="true"><i></i><i></i></span>
+                  <span className="mp mp--amex" aria-hidden="true">AMEX</span>
+                  <span className="mp mp--spei" aria-hidden="true">SPEI</span>
+                  <span className="mp mp--efectivo" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <rect x="2.5" y="6" width="19" height="12" rx="2" strokeWidth="1.8" />
+                      <circle cx="12" cy="12" r="2.5" strokeWidth="1.8" />
+                      <path d="M6 9.5h.01M18 14.5h.01" strokeWidth="2.2" strokeLinecap="round" />
+                    </svg>
+                    <span>Efectivo</span>
+                  </span>
+                </span>
+              </div>
+            </div>
+
+            <div className="pie__pago-grupo">
+              <span className="pie__pago-lbl">Entrega</span>
+              <div className="pie__pago-items pie__entrega-lista">
+                <span className="pie__entrega-item">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 7h11v9H3z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M14 10h4l3 3v3h-7v-6z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    <circle cx="7.5" cy="17.5" r="1.5" strokeWidth="1.8" />
+                    <circle cx="17.5" cy="17.5" r="1.5" strokeWidth="1.8" />
+                  </svg>
+                  <span>Envío en Puebla</span>
+                </span>
+                <span className="pie__entrega-dot" aria-hidden="true">·</span>
+                <span className="pie__entrega-item">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 10l1.5-5h15L21 10" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M4 10h16v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9z" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M9.5 20v-5h5v5" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>Recoge en 8 sucursales</span>
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <p className="pie__legal">
-          © 2026 Dulcerías Candy · Puebla, México · Hecho con mucha azúcar ·{' '}
-          <a href="/login" style={{ color: '#FEDD00', fontWeight: 700, marginLeft: 8 }}>
-            🔒 Acceso Personal (SIGE Candy)
-          </a>
-        </p>
+        <div className="pie__legal">
+          <div className="pie__legal-in">
+            <p className="pie__copy">© 2026 Dulcerías Candy México · Puebla. Todos los derechos reservados.</p>
+            {/* Acceso temporal para desarrollo/pruebas; se puede eliminar sin afectar el centrado del copyright */}
+            <a href="/login" className="pie__acceso">Acceso Personal (SIGE Candy)</a>
+          </div>
+        </div>
       </footer>
 
       {/* BARRA MÓVIL */}
       <div className="movil" id="movil" hidden>
         <div><b id="movil-n">0 productos</b><span id="movil-total">$0.00</span></div>
-        <button className="btn btn--primario btn--sm" id="movil-abrir">Ver pedido</button>
+        <button type="button" className="btn btn--primario btn--sm" id="movil-abrir" aria-label="Abrir mi carrito" title="Mi carrito">Mi carrito</button>
       </div>
 
       {/* CARRITO */}
-      <div className="velo" id="velo" hidden></div>
+      <div className="velo" id="velo" aria-hidden="true"></div>
 
-      <aside className="carrito" id="carrito" role="dialog" aria-modal="true" aria-labelledby="carrito-t" hidden>
+      <aside className="carrito" id="carrito" role="dialog" aria-modal="true" aria-labelledby="carrito-t" aria-hidden="true">
         <header className="carrito__head">
-          <h2 id="carrito-t">Tu pedido</h2>
-          <button className="cerrar" id="carrito-cerrar" aria-label="Cerrar">✕</button>
+          <div className="carrito__head-izq">
+            <h2 id="carrito-t">Mi carrito</h2>
+            <span className="carrito__badge" id="carrito-piezas-badge" hidden>0 piezas</span>
+          </div>
+          <button type="button" className="carrito__cerrar" id="carrito-cerrar" aria-label="Cerrar carrito">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+              <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+            </svg>
+          </button>
         </header>
         <div className="carrito__cuerpo">
           <ul className="carrito__lista" id="carrito-lista"></ul>
           <div className="carrito__vacio" id="carrito-vacio">
-            <p aria-hidden="true">🛒</p>
-            <h3>Tu pedido está vacío</h3>
+            <div className="carrito__vacio-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="9" cy="21" r="1.5" strokeWidth="1.9" />
+                <circle cx="20" cy="21" r="1.5" strokeWidth="1.9" />
+                <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
+            <h3>Tu carrito está vacío</h3>
             <p>Agrega productos del catálogo y aparecerán aquí.</p>
-            <button className="btn btn--primario" id="carrito-ir">Ver el catálogo</button>
+            <button type="button" className="btn btn--primario" id="carrito-ir">Ver el catálogo</button>
           </div>
         </div>
         <footer className="carrito__pie">
@@ -3478,9 +6381,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           <div className="fila fila--total"><span>Total</span><span id="c-total">$0.00</span></div>
           <p className="carrito__nota">Envío a domicilio o recoger gratis en sucursal: lo eliges en el siguiente paso.</p>
           <p className="carrito__cuenta" id="carrito-cuenta"></p>
-          <button className="btn btn--primario btn--bloque btn--pagar" id="pagar" disabled>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a5 5 0 00-5 5v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2h-1V7a5 5 0 00-5-5zm-3 8V7a3 3 0 016 0v3z"/></svg>
-            Ir a pagar
+          <button type="button" className="btn btn--primario btn--bloque btn--pagar" id="pagar" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>Ir a pagar</span>
           </button>
           <div className="carrito__pagos">
             <span className="marcas-pago" aria-label="Visa, Mastercard, American Express y SPEI">
@@ -3658,226 +6564,342 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               className="pago__logo"
               onError={(e) => { e.currentTarget.src = '/img/ICONO.png'; }}
             />
-            <div>
+            <div className="pago__head-txt">
               <h2 id="pago-t">Finalizar compra</h2>
               <span className="pago__seguro">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a5 5 0 00-5 5v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2h-1V7a5 5 0 00-5-5zm-3 8V7a3 3 0 016 0v3z"/></svg>
-                Pago seguro y cifrado
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span>Pago seguro y cifrado</span>
               </span>
             </div>
-            <button type="button" className="cerrar pago__cerrar" data-cerrar-pago aria-label="Cerrar">✕</button>
+            <button type="button" className="pago__cerrar" data-cerrar-pago aria-label="Cerrar">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+              </svg>
+            </button>
           </header>
 
           <ol className="pago__pasos" aria-label="Pasos de la compra">
-            <li data-paso="1" aria-current="step"><b>1</b><span>Entrega</span></li>
-            <li data-paso="2"><b>2</b><span>Pago</span></li>
-            <li data-paso="3"><b>3</b><span>¡Listo!</span></li>
+            <li data-paso="1" aria-current="step">
+              <b>
+                <span className="pago__paso-num">1</span>
+                <svg className="pago__paso-chk" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </b>
+              <span>Entrega</span>
+            </li>
+            <li data-paso="2">
+              <b>
+                <span className="pago__paso-num">2</span>
+                <svg className="pago__paso-chk" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </b>
+              <span>Pago</span>
+            </li>
+            <li data-paso="3">
+              <b>
+                <span className="pago__paso-num">3</span>
+                <svg className="pago__paso-chk" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </b>
+              <span>¡Listo!</span>
+            </li>
           </ol>
 
-          <div className="pago__grid">
-            <details className="pago__resumen" id="pago-resumen">
-              <summary><span>Tu pedido <small id="pr-n"></small></span><b id="pr-total-sum"></b></summary>
-              <ul className="pr__lista" id="pr-lista"></ul>
-              <div className="pr__filas">
-                <div className="fila"><span>Productos</span><span id="pr-sub"></span></div>
-                <div className="fila fila--off" id="pr-fila-off" hidden><span>Descuento 5%</span><span id="pr-off"></span></div>
-                <div className="fila fila--off" id="pr-fila-plus" hidden><span id="pr-plus-lbl">Descuento Miembro Plus</span><span id="pr-plus"></span></div>
-                <div className="fila"><span>Envío</span><span id="pr-envio"></span></div>
-                <div className="fila fila--off" id="pr-fila-saldo" hidden><span>Saldo a favor aplicado</span><span id="pr-saldo"></span></div>
-                <div className="fila fila--total"><span>Total</span><span id="pr-total"></span></div>
-              </div>
-            </details>
-
-            <div className="pago__main">
-              {/* Paso 1: Entrega */}
-              <form className="pago__form" id="pago-entrega" noValidate>
-                <p className="cuenta__aviso" role="alert" hidden></p>
-
-                <fieldset className="pago__bloque">
-                  <legend>¿Cómo quieres recibirlo?</legend>
-                  <div className="opciones">
-                    <label className="opcion">
-                      <input type="radio" name="entrega" value="domicilio" defaultChecked />
-                      <span className="opcion__ico" aria-hidden="true">🚚</span>
-                      <span className="opcion__txt"><b>Envío a domicilio</b><small id="op-envio-txt">Ciudad de Puebla</small></span>
-                    </label>
-                    <label className="opcion">
-                      <input type="radio" name="entrega" value="sucursal" />
-                      <span className="opcion__ico" aria-hidden="true">🏪</span>
-                      <span className="opcion__txt"><b>Recoger en sucursal</b><small>Gratis · 8 sucursales</small></span>
-                    </label>
-                  </div>
-                </fieldset>
-
-                <fieldset className="pago__bloque">
-                  <legend>Tus datos</legend>
-                  <div className="campo">
-                    <label htmlFor="p-nombre">Nombre completo</label>
-                    <input id="p-nombre" name="nombre" type="text" autoComplete="name" data-regla="nombre" aria-describedby="p-nombre-err" />
-                    <p className="campo__err" id="p-nombre-err"></p>
-                  </div>
-                  <div className="campos2">
-                    <div className="campo">
-                      <label htmlFor="p-correo">Correo</label>
-                      <input id="p-correo" name="correo" type="email" autoComplete="email" inputMode="email" placeholder="Ahí te llega tu comprobante" data-regla="correo" aria-describedby="p-correo-err" />
-                      <p className="campo__err" id="p-correo-err"></p>
-                    </div>
-                    <div className="campo">
-                      <label htmlFor="p-tel">Celular</label>
-                      <input id="p-tel" name="tel" type="tel" autoComplete="tel-national" inputMode="numeric" placeholder="10 dígitos" maxLength={14} data-regla="cel" aria-describedby="p-tel-err" />
-                      <p className="campo__err" id="p-tel-err"></p>
-                    </div>
-                  </div>
-                </fieldset>
-
-                <fieldset className="pago__bloque" id="bloque-domicilio">
-                  <legend>Dirección de entrega</legend>
-                  <div className="campo">
-                    <label htmlFor="p-calle">Calle y número</label>
-                    <input id="p-calle" name="calle" type="text" autoComplete="address-line1" placeholder="Ej. 5 de Mayo 1204, int. 3" data-regla="calle" aria-describedby="p-calle-err" />
-                    <p className="campo__err" id="p-calle-err"></p>
-                  </div>
-                  <div className="campos2">
-                    <div className="campo">
-                      <label htmlFor="p-colonia">Colonia</label>
-                      <input id="p-colonia" name="colonia" type="text" autoComplete="address-level3" data-regla="colonia" aria-describedby="p-colonia-err" />
-                      <p className="campo__err" id="p-colonia-err"></p>
-                    </div>
-                    <div className="campo">
-                      <label htmlFor="p-cp">Código postal</label>
-                      <input id="p-cp" name="cp" type="text" autoComplete="postal-code" inputMode="numeric" maxLength={5} placeholder="72000" data-regla="cp" aria-describedby="p-cp-err" />
-                      <p className="campo__err" id="p-cp-err"></p>
-                    </div>
-                  </div>
-                  <div className="campo">
-                    <label htmlFor="p-ref">Referencias <span className="opc">(opcional)</span></label>
-                    <input id="p-ref" name="ref" type="text" placeholder="Portón verde, entre calles…" />
-                  </div>
-                </fieldset>
-
-                <fieldset className="pago__bloque" id="bloque-sucursal" hidden>
-                  <legend>Sucursal</legend>
-                  <div className="campo">
-                    <label htmlFor="p-suc">¿En cuál lo recoges?</label>
-                    <select id="p-suc" name="sucursal"></select>
-                    <p className="campo__ayuda">Te avisamos por correo cuando esté listo, normalmente el mismo día.</p>
-                  </div>
-                </fieldset>
-
-                <button type="submit" className="btn btn--primario btn--bloque btn--grande">Continuar al pago</button>
-              </form>
-
-              {/* Paso 2: Pago */}
-              <form className="pago__form" id="pago-metodo" noValidate hidden>
-                <p className="cuenta__aviso" role="alert" hidden></p>
-
-                <div className="pago__entrega-res" id="pago-entrega-res"></div>
-
-                <div
-                  id="bloque-saldo-favor"
-                  hidden
-                  style={{
-                    background: '#F4EFFA',
-                    border: '1px solid #DEC8EA',
-                    borderRadius: 12,
-                    padding: '12px 14px',
-                    marginBottom: 14
-                  }}
-                >
-                  <label className="fcheck" style={{ margin: 0 }}>
-                    <input type="checkbox" id="p-usar-saldo" />
-                    <span>
-                      Usar mi <b>Saldo a Favor (<span id="p-saldo-disp">$0.00</span>)</b>
-                    </span>
-                  </label>
-                  <p id="p-saldo-nota" style={{ margin: '5px 0 0 26px', fontSize: 12, color: '#5A5363' }}></p>
+          <div className="pago__cuerpo">
+            <div className="pago__grid">
+              <details className="pago__resumen" id="pago-resumen">
+                <summary><span>Tu carrito <small id="pr-n"></small></span><b id="pr-total-sum"></b></summary>
+                <ul className="pr__lista" id="pr-lista"></ul>
+                <div className="pr__filas">
+                  <div className="fila"><span>Productos</span><span id="pr-sub"></span></div>
+                  <div className="fila fila--off" id="pr-fila-off" hidden><span>Descuento 5%</span><span id="pr-off"></span></div>
+                  <div className="fila fila--off" id="pr-fila-plus" hidden><span id="pr-plus-lbl">Descuento Miembro Plus</span><span id="pr-plus"></span></div>
+                  <div className="fila"><span>Envío</span><span id="pr-envio"></span></div>
+                  <div className="fila fila--off" id="pr-fila-saldo" hidden><span>Saldo a favor aplicado</span><span id="pr-saldo"></span></div>
+                  <div className="fila fila--total"><span>Total</span><span id="pr-total"></span></div>
                 </div>
+              </details>
 
-                <div className="pago__info" id="info-saldo-total" hidden>
-                  Tu Saldo a Favor cubre el 100% de este pedido. Solo haz clic en confirmar para generar tu folio.
-                </div>
+              <div className="pago__main">
+                {/* Paso 1: Entrega */}
+                <form className="pago__form" id="pago-entrega" noValidate>
+                  <p className="cuenta__aviso" role="alert" hidden></p>
 
-                <fieldset className="pago__bloque" id="bloque-metodos-pago">
-                  <legend>¿Cómo quieres pagar?</legend>
-                  <div className="opciones opciones--lista">
-                    <label className="opcion">
-                      <input type="radio" name="metodo" value="tarjeta" defaultChecked />
-                      <span className="opcion__ico" aria-hidden="true">💳</span>
-                      <span className="opcion__txt"><b>Tarjeta de crédito o débito</b><small>Visa, Mastercard y American Express</small></span>
-                      <span className="marcas-pago marcas-pago--mini" aria-hidden="true"><span className="mp mp--visa">VISA</span><span className="mp mp--mc"><i></i><i></i></span><span className="mp mp--amex">AMEX</span></span>
-                    </label>
-                    <label className="opcion">
-                      <input type="radio" name="metodo" value="spei" />
-                      <span className="opcion__ico" aria-hidden="true">🏦</span>
-                      <span className="opcion__txt"><b>Transferencia SPEI</b><small>Te damos la CLABE y apartamos tu pedido 24 horas</small></span>
-                    </label>
-                    <label className="opcion">
-                      <input type="radio" name="metodo" value="efectivo" />
-                      <span className="opcion__ico" aria-hidden="true">💵</span>
-                      <span className="opcion__txt"><b id="op-efectivo-t">Efectivo en tienda</b><small id="op-efectivo-s">Pagas en caja cuando pases por tu pedido</small></span>
-                    </label>
-                  </div>
-                </fieldset>
+                  <fieldset className="pago__bloque">
+                    <legend>¿Cómo quieres recibirlo?</legend>
+                    <div className="opciones">
+                      <label className="opcion">
+                        <input type="radio" name="entrega" value="domicilio" defaultChecked />
+                        <span className="opcion__ico opcion__ico--rosa" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <rect x="1" y="4" width="14" height="11" rx="2" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="M15 8h4l3 3.5V15h-7V8z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <circle cx="6" cy="18" r="2.2" strokeWidth="1.9" />
+                            <circle cx="18.5" cy="18" r="2.2" strokeWidth="1.9" />
+                          </svg>
+                        </span>
+                        <span className="opcion__txt"><b>Envío a domicilio</b><small id="op-envio-txt">Ciudad de Puebla</small></span>
+                        <span className="opcion__radio" aria-hidden="true"></span>
+                      </label>
+                      <label className="opcion">
+                        <input type="radio" name="entrega" value="sucursal" />
+                        <span className="opcion__ico opcion__ico--uva" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <path d="M3 9l1.5-5h15L21 9" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="M5 11.5V20h14v-8.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <path d="M9.5 20v-5h5v5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </span>
+                        <span className="opcion__txt"><b>Recoger en sucursal</b><small>Gratis · 8 sucursales</small></span>
+                        <span className="opcion__radio" aria-hidden="true"></span>
+                      </label>
+                    </div>
+                  </fieldset>
 
-                <div className="tarjeta-bloque" id="bloque-tarjeta">
-                  <div className="tarjeta" id="tarjeta-vista" aria-hidden="true">
-                    <div className="tarjeta__cara tarjeta__frente">
-                      <div className="tarjeta__top"><span className="tarjeta__chip"></span><span className="tarjeta__marca" id="tv-marca"></span></div>
-                      <div className="tarjeta__num" id="tv-num">•••• •••• •••• ••••</div>
-                      <div className="tarjeta__pie">
-                        <div><small>Titular</small><span id="tv-nombre">TU NOMBRE</span></div>
-                        <div><small>Vence</small><span id="tv-venc">MM/AA</span></div>
+                  <fieldset className="pago__bloque">
+                    <legend>Tus datos</legend>
+                    <div className="campo">
+                      <label htmlFor="p-nombre">Nombre completo</label>
+                      <input id="p-nombre" name="nombre" type="text" autoComplete="name" data-regla="nombre" aria-describedby="p-nombre-err" />
+                      <p className="campo__err" id="p-nombre-err"></p>
+                    </div>
+                    <div className="campos2">
+                      <div className="campo">
+                        <label htmlFor="p-correo">Correo</label>
+                        <input id="p-correo" name="correo" type="email" autoComplete="email" inputMode="email" placeholder="Ahí te llega tu comprobante" data-regla="correo" aria-describedby="p-correo-err" />
+                        <p className="campo__err" id="p-correo-err"></p>
+                      </div>
+                      <div className="campo">
+                        <label htmlFor="p-tel">Celular</label>
+                        <input id="p-tel" name="tel" type="tel" autoComplete="tel-national" inputMode="numeric" placeholder="10 dígitos" maxLength={14} data-regla="cel" aria-describedby="p-tel-err" />
+                        <p className="campo__err" id="p-tel-err"></p>
                       </div>
                     </div>
-                    <div className="tarjeta__cara tarjeta__reverso">
-                      <div className="tarjeta__banda"></div>
-                      <div className="tarjeta__firma"><span id="tv-cvv">•••</span></div>
-                    </div>
-                  </div>
+                  </fieldset>
 
-                  <div className="campo">
-                    <label htmlFor="t-num">Número de tarjeta</label>
-                    <input id="t-num" name="num" type="text" autoComplete="cc-number" inputMode="numeric" placeholder="1234 5678 9012 3456" maxLength={23} data-regla="tarjeta" aria-describedby="t-num-err" />
-                    <p className="campo__err" id="t-num-err"></p>
-                  </div>
-                  <div className="campo">
-                    <label htmlFor="t-nombre">Nombre como aparece en la tarjeta</label>
-                    <input id="t-nombre" name="titular" type="text" autoComplete="cc-name" data-regla="titular" aria-describedby="t-nombre-err" />
-                    <p className="campo__err" id="t-nombre-err"></p>
-                  </div>
-                  <div className="campos2">
+                  <fieldset className="pago__bloque" id="bloque-domicilio">
+                    <legend>Dirección de entrega</legend>
                     <div className="campo">
-                      <label htmlFor="t-venc">Vencimiento</label>
-                      <input id="t-venc" name="venc" type="text" autoComplete="cc-exp" inputMode="numeric" placeholder="MM/AA" maxLength={5} data-regla="venc" aria-describedby="t-venc-err" />
-                      <p className="campo__err" id="t-venc-err"></p>
+                      <label htmlFor="p-calle">Calle y número</label>
+                      <input id="p-calle" name="calle" type="text" autoComplete="address-line1" placeholder="Ej. 5 de Mayo 1204, int. 3" data-regla="calle" aria-describedby="p-calle-err" />
+                      <p className="campo__err" id="p-calle-err"></p>
+                    </div>
+                    <div className="campos2">
+                      <div className="campo">
+                        <label htmlFor="p-colonia">Colonia</label>
+                        <input id="p-colonia" name="colonia" type="text" autoComplete="address-level3" data-regla="colonia" aria-describedby="p-colonia-err" />
+                        <p className="campo__err" id="p-colonia-err"></p>
+                      </div>
+                      <div className="campo">
+                        <label htmlFor="p-cp">Código postal</label>
+                        <input id="p-cp" name="cp" type="text" autoComplete="postal-code" inputMode="numeric" maxLength={5} placeholder="72000" data-regla="cp" aria-describedby="p-cp-err" />
+                        <p className="campo__err" id="p-cp-err"></p>
+                      </div>
                     </div>
                     <div className="campo">
-                      <label htmlFor="t-cvv">CVV</label>
-                      <input id="t-cvv" name="cvv" type="password" autoComplete="cc-csc" inputMode="numeric" placeholder="3 dígitos" maxLength={4} data-regla="cvv" aria-describedby="t-cvv-err" />
-                      <p className="campo__err" id="t-cvv-err"></p>
+                      <label htmlFor="p-ref">Referencias <span className="opc">(opcional)</span></label>
+                      <input id="p-ref" name="ref" type="text" placeholder="Portón verde, entre calles…" />
+                    </div>
+                  </fieldset>
+
+                  <fieldset className="pago__bloque" id="bloque-sucursal" hidden>
+                    <legend>Sucursal</legend>
+                    <div className="campo">
+                      <label id="p-suc-label" htmlFor="suc-dd-btn">¿En cuál lo recoges?</label>
+                      <select id="p-suc" name="sucursal" className="sr" tabIndex={-1} aria-hidden="true"></select>
+                      <div className="suc-dd" id="suc-dd-wrap">
+                        <button
+                          type="button"
+                          className="suc-dd__btn"
+                          id="suc-dd-btn"
+                          role="combobox"
+                          aria-labelledby="p-suc-label suc-dd-lbl"
+                          aria-haspopup="listbox"
+                          aria-expanded="false"
+                          aria-controls="suc-dd-menu"
+                        >
+                          <span className="suc-dd__pin" aria-hidden="true">
+                            <svg viewBox="0 0 24 24">
+                              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                              <circle cx="12" cy="10" r="3" strokeWidth="1.9" />
+                            </svg>
+                          </span>
+                          <span id="suc-dd-lbl" className="suc-dd__lbl">Corporativo Candy</span>
+                          <svg className="suc-dd__chev" viewBox="0 0 24 24" aria-hidden="true">
+                            <polyline points="6 9 12 15 18 9" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </button>
+                        <div className="suc-dd__menu" id="suc-dd-menu" role="listbox" aria-labelledby="p-suc-label"></div>
+                      </div>
+                      <p className="campo__ayuda">Te avisamos por correo cuando esté listo, normalmente el mismo día.</p>
+                    </div>
+                  </fieldset>
+
+                  <button type="submit" className="btn btn--primario btn--bloque btn--grande pago__cta">
+                    <span>Continuar al pago</span>
+                    <svg className="pago__cta-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </button>
+                </form>
+
+                {/* Paso 2: Pago */}
+                <form className="pago__form" id="pago-metodo" noValidate hidden>
+                  <p className="cuenta__aviso" role="alert" hidden></p>
+
+                  <div className="pago__entrega-res" id="pago-entrega-res"></div>
+
+                  <div
+                    id="bloque-saldo-favor"
+                    hidden
+                    style={{
+                      background: '#F4EFFA',
+                      border: '1px solid #DEC8EA',
+                      borderRadius: 14,
+                      padding: '12px 14px',
+                      marginBottom: 14
+                    }}
+                  >
+                    <label className="fcheck" style={{ margin: 0 }}>
+                      <input type="checkbox" id="p-usar-saldo" />
+                      <span>
+                        Usar mi <b>Saldo a Favor (<span id="p-saldo-disp">$0.00</span>)</b>
+                      </span>
+                    </label>
+                    <p id="p-saldo-nota" style={{ margin: '5px 0 0 26px', fontSize: 12, color: '#5A5363' }}></p>
+                  </div>
+
+                  <div className="pago__info" id="info-saldo-total" hidden>
+                    Tu Saldo a Favor cubre el 100% de este pedido. Solo haz clic en confirmar para generar tu folio.
+                  </div>
+
+                  <fieldset className="pago__bloque" id="bloque-metodos-pago">
+                    <legend>¿Cómo quieres pagar?</legend>
+                    <div className="opciones opciones--lista">
+                      <label className="opcion">
+                        <input type="radio" name="metodo" value="tarjeta" defaultChecked />
+                        <span className="opcion__ico opcion__ico--rosa" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <rect x="2" y="5" width="20" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <line x1="2" y1="10" x2="22" y2="10" strokeWidth="1.9" />
+                            <line x1="6" y1="15" x2="10" y2="15" strokeWidth="1.9" strokeLinecap="round" />
+                          </svg>
+                        </span>
+                        <span className="opcion__txt"><b>Tarjeta de crédito o débito</b><small>Visa, Mastercard y American Express</small></span>
+                        <span className="marcas-pago marcas-pago--mini" aria-hidden="true"><span className="mp mp--visa">VISA</span><span className="mp mp--mc"><i></i><i></i></span><span className="mp mp--amex">AMEX</span></span>
+                        <span className="opcion__radio" aria-hidden="true"></span>
+                      </label>
+                      <label className="opcion">
+                        <input type="radio" name="metodo" value="spei" />
+                        <span className="opcion__ico opcion__ico--azul" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <polygon points="12 3 2 8 22 8 12 3" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <line x1="5" y1="11" x2="5" y2="18" strokeWidth="1.9" strokeLinecap="round" />
+                            <line x1="10" y1="11" x2="10" y2="18" strokeWidth="1.9" strokeLinecap="round" />
+                            <line x1="14" y1="11" x2="14" y2="18" strokeWidth="1.9" strokeLinecap="round" />
+                            <line x1="19" y1="11" x2="19" y2="18" strokeWidth="1.9" strokeLinecap="round" />
+                            <line x1="3" y1="20" x2="21" y2="20" strokeWidth="1.9" strokeLinecap="round" />
+                          </svg>
+                        </span>
+                        <span className="opcion__txt"><b>Transferencia SPEI</b><small>Te damos la CLABE y apartamos tu pedido 24 horas</small></span>
+                        <span className="opcion__radio" aria-hidden="true"></span>
+                      </label>
+                      <label className="opcion">
+                        <input type="radio" name="metodo" value="efectivo" />
+                        <span className="opcion__ico opcion__ico--verde" aria-hidden="true">
+                          <svg viewBox="0 0 24 24">
+                            <rect x="2" y="6" width="20" height="12" rx="2.2" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <circle cx="12" cy="12" r="2.7" strokeWidth="1.9" />
+                            <path d="M6 12h.01M18 12h.01" strokeWidth="2.2" strokeLinecap="round" />
+                          </svg>
+                        </span>
+                        <span className="opcion__txt"><b id="op-efectivo-t">Efectivo en tienda</b><small id="op-efectivo-s">Pagas en caja cuando pases por tu pedido</small></span>
+                        <span className="opcion__radio" aria-hidden="true"></span>
+                      </label>
+                    </div>
+                  </fieldset>
+
+                  <div className="tarjeta-bloque" id="bloque-tarjeta">
+                    <div className="tarjeta" id="tarjeta-vista" aria-hidden="true">
+                      <div className="tarjeta__cara tarjeta__frente">
+                        <div className="tarjeta__top"><span className="tarjeta__chip"></span><span className="tarjeta__marca" id="tv-marca"></span></div>
+                        <div className="tarjeta__num" id="tv-num">•••• •••• •••• ••••</div>
+                        <div className="tarjeta__pie">
+                          <div className="tarjeta__campo-nom"><small>Titular</small><span id="tv-nombre">TU NOMBRE</span></div>
+                          <div className="tarjeta__campo-venc"><small>Vence</small><span id="tv-venc">MM/AA</span></div>
+                        </div>
+                      </div>
+                      <div className="tarjeta__cara tarjeta__reverso">
+                        <div className="tarjeta__banda"></div>
+                        <div className="tarjeta__firma"><span id="tv-cvv">•••</span></div>
+                      </div>
+                    </div>
+
+                    <div className="campo">
+                      <label htmlFor="t-num">Número de tarjeta</label>
+                      <input id="t-num" name="num" type="text" autoComplete="cc-number" inputMode="numeric" placeholder="1234 5678 9012 3456" maxLength={23} data-regla="tarjeta" aria-describedby="t-num-err" />
+                      <p className="campo__err" id="t-num-err"></p>
+                    </div>
+                    <div className="campo">
+                      <label htmlFor="t-nombre">Nombre como aparece en la tarjeta</label>
+                      <input id="t-nombre" name="titular" type="text" autoComplete="cc-name" data-regla="titular" aria-describedby="t-nombre-err" />
+                      <p className="campo__err" id="t-nombre-err"></p>
+                    </div>
+                    <div className="campos2">
+                      <div className="campo">
+                        <label htmlFor="t-venc">Vencimiento</label>
+                        <input id="t-venc" name="venc" type="text" autoComplete="cc-exp" inputMode="numeric" placeholder="MM/AA" maxLength={5} data-regla="venc" aria-describedby="t-venc-err" />
+                        <p className="campo__err" id="t-venc-err"></p>
+                      </div>
+                      <div className="campo">
+                        <label htmlFor="t-cvv">CVV</label>
+                        <input id="t-cvv" name="cvv" type="password" autoComplete="cc-csc" inputMode="numeric" placeholder="3 dígitos" maxLength={4} data-regla="cvv" aria-describedby="t-cvv-err" />
+                        <p className="campo__err" id="t-cvv-err"></p>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="pago__info" id="info-spei" hidden>
-                  Al confirmar te mostramos la CLABE y la referencia. Tu pedido queda apartado 24 horas y lo preparamos en cuanto se refleje el pago.
-                </div>
-                <div className="pago__info" id="info-efectivo" hidden></div>
+                  <div className="pago__info" id="info-spei" hidden>
+                    Al confirmar te mostramos la CLABE y la referencia. Tu pedido queda apartado 24 horas y lo preparamos en cuanto se refleje el pago.
+                  </div>
+                  <div className="pago__info" id="info-efectivo" hidden></div>
 
-                <button type="submit" className="btn btn--primario btn--bloque btn--grande" id="pago-btn" data-cargando="Procesando pago…">Pagar</button>
-                <button type="button" className="link cuenta__volver" data-paso-ir="1">‹ Cambiar datos de entrega</button>
-              </form>
+                  <button type="submit" className="btn btn--primario btn--bloque btn--grande pago__cta" id="pago-btn" data-cargando="Procesando pago…">
+                    <svg className="pago__cta-lock" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <span id="pago-btn-txt">Pagar</span>
+                  </button>
+                  <button type="button" className="pago__volver" data-paso-ir="1">
+                    <svg className="pago__volver-ico" viewBox="0 0 24 24" aria-hidden="true">
+                      <polyline points="15 18 9 12 15 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <span>Cambiar datos de entrega</span>
+                  </button>
+                </form>
 
-              {/* Paso 3: ¡Listo! */}
-              <div className="pago__listo" id="pago-listo" hidden tabIndex={-1}>
-                <div className="listo__ico" aria-hidden="true">
-                  <svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-16"/></svg>
+                {/* Paso 3: ¡Listo! */}
+                <div className="pago__listo" id="pago-listo" hidden tabIndex={-1}>
+                  <div className="listo__ico" aria-hidden="true">
+                    <svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path d="M15 27l7 7 15-16"/></svg>
+                  </div>
+                  <h3 id="listo-t">¡Gracias por tu compra!</h3>
+                  <p className="listo__folio">Pedido <b id="listo-folio"></b></p>
+                  <div className="listo__detalle" id="listo-detalle"></div>
+                  <button type="button" className="btn btn--primario btn--bloque btn--grande pago__cta" data-cerrar-pago>
+                    <span>Seguir comprando</span>
+                  </button>
+                  <a className="link listo__ayuda" id="listo-ayuda" href="#" target="_blank" rel="noopener">¿Dudas con tu pedido? Escríbenos</a>
                 </div>
-                <h3 id="listo-t">¡Gracias por tu compra!</h3>
-                <p className="listo__folio">Pedido <b id="listo-folio"></b></p>
-                <div className="listo__detalle" id="listo-detalle"></div>
-                <button type="button" className="btn btn--primario btn--bloque btn--grande" data-cerrar-pago>Seguir comprando</button>
-                <a className="link listo__ayuda" id="listo-ayuda" href="#" target="_blank" rel="noopener">¿Dudas con tu pedido? Escríbenos</a>
               </div>
             </div>
           </div>
@@ -3970,8 +6992,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             -19px 11px 0 0 #EC008C,
             -19px -11px 0 0 #FEDD00;
         }
-        .prod__fav.like-burst svg,
-        .ficha__fav.like-burst svg {
+        .prod__fav.like-burst svg {
           animation: candyHeartBurst 0.52s cubic-bezier(0.17, 0.89, 0.32, 1.49);
         }
         .prod__fav.like-burst::after {
@@ -3981,48 +7002,23 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           animation: candyHeartSparks 0.56s cubic-bezier(0.22, 1, 0.36, 1);
         }
 
-        /* Botón de favoritos dentro de la ficha de producto */
-        .ficha__fav {
-          width: 100%;
-          display: inline-flex;
+        /* Posicionamiento del botón circular de favoritos en la ficha de producto */
+        .ficha__top {
+          display: flex;
           align-items: center;
-          justify-content: center;
-          gap: 8px;
-          padding: 10px 16px;
-          border-radius: 999px;
-          border: 1.5px solid #E2D5EE;
-          background: #FFFFFF;
-          color: #3C1053;
-          font-size: 13.5px;
-          font-weight: 700;
-          cursor: pointer;
-          transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
+          justify-content: space-between;
+          gap: 12px;
+          margin-bottom: 6px;
         }
-        .ficha__fav svg {
-          width: 17px;
-          height: 17px;
-          fill: none;
-          stroke: currentColor;
-          stroke-width: 2;
-          stroke-linecap: round;
-          stroke-linejoin: round;
+        .ficha__top .ficha__cat {
+          margin-bottom: 0;
+          min-width: 0;
         }
-        .ficha__fav:hover {
-          background: #FFF2F9;
-          border-color: #F5B8DC;
-          color: #EC008C;
-          transform: translateY(-1px);
-        }
-        .ficha__fav:active {
-          transform: scale(0.98);
-        }
-        .ficha__fav.on {
-          background: #FFF2F9;
-          border-color: #EC008C;
-          color: #EC008C;
-        }
-        .ficha__fav.on svg {
-          fill: currentColor;
+        .prod__fav--ficha {
+          position: relative;
+          top: auto;
+          right: auto;
+          flex-shrink: 0;
         }
 
         @keyframes candyHeartBurst {
@@ -4043,7 +7039,6 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
         @media (prefers-reduced-motion: reduce) {
           .prod__fav.like-burst svg,
-          .ficha__fav.like-burst svg,
           .prod__fav.like-burst::after,
           .prod__fav.like-burst::before {
             animation: none;

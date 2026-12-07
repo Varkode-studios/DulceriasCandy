@@ -1,15 +1,25 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import TiendaCandy from '@/components/ecommerce/TiendaCandy';
+import { normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
 
 const LLAVE_SESION = 'candy_sesion_v1';
 
-export default function MiCuentaRedirectYRecuperacionPage() {
+function MiCuentaContenido() {
   const supabase = useMemo(() => createClient(), []);
+  const searchParams = useSearchParams();
 
-  const [esRecuperacion, setEsRecuperacion] = useState(false);
+  const modoParam = searchParams.get('modo');
+  const typeQuery = searchParams.get('type');
+  const tabParam = searchParams.get('tab') || searchParams.get('sec');
+  const seccionInicial = normalizarSeccionCuenta(tabParam);
+  const esRecuperacionPorQuery = modoParam === 'nueva-clave' || typeQuery === 'recovery';
+
+  const [esRecuperacion, setEsRecuperacion] = useState(esRecuperacionPorQuery);
   const [estado, setEstado] = useState('validando'); // 'validando' | 'listo' | 'completado' | 'expirado'
   const [correoCuenta, setCorreoCuenta] = useState('');
   const [motivoExpirado, setMotivoExpirado] = useState('');
@@ -56,8 +66,6 @@ export default function MiCuentaRedirectYRecuperacionPage() {
         typeHash === 'recovery';
 
       if (!recupera) {
-        const sec = search.get('sec') || 'inicio';
-        window.location.replace(`/#/cuenta/${sec}`);
         return;
       }
 
@@ -161,12 +169,8 @@ export default function MiCuentaRedirectYRecuperacionPage() {
     setReenviadoOk(true);
   }
 
-  if (!esRecuperacion) {
-    return (
-      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#FFF9FC', color: '#3C1053', fontWeight: 700 }}>
-        Abriendo tu cuenta en Dulcerías Candy...
-      </div>
-    );
+  if (!esRecuperacion && !esRecuperacionPorQuery) {
+    return <TiendaCandy vistaInicial="cuenta" seccionCuentaInicial={seccionInicial} />;
   }
 
   const largoOk = formClave.nueva.length >= 8;
@@ -392,5 +396,20 @@ export default function MiCuentaRedirectYRecuperacionPage() {
         </section>
       </main>
     </div>
+  );
+}
+
+export default function MiCuentaPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="cplus-loading" role="status" aria-live="polite">
+          <div className="candy-spinner" aria-hidden="true" />
+          <p>Cargando tu cuenta...</p>
+        </div>
+      }
+    >
+      <MiCuentaContenido />
+    </Suspense>
   );
 }

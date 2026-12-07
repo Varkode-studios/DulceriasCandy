@@ -1,8 +1,11 @@
 // Ruta: src/components/ecommerce/TiendaToastHost.jsx
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EVENTO_AVISO_TIENDA } from '@/lib/ecommerce/notificacionesTienda';
+
+const DURACION_SALIDA_MS = 240;
+const MAX_AVISOS_ACTIVOS = 2;
 
 function IconoAviso({ tipo }) {
   const base = {
@@ -84,45 +87,64 @@ function IconoAviso({ tipo }) {
 
 export default function TiendaToastHost() {
   const [avisos, setAvisos] = useState([]);
-  const timersRef = useRef(new Map());
+  const autoTimersRef = useRef(new Map());
+  const exitTimersRef = useRef(new Map());
+  const activosRef = useRef([]);
 
-  function cerrarAviso(id) {
+  const cerrarAviso = useCallback((id) => {
+    if (exitTimersRef.current.has(id)) return;
+
+    activosRef.current = activosRef.current.filter(x => x !== id);
+
+    const autoTimer = autoTimersRef.current.get(id);
+    if (autoTimer) {
+      clearTimeout(autoTimer);
+      autoTimersRef.current.delete(id);
+    }
+
     setAvisos(prev => prev.map(a => (a.id === id ? { ...a, saliendo: true } : a)));
-    setTimeout(() => {
+
+    const exitTimer = setTimeout(() => {
       setAvisos(prev => prev.filter(a => a.id !== id));
-      const t = timersRef.current.get(id);
-      if (t) {
-        clearTimeout(t);
-        timersRef.current.delete(id);
-      }
-    }, 240);
-  }
+      exitTimersRef.current.delete(id);
+    }, DURACION_SALIDA_MS);
+
+    exitTimersRef.current.set(id, exitTimer);
+  }, []);
 
   useEffect(() => {
     function manejarEvento(e) {
       const item = e.detail;
       if (!item?.titulo) return;
 
-      setAvisos(prev => {
-        const recortados = prev.slice(-2);
-        return [...recortados, { ...item, saliendo: false }];
-      });
+      while (activosRef.current.length >= MAX_AVISOS_ACTIVOS) {
+        cerrarAviso(activosRef.current[0]);
+      }
+
+      activosRef.current = [...activosRef.current, item.id];
+      setAvisos(prev => [...prev, { ...item, saliendo: false }]);
 
       const duracion = Math.max(1800, Number(item.duracion || 2800));
       const timer = setTimeout(() => {
         cerrarAviso(item.id);
       }, duracion);
 
-      timersRef.current.set(item.id, timer);
+      autoTimersRef.current.set(item.id, timer);
     }
+
+    const autoTimers = autoTimersRef.current;
+    const exitTimers = exitTimersRef.current;
 
     window.addEventListener(EVENTO_AVISO_TIENDA, manejarEvento);
     return () => {
       window.removeEventListener(EVENTO_AVISO_TIENDA, manejarEvento);
-      timersRef.current.forEach(t => clearTimeout(t));
-      timersRef.current.clear();
+      autoTimers.forEach(t => clearTimeout(t));
+      autoTimers.clear();
+      exitTimers.forEach(t => clearTimeout(t));
+      exitTimers.clear();
+      activosRef.current = [];
     };
-  }, []);
+  }, [cerrarAviso]);
 
   if (avisos.length === 0) return null;
 
@@ -155,15 +177,15 @@ export default function TiendaToastHost() {
       <style>{`
         .ct-host {
           position: fixed;
-          bottom: 26px;
+          bottom: 20px;
           left: 50%;
           transform: translateX(-50%);
           z-index: 320;
           display: flex;
           flex-direction: column;
           align-items: center;
-          gap: 10px;
-          width: min(430px, calc(100vw - 28px));
+          gap: 8px;
+          max-width: calc(100vw - 28px);
           pointer-events: none;
         }
         @media (max-width: 680px) {
@@ -175,78 +197,73 @@ export default function TiendaToastHost() {
         .ct-card {
           pointer-events: auto;
           cursor: pointer;
-          width: 100%;
+          width: fit-content;
+          max-width: min(420px, calc(100vw - 28px));
           box-sizing: border-box;
-          display: flex;
+          display: inline-flex;
           align-items: center;
-          gap: 12px;
-          padding: 12px 16px;
-          border-radius: 15px;
-          background: rgba(255, 255, 255, 0.98);
-          backdrop-filter: blur(10px);
+          gap: 11px;
+          padding: 9px 18px 9px 10px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.90);
+          backdrop-filter: blur(12px);
+          -webkit-backdrop-filter: blur(12px);
           color: #22182C;
-          border: 1px solid #E6DAF0;
-          border-left: 5px solid #EC008C;
+          border: 1px solid rgba(60, 16, 83, 0.08);
           box-shadow:
-            0 16px 38px rgba(45, 11, 66, 0.16),
-            0 2px 6px rgba(45, 11, 66, 0.06);
-          animation: ctEnter 0.34s cubic-bezier(0.22, 1.18, 0.36, 1) forwards;
-        }
-        .ct-card--exito {
-          border-left-color: #00A650;
-        }
-        .ct-card--alerta {
-          border-left-color: #F7941D;
+            0 12px 30px rgba(60, 16, 83, 0.12),
+            0 2px 8px rgba(236, 0, 140, 0.06);
+          will-change: transform, opacity;
+          animation: ctEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
         .ct-card--error {
-          border-left-color: #C8320A;
-          background: #FFF9F8;
-        }
-        .ct-card--neutro {
-          border-left-color: #9A8BA8;
+          background: rgba(255, 249, 248, 0.94);
+          border-color: rgba(200, 50, 10, 0.14);
         }
         .ct-card.saliendo {
-          animation: ctExit 0.24s cubic-bezier(0.4, 0, 1, 1) forwards;
+          pointer-events: none;
+          animation: ctExit 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
 
         .ct-ico {
-          width: 34px;
-          height: 34px;
+          width: 32px;
+          height: 32px;
           border-radius: 50%;
           display: grid;
           place-items: center;
           flex-shrink: 0;
-          background: #FFF2F9;
+          background: #FFF0F7;
           color: #EC008C;
-          border: 1px solid #F6CBE4;
+          border: 1px solid rgba(236, 0, 140, 0.12);
+          animation: ctIcoBounce 0.42s cubic-bezier(0.22, 1.35, 0.36, 1) both;
         }
         .ct-ico--favorito-off {
           background: #F6F0FB;
           color: #6B6178;
-          border-color: #E5DCF0;
+          border-color: rgba(60, 16, 83, 0.10);
         }
         .ct-ico--carrito,
         .ct-ico--pinata,
         .ct-ico--lock,
         .ct-ico--info {
-          background: #F6F0FB;
+          background: #FFF0F7;
           color: #3C1053;
-          border-color: #E5DCF0;
+          border-color: rgba(236, 0, 140, 0.12);
         }
         .ct-ico--check {
-          background: #E8F7EF;
+          background: #EBF9F1;
           color: #007A3B;
-          border-color: #BFEAD2;
+          border-color: rgba(0, 166, 80, 0.16);
         }
         .ct-ico--alerta {
-          background: #FEF3C7;
+          background: #FEF5E0;
           color: #B45309;
-          border-color: #FDE68A;
+          border-color: rgba(247, 148, 29, 0.20);
         }
         .ct-ico--error {
           background: #FDECE8;
           color: #C8320A;
-          border-color: #F7C5B8;
+          border-color: rgba(200, 50, 10, 0.18);
         }
 
         .ct-svg,
@@ -266,24 +283,26 @@ export default function TiendaToastHost() {
         .ct-body {
           min-width: 0;
           text-align: left;
-          flex: 1;
         }
         .ct-title {
           display: block;
           font-size: 13.5px;
-          font-weight: 800;
+          font-weight: 700;
           color: #3C1053;
-          line-height: 1.3;
+          line-height: 1.28;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         .ct-card--error .ct-title {
           color: #B42318;
         }
         .ct-msg {
           display: block;
-          font-size: 12.5px;
+          font-size: 12px;
           color: #5A5068;
-          margin-top: 2px;
-          line-height: 1.38;
+          margin-top: 1px;
+          line-height: 1.32;
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -292,13 +311,11 @@ export default function TiendaToastHost() {
         @keyframes ctEnter {
           0% {
             opacity: 0;
-            transform: translateY(18px) scale(0.94);
-            filter: blur(2px);
+            transform: translateY(16px) scale(0.92);
           }
           100% {
             opacity: 1;
             transform: translateY(0) scale(1);
-            filter: blur(0);
           }
         }
         @keyframes ctExit {
@@ -308,8 +325,13 @@ export default function TiendaToastHost() {
           }
           100% {
             opacity: 0;
-            transform: translateY(10px) scale(0.96);
+            transform: translateY(10px) scale(0.94);
           }
+        }
+        @keyframes ctIcoBounce {
+          0%   { transform: scale(0.76); }
+          55%  { transform: scale(1.1); }
+          100% { transform: scale(1); }
         }
         @keyframes ctHeartPop {
           0%   { transform: scale(0.55); }
@@ -317,11 +339,30 @@ export default function TiendaToastHost() {
           75%  { transform: scale(0.92); }
           100% { transform: scale(1); }
         }
+        @keyframes ctFadeIn {
+          0%   { opacity: 0; }
+          100% { opacity: 1; }
+        }
+        @keyframes ctFadeOut {
+          0%   { opacity: 1; }
+          100% { opacity: 0; }
+        }
         @media (prefers-reduced-motion: reduce) {
-          .ct-card,
-          .ct-card.saliendo,
+          .ct-card {
+            animation-name: ctFadeIn !important;
+            animation-duration: 0.2s !important;
+            animation-timing-function: ease !important;
+            animation-fill-mode: forwards !important;
+          }
+          .ct-card.saliendo {
+            animation-name: ctFadeOut !important;
+            animation-duration: 0.2s !important;
+            animation-timing-function: ease !important;
+            animation-fill-mode: forwards !important;
+          }
+          .ct-ico,
           .ct-svg--pop {
-            animation: none;
+            animation: none !important;
           }
         }
       `}</style>

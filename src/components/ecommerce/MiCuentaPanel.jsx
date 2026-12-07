@@ -13,6 +13,7 @@ import {
   productoEstaEnLista,
   quitarProductoDeLista
 } from '@/lib/ecommerce/listasCliente';
+import { CONFIG_PLUS_BASE, normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
 
 const WHATSAPP_TIENDA = '522214349590';
 const LLAVE_ENTREGA = 'candy_entrega_v1';
@@ -239,6 +240,22 @@ export default function MiCuentaPanel({
   const supabase = useMemo(() => createClient(), []);
   const seccionActiva = NOMBRES_SECCION[seccion] ? seccion : 'inicio';
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !onCambiarSeccion) return;
+    const qs = new URLSearchParams(window.location.search);
+    const tabParam = qs.get('tab');
+    if (!tabParam) return;
+    const destino = normalizarSeccionCuenta(tabParam);
+    if (destino !== seccionActiva) {
+      onCambiarSeccion(destino);
+    }
+    try {
+      qs.delete('tab');
+      const resto = qs.toString();
+      window.history.replaceState({}, '', window.location.pathname + (resto ? `?${resto}` : '') + window.location.hash);
+    } catch (_) {}
+  }, [onCambiarSeccion, seccionActiva]);
+
   const [cargando, setCargando] = useState(true);
   const [cliente, setCliente] = useState(null);
   const [pedidos, setPedidos] = useState([]);
@@ -247,13 +264,7 @@ export default function MiCuentaPanel({
   const [catalogoStock, setCatalogoStock] = useState([]);
   const [facturas, setFacturas] = useState([]);
   const [mensajesLeidos, setMensajesLeidos] = useState([]);
-  const [configPlus, setConfigPlus] = useState({
-    plus_min_pedidos: 10,
-    plus_min_monto: 5000,
-    plus_envio_gratis: true,
-    plus_envio_gratis_minimo: 400,
-    plus_descuento_pct: 0
-  });
+  const [configPlus, setConfigPlus] = useState(() => ({ ...CONFIG_PLUS_BASE }));
 
   // Favoritos y Listas (sincronizados con Supabase)
   const [listasCliente, setListasCliente] = useState([]);
@@ -1446,6 +1457,14 @@ export default function MiCuentaPanel({
 
         .wmc-panel { animation: wmcFadeSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
         .wmc-spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid #EAE0F3; border-top-color: #EC008C; margin: 0 auto 14px; animation: wmcSpin 0.8s linear infinite; }
+        .wmc-contenido-fade { animation: wmcFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both; }
+        @keyframes wmcFadeIn {
+          from { opacity: 0; transform: translateY(6px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .wmc-contenido-fade { animation: none; }
+        }
         .wmc-h2 { margin: 0 0 6px; font-size: 24px; font-weight: 900; color: #22182C; letter-spacing: -0.02em; }
         .wmc-sub { margin: 0 0 20px; font-size: 13.5px; color: #665B73; line-height: 1.5; }
         .wmc-section-lbl { margin: 0 0 12px; font-size: 15px; font-weight: 800; color: #22182C; }
@@ -2209,7 +2228,7 @@ export default function MiCuentaPanel({
           <p style={{ margin: 0, fontWeight: 600 }}>Cargando tu cuenta...</p>
         </div>
       ) : (
-        <>
+        <div className="wmc-contenido-fade">
           <div className="wmc-subbar">
             <nav className="wmc-migas" aria-label="Ubicación">
               <button type="button" onClick={() => onIrATienda && onIrATienda('#/')}>Inicio</button>
@@ -4085,7 +4104,7 @@ export default function MiCuentaPanel({
               Dar comentarios
             </a>
           </div>
-        </>
+        </div>
       )}
 
       {/* MODAL CREAR NUEVA LISTA */}
