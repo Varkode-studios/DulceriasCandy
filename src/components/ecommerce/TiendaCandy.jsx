@@ -154,6 +154,8 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
   const timerCartPopRef = useRef(null);
   const verificandoSesionRef = useRef(true);
   const redirigiendoPlusRef = useRef(false);
+  const productoFichaActivoRef = useRef(null);
+  const firmaFichaActivaRef = useRef('');
   const [seccionCuenta, setSeccionCuenta] = useState(() =>
     esVistaCuenta ? normalizarSeccionCuenta(seccionCuentaInicial) : null
   );
@@ -1698,32 +1700,73 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     /* ─────────── FICHA DE PRODUCTO ─────────── */
     let cantidadFicha = 1;
-    function pintarFicha(p){
-      cantidadFicha = 1;
+    function pintarFicha(p, { preservarEstado = false } = {}){
+      const idActual = String(p.id);
+      const esMismoProducto =
+        String(productoFichaActivoRef.current || '') === idActual &&
+        !$('#vista-producto')?.hidden;
+      const topeMax = p.tope || 20;
+      const fav = esProductoFavorito(p);
+      const firma = JSON.stringify([
+        idActual,
+        p.nombre,
+        p.marca || '',
+        p.cat,
+        p.unidad,
+        p.precio,
+        p.antes || null,
+        p.stock ?? null,
+        p.tope || 20,
+        p.es_transaccional !== false,
+        p.etiqueta || '',
+        p.img || '',
+        p.desc || '',
+        fav
+      ]);
+
+      if (preservarEstado && esMismoProducto && firmaFichaActivaRef.current === firma) {
+        return;
+      }
+
+      if (preservarEstado && esMismoProducto) {
+        cantidadFicha = Math.max(1, Math.min(cantidadFicha, topeMax));
+      } else {
+        cantidadFicha = 1;
+      }
+
       const off = pctOff(p);
       const conDesc = p.precio * CONFIG.piezasParaDescuento * (1-CONFIG.descuentoPorProducto);
       const agotado = p.stock !== undefined && p.stock <= 0;
       const soloCotizar = p.es_transaccional === false;
-      const fav = esProductoFavorito(p);
       const descripcionFinal = p.desc && p.desc.trim()
         ? p.desc
         : `${p.nombre} en presentación ${p.unidad}. Disponible para compra en línea y recolección en sucursal.`;
 
-      registrarVistaProductoUnica(supabase, {
-        id_producto: p.id_db || null,
-        codigo_barras: String(p.id),
-        nombre_producto: p.nombre,
-        categoria: nombreCat(p.cat),
-        valor_texto: agotado ? 'agotado' : (off > 0 ? `oferta_${off}` : 'normal'),
-        monto: Number(p.precio || 0),
-        id_cliente: usuario?.id_cliente || null
-      });
+      if (!esMismoProducto) {
+        registrarVistaProductoUnica(supabase, {
+          id_producto: p.id_db || null,
+          codigo_barras: idActual,
+          nombre_producto: p.nombre,
+          categoria: nombreCat(p.cat),
+          valor_texto: agotado ? 'agotado' : (off > 0 ? `oferta_${off}` : 'normal'),
+          monto: Number(p.precio || 0),
+          id_cliente: usuario?.id_cliente || null
+        });
+      }
 
       const botonesFicha = agotado
         ? `<button class="btn btn--fantasma ficha__add" disabled>Agotado</button>`
         : soloCotizar
         ? `<a class="btn btn--wa ficha__add" data-wa-cotizar="${p.id}" href="${waLink(`¡Hola! Quiero cotizar por mayoreo: ${p.nombre} (${p.unidad})`)}" target="_blank" rel="noopener">Cotizar por WhatsApp</a>`
         : `<button type="button" class="btn btn--primario btn-add ficha__add" id="f-add">${capasBotonAgregar('Agregar al carrito')}</button>`;
+
+      const catColor = obtenerCategoriasDisponibles().find(c => c.id === p.cat)?.color || 'var(--marca)';
+      const svgCamionFicha = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4" width="14" height="11" rx="2" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 8h4l3 3.5V15h-7V8z" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="2.2" stroke-width="1.9"/><circle cx="18.5" cy="18" r="2.2" stroke-width="1.9"/></svg>`;
+      const svgTagFicha = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><line x1="7" y1="7" x2="7.01" y2="7" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+      const svgMenosFicha = `<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+      const svgMasFicha = `<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" stroke-width="2.2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+      const svgTiendaFicha = `<svg class="ficha__meta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 11.5V20h14v-8.5" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const svgTarjetaFicha = `<svg class="ficha__meta-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><line x1="2" y1="10" x2="22" y2="10" stroke-width="1.85"/></svg>`;
 
       $('#vista-producto').innerHTML = `
       <div class="ficha">
@@ -1738,7 +1781,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           </div>
           <div class="ficha__info">
             <div class="ficha__top">
-              <p class="ficha__cat">${nombreCat(p.cat)}${p.marca ? ` · ${escapar(p.marca)}` : ''}${p.etiqueta==='top'?' · Más vendido':''}</p>
+              <p class="ficha__cat">
+                <span class="ficha__cat-dot" style="background:${catColor}" aria-hidden="true"></span>
+                <span>${nombreCat(p.cat)}${p.marca ? ` · ${escapar(p.marca)}` : ''}${p.etiqueta==='top'?' · Más vendido':''}</span>
+              </p>
               <button
                 type="button"
                 class="prod__fav prod__fav--ficha ${fav ? 'on' : ''}"
@@ -1753,28 +1799,35 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             </div>
             <h1 class="ficha__nom">${escapar(p.nombre)}</h1>
             ${p.antes?`<p class="ficha__antes">${dinero(p.antes)}</p>`:''}
-            <p class="ficha__precio">${dinero(p.precio)}${off?`<span class="ficha__off">${off}% OFF</span>`:''}</p>
-            <p class="ficha__unidad">Presentación: ${escapar(p.unidad)}</p>
-            <p class="ficha__envio"><span aria-hidden="true">🚚</span> Envío a domicilio en Puebla por ${dinero(CONFIG.costoEnvio)} · recoge gratis en sucursal</p>
-            <div class="ficha__vol">
-              Llevando <b>${CONFIG.piezasParaDescuento} o más piezas</b> de este producto,
-              el precio baja a <b>${dinero(conDesc/CONFIG.piezasParaDescuento)}</b> cada una.
+            <p class="ficha__precio"><span>${dinero(p.precio)}</span>${off?`<span class="ficha__off">${off}% OFF</span>`:''}</p>
+            <p class="ficha__unidad">Presentación: <b>${escapar(p.unidad)}</b></p>
+            <p class="ficha__envio">
+              <span class="ficha__envio-ico" aria-hidden="true">${svgCamionFicha}</span>
+              <span>Envío a domicilio en Puebla por ${dinero(CONFIG.costoEnvio)} · recoge gratis en sucursal</span>
+            </p>
+            <div class="ficha__vol" id="f-vol">
+              <span class="ficha__vol-ico" aria-hidden="true">${svgTagFicha}</span>
+              <span>Llevando <b>${CONFIG.piezasParaDescuento} o más piezas</b> de este producto,
+              el precio baja a <b>${dinero(conDesc/CONFIG.piezasParaDescuento)}</b> cada una.</span>
             </div>
             <p class="ficha__desc">${escapar(descripcionFinal)}</p>
             <div class="ficha__compra">
               <div class="ficha__compra-fila">
                 <div class="cantidad__ctrl">
-                  <button type="button" id="f-menos" aria-label="Menos">−</button>
+                  <button type="button" id="f-menos" aria-label="Menos">${svgMenosFicha}</button>
                   <span id="f-cant">1</span>
-                  <button type="button" id="f-mas" aria-label="Más">+</button>
+                  <button type="button" id="f-mas" aria-label="Más">${svgMasFicha}</button>
                 </div>
                 ${botonesFicha}
               </div>
-              <small class="ficha__nota" id="f-nota"></small>
+              <div class="ficha__progreso" id="f-progreso">
+                <small class="ficha__nota" id="f-nota"></small>
+                <span class="ficha__prog-bar" aria-hidden="true"><i id="f-prog-fill"></i></span>
+              </div>
             </div>
             <div class="ficha__meta">
-              <span>Recoge sin costo en cualquiera de nuestras 8 sucursales de entrega.</span>
-              <span>Paga con tarjeta o transferencia, o en efectivo al recoger en tienda.</span>
+              <span class="ficha__meta-it">${svgTiendaFicha}<span>Recoge sin costo en cualquiera de nuestras 8 sucursales de entrega.</span></span>
+              <span class="ficha__meta-it">${svgTarjetaFicha}<span>Paga con tarjeta o transferencia, o en efectivo al recoger en tienda.</span></span>
             </div>
           </div>
         </div>
@@ -1782,13 +1835,24 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       $('#vista-tienda').hidden = true;
       $('#vista-producto').hidden = false;
-      window.scrollTo(0, 0);
+      const debiaSubirAlTope = !esMismoProducto && !preservarEstado;
+      productoFichaActivoRef.current = idActual;
+      firmaFichaActivaRef.current = firma;
+      if (debiaSubirAlTope) {
+        window.scrollTo(0, 0);
+      }
 
       const nota = ()=>{
+        const aplicaVol = cantidadFicha >= CONFIG.piezasParaDescuento;
+        const pct = Math.min(100, Math.round((cantidadFicha / CONFIG.piezasParaDescuento) * 100));
         $('#f-cant').textContent = cantidadFicha;
-        $('#f-nota').textContent = cantidadFicha >= CONFIG.piezasParaDescuento
+        $('#f-nota').textContent = aplicaVol
           ? `Aplica −5%: ${dinero(p.precio*cantidadFicha*(1-CONFIG.descuentoPorProducto))}`
           : `Faltan ${CONFIG.piezasParaDescuento-cantidadFicha} para el 5%`;
+        $('#f-progreso')?.classList.toggle('ficha__progreso--ok', aplicaVol);
+        $('#f-vol')?.classList.toggle('ficha__vol--activo', aplicaVol);
+        const fill = $('#f-prog-fill');
+        if (fill) fill.style.width = `${pct}%`;
       };
       nota();
 
@@ -1828,6 +1892,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         cerrarOrden();
         $('#vista-tienda').hidden = true;
         $('#vista-producto').hidden = true;
+        productoFichaActivoRef.current = null;
+        firmaFichaActivaRef.current = '';
         setSeccionCuenta(mCuenta[1] || 'inicio');
         actualizarEstadoLinksCatnav();
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1849,6 +1915,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
       }
       $('#vista-producto').hidden = true;
+      productoFichaActivoRef.current = null;
+      firmaFichaActivaRef.current = '';
       if (esVistaCuenta) {
         $('#vista-tienda').hidden = true;
         actualizarEstadoLinksCatnav();
@@ -5021,7 +5089,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         if (m) {
           const prodAbierto = PRODUCTOS.find(x => String(x.id) === String(m[1]));
           if (prodAbierto) {
-            pintarFicha(prodAbierto);
+            pintarFicha(prodAbierto, { preservarEstado: true });
           } else {
             location.hash = '#/';
           }
