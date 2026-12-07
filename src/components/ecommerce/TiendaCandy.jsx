@@ -77,6 +77,64 @@ function formatearPrecioBusqueda(n) {
   return '$' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+// TODO: reemplazar por textos legales definitivos aprobados por el cliente
+const TEXTOS_LEGALES_BORRADOR = {
+  terminos: {
+    titulo: 'Términos y Condiciones',
+    version: 'borrador-v0.1',
+    aviso: 'Contenido provisional en revisión legal por Dulcerías Candy. No constituye la versión definitiva.',
+    secciones: [
+      {
+        titulo: '1. Envíos en Puebla y recolección en sucursales',
+        texto: 'Realizamos entregas a domicilio dentro de la ciudad de Puebla (sujetas a cobertura de código postal) y recolección sin costo en nuestras 8 sucursales autorizadas. Los pedidos confirmados antes de las 4:30 PM se programan para surtido el mismo día hábil; los posteriores pasan al siguiente turno hábil.'
+      },
+      {
+        titulo: '2. Precios y descuento automático del 5%',
+        texto: 'Todos los precios publicados están expresados en pesos mexicanos (MXN) e incluyen impuestos aplicables. Al agregar 5 o más piezas del mismo producto al carrito, se aplica automáticamente un 5% de descuento directo sobre esa partida. Las promociones y cupones en línea son exclusivos para compra en tienda virtual y no son acumulables en tiendas físicas.'
+      },
+      {
+        titulo: '3. Membresía Candy Plus',
+        texto: 'Tu cuenta acumula automáticamente pedidos confirmados y monto de compra hacia la meta vigente de Candy Plus. Al cumplir ambos requisitos, se habilita tu tarjeta digital con beneficios automáticos como envío gratis en Puebla a partir del monto mínimo vigente y acceso prioritario a temporadas especiales.'
+      },
+      {
+        titulo: '4. Cambios, devoluciones y Saldo a Favor',
+        texto: 'Cualquier incidencia por daño, faltante o caducidad debe reportarse dentro de las primeras 24 horas naturales posteriores a la entrega con evidencia fotográfica. Conforme a la política vigente, no se realizan reembolsos en efectivo; las soluciones aprobadas se otorgan mediante reposición de producto o abono en Saldo a Favor.'
+      },
+      {
+        titulo: '5. Autofacturación CFDI 4.0',
+        texto: 'Puedes registrar y actualizar tus datos fiscales (RFC, razón social, régimen fiscal, uso de CFDI y código postal fiscal) desde tu portal Mi cuenta para generar tus facturas electrónicas CFDI 4.0 dentro del periodo correspondiente.'
+      }
+    ]
+  },
+  privacidad: {
+    titulo: 'Aviso de Privacidad',
+    version: 'borrador-v0.1',
+    aviso: 'Contenido provisional en revisión legal por Dulcerías Candy. No constituye la versión definitiva.',
+    secciones: [
+      {
+        titulo: '1. Responsable del tratamiento',
+        texto: 'Dulcerías Candy, con domicilio operativo en la ciudad de Puebla, Puebla, México, es responsable del uso y protección de los datos personales que nos proporcionas al crear tu cuenta y realizar compras en nuestra tienda en línea.'
+      },
+      {
+        titulo: '2. Datos personales que recabamos',
+        texto: 'Para gestionar tu cuenta y pedidos recabamos nombre completo, correo electrónico, número celular, dirección de entrega o sucursal de recolección y, de forma opcional cuando solicites factura, tus datos fiscales CFDI 4.0. Los datos de pago con tarjeta no se almacenan en texto plano en tu expediente.'
+      },
+      {
+        titulo: '3. Finalidades del tratamiento',
+        texto: 'Utilizamos tus datos para validar tu identidad, procesar y surtir tus pedidos, emitir comprobantes, administrar tu progreso de Candy Plus y Saldo a Favor, y atender garantías. Únicamente si marcas la casilla opcional correspondiente, podremos enviarte promociones y avisos de temporada por WhatsApp.'
+      },
+      {
+        titulo: '4. Derechos ARCO y revocación',
+        texto: 'En todo momento puedes ejercer tus derechos de Acceso, Rectificación, Cancelación u Oposición (ARCO), así como revocar tu consentimiento para comunicaciones promocionales, actualizando tus preferencias en Mi cuenta o escribiéndonos a administracion@dulceriascandy.com.'
+      },
+      {
+        titulo: '5. Contacto y cambios al aviso',
+        texto: 'Para dudas sobre el tratamiento de tus datos personales puedes comunicarte al correo administracion@dulceriascandy.com o a través de nuestro canal oficial de atención por WhatsApp. Cualquier actualización será publicada en esta misma sección.'
+      }
+    ]
+  }
+};
+
 export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInicial = 'inicio' } = {}) {
   const esVistaCandyPlus = vistaInicial === 'candy-plus';
   const esVistaCuenta = vistaInicial === 'cuenta';
@@ -3330,10 +3388,83 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
     }
 
-    function vistaCuenta(v){
+    const legalOverlay = $('#cuenta-legal');
+    const legalTitulo = $('#cuenta-legal-titulo');
+    const legalAviso = $('#cuenta-legal-aviso');
+    const legalCuerpo = $('#cuenta-legal-cuerpo');
+    let ultimoTriggerLegal = null;
+    let timerCerrarCuenta = null;
+
+    const legalAbierto = () => Boolean(legalOverlay?.classList.contains('abierto'));
+
+    function limpiarErrorTerminos() {
+      const wrap = $('#c-terminos-wrap');
+      const err = $('#c-terminos-err');
+      const chk = $('#c-terminos');
+      wrap?.classList.remove('chk-candy--err');
+      if (err) err.textContent = '';
+      chk?.removeAttribute('aria-invalid');
+    }
+
+    function abrirVisorLegal(tipo, triggerEl = null) {
+      const doc = TEXTOS_LEGALES_BORRADOR[tipo] || TEXTOS_LEGALES_BORRADOR.terminos;
+      if (!legalOverlay || !doc) return;
+      ultimoTriggerLegal = triggerEl || document.activeElement;
+      if (legalTitulo) legalTitulo.textContent = doc.titulo;
+      if (legalAviso) legalAviso.textContent = doc.aviso;
+      if (legalCuerpo) {
+        legalCuerpo.innerHTML = doc.secciones.map(s => `
+          <section class="cuenta-legal__sec">
+            <h4>${escapar(s.titulo)}</h4>
+            <p>${escapar(s.texto)}</p>
+          </section>`).join('');
+        legalCuerpo.scrollTop = 0;
+      }
+      legalOverlay.inert = false;
+      legalOverlay.classList.add('abierto');
+      legalOverlay.setAttribute('aria-hidden', 'false');
+      $('#cuenta-legal-cerrar')?.focus({ preventScroll: true });
+    }
+
+    function cerrarVisorLegal(devolverFoco = true) {
+      if (!legalOverlay || !legalAbierto()) return;
+      legalOverlay.classList.remove('abierto');
+      legalOverlay.setAttribute('aria-hidden', 'true');
+      legalOverlay.inert = true;
+      if (devolverFoco && ultimoTriggerLegal && typeof ultimoTriggerLegal.focus === 'function') {
+        ultimoTriggerLegal.focus({ preventScroll: true });
+      }
+      ultimoTriggerLegal = null;
+    }
+
+    if (legalOverlay) legalOverlay.inert = true;
+
+    function cerrarCuentaModal() {
+      cerrarVisorLegal(false);
+      if (!dlg.open || dlg.classList.contains('cuenta--cerrando')) return;
+      if (quieto()) {
+        dlg.close();
+        return;
+      }
+      dlg.classList.add('cuenta--cerrando');
+      if (timerCerrarCuenta) clearTimeout(timerCerrarCuenta);
+      timerCerrarCuenta = setTimeout(() => {
+        timerCerrarCuenta = null;
+        dlg.classList.remove('cuenta--cerrando');
+        if (dlg.open) dlg.close();
+      }, 190);
+    }
+
+    function vistaCuenta(v, { animar = true } = {}){
       const cfg = VISTAS[v];
+      cerrarVisorLegal(false);
+      limpiarErrorTerminos();
       Object.entries(VISTAS).forEach(([k, c]) => { $(c.panel).hidden = k !== v; });
-      $('#cuenta-tabs').hidden = !cfg.tabs;
+      const tabsEl = $('#cuenta-tabs');
+      if (tabsEl) {
+        tabsEl.hidden = !cfg.tabs;
+        tabsEl.dataset.activa = v === 'crear' ? 'crear' : 'entrar';
+      }
       $('#cuenta-nota').hidden = !cfg.tabs;
       $$('#cuenta-tabs [role="tab"]').forEach(b => {
         const on = b.dataset.vista === v;
@@ -3364,9 +3495,21 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (v === 'recuperar'){ $('#recuperar-pasos').hidden = false; $('#recuperar-ok').hidden = true; }
       if (v === 'perfil') pintarPerfil();
 
+      const cuerpoCuenta = $('.cuenta__cuerpo', dlg);
+      if (cuerpoCuenta) cuerpoCuenta.scrollTop = 0;
+
+      if (animar && !quieto()) {
+        const panelActivo = $(cfg.panel);
+        if (panelActivo) {
+          panelActivo.classList.remove('cuenta-vista-in');
+          void panelActivo.offsetWidth;
+          panelActivo.classList.add('cuenta-vista-in');
+        }
+      }
+
       if (dlg.open && matchMedia('(pointer:fine)').matches){
         const primero = $(`${cfg.panel} input, ${cfg.panel} button`);
-        if (primero) primero.focus();
+        if (primero) primero.focus({ preventScroll: true });
       }
     }
 
@@ -3392,8 +3535,9 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         return;
       }
       if (!desdeCheckout) pendienteIrAPago = false;
+      dlg.classList.remove('cuenta--cerrando');
       if (!dlg.open){ dlg.showModal(); document.body.style.overflow = 'hidden'; }
-      vistaCuenta(v);
+      vistaCuenta(v, { animar: false });
     }
 
     function redirigirATarjetaPlus() {
@@ -3457,10 +3601,27 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
     };
 
+    dlg.addEventListener('cancel', (e) => {
+      if (legalAbierto()) {
+        e.preventDefault();
+        cerrarVisorLegal(true);
+        return;
+      }
+      e.preventDefault();
+      cerrarCuentaModal();
+    }, { signal });
+
     dlg.addEventListener('close', () => {
+      if (timerCerrarCuenta) {
+        clearTimeout(timerCerrarCuenta);
+        timerCerrarCuenta = null;
+      }
+      dlg.classList.remove('cuenta--cerrando');
+      cerrarVisorLegal(false);
+      limpiarErrorTerminos();
       pendienteIrAPago = false;
       pendienteIrAPlus = false;
-      if ($('#carrito').hidden && !dlgPago.open) document.body.style.overflow = '';
+      if (!carritoAbierto() && !dlgPago.open) document.body.style.overflow = '';
     }, { signal });
 
     function pintarPerfil(){
@@ -3582,19 +3743,47 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }, { signal });
 
     dlg.addEventListener('click', e => {
-      if (e.target === dlg || e.target.closest('[data-cerrar-cuenta]')){ dlg.close(); return; }
+      const abrirLegal = e.target.closest('[data-abrir-legal]');
+      if (abrirLegal) {
+        e.preventDefault();
+        e.stopPropagation();
+        abrirVisorLegal(abrirLegal.dataset.abrirLegal, abrirLegal);
+        return;
+      }
+      if (e.target.closest('[data-cerrar-legal]') || e.target.classList?.contains('cuenta-legal__velo')) {
+        e.preventDefault();
+        e.stopPropagation();
+        cerrarVisorLegal(true);
+        return;
+      }
+      if (e.target === dlg) {
+        if (legalAbierto()) {
+          cerrarVisorLegal(true);
+          return;
+        }
+        cerrarCuentaModal();
+        return;
+      }
+      if (e.target.closest('[data-cerrar-cuenta]')) {
+        cerrarCuentaModal();
+        return;
+      }
       const ver = e.target.closest('.ver-clave');
       if (ver){
         const inp = ver.previousElementSibling;
         const mostrar = inp.type === 'password';
         inp.type = mostrar ? 'text' : 'password';
-        ver.textContent = mostrar ? 'Ocultar' : 'Ver';
-        ver.setAttribute('aria-pressed', mostrar);
+        ver.classList.toggle('ver-clave--visible', mostrar);
+        ver.setAttribute('aria-pressed', String(mostrar));
         ver.setAttribute('aria-label', mostrar ? 'Ocultar contraseña' : 'Ver contraseña');
         return;
       }
       const v = e.target.closest('[data-vista]');
       if (v) vistaCuenta(v.dataset.vista);
+    }, { signal });
+
+    $('#c-terminos')?.addEventListener('change', (e) => {
+      if (e.currentTarget.checked) limpiarErrorTerminos();
     }, { signal });
 
     $('#cuenta-tabs').addEventListener('keydown', e => {
@@ -3624,7 +3813,22 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     $('#form-crear').addEventListener('submit', async e => {
       e.preventDefault();
       const f = e.currentTarget;
-      const d = validar(f); if (!d) return;
+      const d = validar(f);
+      const chkTerminos = $('#c-terminos');
+      const aceptoTerminos = Boolean(chkTerminos?.checked);
+      if (!aceptoTerminos) {
+        $('#c-terminos-wrap')?.classList.add('chk-candy--err');
+        chkTerminos?.setAttribute('aria-invalid', 'true');
+        const errTerminos = $('#c-terminos-err');
+        if (errTerminos) {
+          errTerminos.textContent = 'Debes aceptar los Términos y Condiciones y el Aviso de Privacidad para crear tu cuenta.';
+        }
+        if (d) chkTerminos?.focus();
+        return;
+      }
+      limpiarErrorTerminos();
+      if (!d) return;
+      // TODO: al aprobar los textos legales finales, enviar aquí terminos_aceptados_at y terminos_version
       const r = await conEspera(f, () => API.registrar({
         nombre: d.nombre.trim(),
         correo: d.correo.trim(),
@@ -4940,6 +5144,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       clearInterval(bannerTimer);
       clearTimeout(busquedaTimer);
       clearTimeout(timerHidratarBusqueda);
+      if (timerCerrarCuenta) clearTimeout(timerCerrarCuenta);
       if (timerCerrarPago) clearTimeout(timerCerrarPago);
       if (timerTransicionCatRef.current) {
         clearTimeout(timerTransicionCatRef.current);
@@ -6410,7 +6615,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       {/* ══════════ MODAL: MI CUENTA (SUPABASE AUTH + tbl_clientes) ══════════ */}
       <dialog className="cuenta" id="cuenta" aria-labelledby="cuenta-t">
         <div className="cuenta__caja">
-          <button type="button" className="cerrar cuenta__cerrar" data-cerrar-cuenta aria-label="Cerrar">✕</button>
+          <button type="button" className="cuenta__cerrar" data-cerrar-cuenta aria-label="Cerrar">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+              <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+            </svg>
+          </button>
 
           <aside className="cuenta__lado">
             <img className="cuenta__dulce cuenta__dulce--1" src="/img/Gomita.png" alt="" aria-hidden="true" />
@@ -6426,9 +6636,35 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             />
             <p className="cuenta__lema">Tu cuenta <span>más dulce</span></p>
             <ul className="cuenta__beneficios">
-              <li><span aria-hidden="true">⚡</span>Pide más rápido: tus datos van solos en cada pedido</li>
-              <li><span aria-hidden="true">💳</span>Paga en segundos con tarjeta o transferencia</li>
-              <li><span aria-hidden="true">🎁</span>Entérate primero de promociones y temporada de aguinaldos</li>
+              <li>
+                <span className="cuenta__ben-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+                <span>Pide más rápido: tus datos van solos en cada pedido</span>
+              </li>
+              <li>
+                <span className="cuenta__ben-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <rect x="2" y="5" width="20" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <line x1="2" y1="10" x2="22" y2="10" strokeWidth="1.9" />
+                  </svg>
+                </span>
+                <span>Paga en segundos con tarjeta o transferencia</span>
+              </li>
+              <li>
+                <span className="cuenta__ben-ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <polyline points="20 12 20 22 4 22 4 12" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <rect x="2" y="7" width="20" height="5" rx="1" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <line x1="12" y1="22" x2="12" y2="7" strokeWidth="1.9" />
+                    <path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+                <span>Entérate primero de promociones y temporada de aguinaldos</span>
+              </li>
             </ul>
           </aside>
 
@@ -6436,7 +6672,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <h2 className="cuenta__t" id="cuenta-t">¡Qué gusto verte!</h2>
             <p className="cuenta__sub" id="cuenta-sub"></p>
 
-            <div className="cuenta__tabs" id="cuenta-tabs" role="tablist" aria-label="Acceso">
+            <div className="cuenta__tabs" id="cuenta-tabs" data-activa="entrar" role="tablist" aria-label="Acceso">
+              <span className="cuenta__tabs-ind" aria-hidden="true"></span>
               <button type="button" role="tab" id="tab-entrar" data-vista="entrar" aria-controls="form-entrar" aria-selected="true">Iniciar sesión</button>
               <button type="button" role="tab" id="tab-crear"  data-vista="crear"  aria-controls="form-crear"  aria-selected="false" tabIndex={-1}>Crear cuenta</button>
             </div>
@@ -6446,26 +6683,47 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
               <div className="campo">
                 <label htmlFor="e-correo">Correo electrónico</label>
-                <input id="e-correo" name="correo" type="email" autoComplete="email" inputMode="email"
-                       placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="e-correo-err" />
+                <div className="campo__in">
+                  <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <polyline points="3 7 12 13 21 7" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <input id="e-correo" name="correo" type="email" autoComplete="email" inputMode="email"
+                         placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="e-correo-err" />
+                </div>
                 <p className="campo__err" id="e-correo-err"></p>
               </div>
 
               <div className="campo">
                 <label htmlFor="e-clave">Contraseña</label>
-                <div className="campo__clave">
+                <div className="campo__in campo__clave">
+                  <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
                   <input id="e-clave" name="clave" type="password" autoComplete="current-password"
-                         data-regla="clave" aria-describedby="e-clave-err" />
-                  <button type="button" className="ver-clave" aria-label="Ver contraseña" aria-pressed="false">Ver</button>
+                         placeholder="Tu contraseña" data-regla="clave" aria-describedby="e-clave-err" />
+                  <button type="button" className="ver-clave" aria-label="Ver contraseña" aria-pressed="false">
+                    <svg className="ver-clave__ico ver-clave__ico--ver" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="12" cy="12" r="3" strokeWidth="1.9" />
+                    </svg>
+                    <svg className="ver-clave__ico ver-clave__ico--ocultar" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <line x1="2" y1="2" x2="22" y2="22" strokeWidth="1.9" strokeLinecap="round" />
+                    </svg>
+                  </button>
                 </div>
                 <p className="campo__err" id="e-clave-err"></p>
               </div>
 
               <div className="cuenta__fila">
-                <button type="button" className="link" data-vista="recuperar">¿Olvidaste tu contraseña?</button>
+                <button type="button" className="cuenta__olvide" data-vista="recuperar">¿Olvidaste tu contraseña?</button>
               </div>
 
-              <button type="submit" className="btn btn--primario btn--bloque" data-cargando="Entrando…">Entrar</button>
+              <button type="submit" className="btn btn--primario btn--bloque cuenta__cta" data-cargando="Entrando…">Entrar</button>
             </form>
 
             <form className="cuenta__form" id="form-crear" role="tabpanel" aria-labelledby="tab-crear" noValidate hidden>
@@ -6473,40 +6731,106 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
               <div className="campo">
                 <label htmlFor="c-nombre">Nombre completo</label>
-                <input id="c-nombre" name="nombre" type="text" autoComplete="name"
-                       placeholder="¿Cómo te llamas?" data-regla="nombre" aria-describedby="c-nombre-err" />
+                <div className="campo__in">
+                  <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <circle cx="12" cy="7" r="4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <input id="c-nombre" name="nombre" type="text" autoComplete="name"
+                         placeholder="¿Cómo te llamas?" data-regla="nombre" aria-describedby="c-nombre-err" />
+                </div>
                 <p className="campo__err" id="c-nombre-err"></p>
               </div>
 
               <div className="campo">
                 <label htmlFor="c-correo">Correo electrónico</label>
-                <input id="c-correo" name="correo" type="email" autoComplete="email" inputMode="email"
-                       placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="c-correo-err" />
+                <div className="campo__in">
+                  <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <polyline points="3 7 12 13 21 7" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <input id="c-correo" name="correo" type="email" autoComplete="email" inputMode="email"
+                         placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="c-correo-err" />
+                </div>
                 <p className="campo__err" id="c-correo-err"></p>
               </div>
 
               <div className="campo">
                 <label htmlFor="c-tel">Celular</label>
-                <input id="c-tel" name="tel" type="tel" autoComplete="tel-national" inputMode="numeric"
-                       placeholder="10 dígitos" maxLength={14} data-regla="tel" aria-describedby="c-tel-ayuda c-tel-err" />
+                <div className="campo__in">
+                  <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <input id="c-tel" name="tel" type="tel" autoComplete="tel-national" inputMode="numeric"
+                         placeholder="10 dígitos" maxLength={14} data-regla="tel" aria-describedby="c-tel-ayuda c-tel-err" />
+                </div>
                 <p className="campo__ayuda" id="c-tel-ayuda">Por si necesitamos avisarte algo de tu entrega.</p>
                 <p className="campo__err" id="c-tel-err"></p>
               </div>
 
               <div className="campo">
                 <label htmlFor="c-clave">Contraseña</label>
-                <div className="campo__clave">
+                <div className="campo__in campo__clave">
+                  <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
                   <input id="c-clave" name="clave" type="password" autoComplete="new-password"
-                         data-regla="clave" aria-describedby="c-clave-ayuda c-clave-err" />
-                  <button type="button" className="ver-clave" aria-label="Ver contraseña" aria-pressed="false">Ver</button>
+                         placeholder="Mínimo 8 caracteres" data-regla="clave" aria-describedby="c-clave-ayuda c-clave-err" />
+                  <button type="button" className="ver-clave" aria-label="Ver contraseña" aria-pressed="false">
+                    <svg className="ver-clave__ico ver-clave__ico--ver" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="12" cy="12" r="3" strokeWidth="1.9" />
+                    </svg>
+                    <svg className="ver-clave__ico ver-clave__ico--ocultar" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <line x1="2" y1="2" x2="22" y2="22" strokeWidth="1.9" strokeLinecap="round" />
+                    </svg>
+                  </button>
                 </div>
                 <p className="campo__ayuda" id="c-clave-ayuda">Mínimo 8 caracteres.</p>
                 <p className="campo__err" id="c-clave-err"></p>
               </div>
 
-              <label className="fcheck cuenta__check"><input type="checkbox" id="c-promos" name="promos" /><span>Quiero recibir promociones por WhatsApp</span></label>
+              <div className="cuenta__checks">
+                <label className="chk-candy">
+                  <input type="checkbox" className="chk-candy__inp" id="c-promos" name="promos" />
+                  <span className="chk-candy__box" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <polyline points="20 6 9 17 4 12" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </span>
+                  <span className="chk-candy__txt">Quiero recibir promociones por WhatsApp</span>
+                </label>
 
-              <button type="submit" className="btn btn--primario btn--bloque" data-cargando="Creando tu cuenta…">Crear mi cuenta</button>
+                <div className="cuenta__legal-campo">
+                  <label className="chk-candy" id="c-terminos-wrap">
+                    <input
+                      type="checkbox"
+                      className="chk-candy__inp"
+                      id="c-terminos"
+                      name="terminos"
+                      aria-describedby="c-terminos-err"
+                    />
+                    <span className="chk-candy__box" aria-hidden="true">
+                      <svg viewBox="0 0 24 24">
+                        <polyline points="20 6 9 17 4 12" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </span>
+                    <span className="chk-candy__txt">
+                      Acepto los{' '}
+                      <button type="button" className="chk-candy__link" data-abrir-legal="terminos">Términos y Condiciones</button>
+                      {' '}y el{' '}
+                      <button type="button" className="chk-candy__link" data-abrir-legal="privacidad">Aviso de Privacidad</button>
+                    </span>
+                  </label>
+                  <p className="campo__err" id="c-terminos-err" role="alert"></p>
+                </div>
+              </div>
+
+              <button type="submit" className="btn btn--primario btn--bloque cuenta__cta" data-cargando="Creando tu cuenta…">Crear mi cuenta</button>
             </form>
 
             <form className="cuenta__form" id="form-recuperar" noValidate hidden>
@@ -6515,11 +6839,17 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               <div id="recuperar-pasos">
                 <div className="campo">
                   <label htmlFor="r-correo">Correo electrónico</label>
-                  <input id="r-correo" name="correo" type="email" autoComplete="email" inputMode="email"
-                         placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="r-correo-err" />
+                  <div className="campo__in">
+                    <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="3" y="5" width="18" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      <polyline points="3 7 12 13 21 7" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <input id="r-correo" name="correo" type="email" autoComplete="email" inputMode="email"
+                           placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="r-correo-err" />
+                  </div>
                   <p className="campo__err" id="r-correo-err"></p>
                 </div>
-                <button type="submit" className="btn btn--primario btn--bloque" data-cargando="Enviando…">Mandar enlace</button>
+                <button type="submit" className="btn btn--primario btn--bloque cuenta__cta" data-cargando="Enviando…">Mandar enlace</button>
               </div>
 
               <div className="cuenta__ok" id="recuperar-ok" role="status" hidden>
@@ -6527,7 +6857,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                 Si <span id="recuperar-correo"></span> tiene una cuenta, te llegará un enlace para crear una contraseña nueva.
               </div>
 
-              <button type="button" className="link cuenta__volver" data-vista="entrar">‹ Volver a iniciar sesión</button>
+              <button type="button" className="pago__volver cuenta__volver" data-vista="entrar">
+                <svg className="pago__volver-ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="15 18 9 12 15 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                <span>Volver a iniciar sesión</span>
+              </button>
             </form>
 
             <div id="cuenta-perfil" hidden>
@@ -6543,13 +6878,37 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               </div>
               <p className="cuenta__ok">Consulta tu historial de pedidos, código QR de entrega, direcciones y tarjeta Plus en tu perfil.</p>
               <div className="cuenta__acciones">
-                <a href="#/cuenta/inicio" className="btn btn--primario btn--bloque" onClick={() => document.getElementById('cuenta')?.close()}>Ir a Mi Cuenta completa</a>
+                <a href="#/cuenta/inicio" className="btn btn--primario btn--bloque cuenta__cta" onClick={() => document.getElementById('cuenta')?.close()}>Ir a Mi Cuenta completa</a>
                 <button type="button" className="btn btn--secundario btn--bloque" id="perfil-pedido">Ver mi pedido</button>
                 <button type="button" className="btn btn--fantasma btn--bloque" id="cerrar-sesion">Cerrar sesión</button>
               </div>
             </div>
 
             <p className="cuenta__nota" id="cuenta-nota">Necesitas una cuenta para finalizar tu compra y dar seguimiento a tus pedidos.</p>
+          </div>
+
+          {/* Visor interno de documentos legales (borrador) dentro del mismo top-layer de <dialog> */}
+          <div className="cuenta-legal" id="cuenta-legal" role="dialog" aria-modal="true" aria-labelledby="cuenta-legal-titulo" aria-hidden="true">
+            <div className="cuenta-legal__velo"></div>
+            <div className="cuenta-legal__panel">
+              <header className="cuenta-legal__head">
+                <div className="cuenta-legal__head-txt">
+                  <span className="cuenta-legal__pill">Borrador · En revisión legal</span>
+                  <h3 id="cuenta-legal-titulo">Términos y Condiciones</h3>
+                </div>
+                <button type="button" className="cuenta-legal__cerrar" id="cuenta-legal-cerrar" data-cerrar-legal aria-label="Cerrar documento">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                    <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                  </svg>
+                </button>
+              </header>
+              <p className="cuenta-legal__aviso" id="cuenta-legal-aviso"></p>
+              <div className="cuenta-legal__cuerpo" id="cuenta-legal-cuerpo"></div>
+              <footer className="cuenta-legal__pie">
+                <button type="button" className="btn btn--primario cuenta__cta cuenta-legal__ok" data-cerrar-legal>Entendido</button>
+              </footer>
+            </div>
           </div>
         </div>
       </dialog>
