@@ -1,5 +1,37 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/metricas/page.jsx
+ * @description Centro de Analítica Ejecutiva, Temporadas Comerciales y Reportes de SIGE Candy.
+ * Consolida telemetría del E-Commerce, comportamiento de clientes y productividad operativa
+ * del equipo interno en un solo tablero con actualización en vivo.
+ *
+ * Control de acceso RBAC (`RN_S01`):
+ * - Exclusivo para el rol `admin`. Al montar, valida tanto `localStorage.candy_erp_sesion`
+ *   como el perfil real en `tbl_perfiles_usuarios` mediante `supabase.auth.getUser()`.
+ *
+ * Estructura en 3 pestañas principales:
+ * 1. `web` (Tienda Web y Productos): embudo de conversión (visitas → ficha → carrito/piñata
+ *    → checkout/login wall `RN_S02` → pedidos concretados), rankings de productos (vistos,
+ *    comprados, oportunidades, agotados y por temporada), búsquedas sin resultados, clics
+ *    en banners/WhatsApp, desglose por categorías/marcas/sucursales y picos horarios en Puebla.
+ * 2. `clientes` (Clientes y Compras): segmentación automática (VIP, Recurrente, Comprador,
+ *    Inactivo +30d, Prospecto), preferencia WhatsApp e inspector lateral de pedidos y dulces favoritos.
+ * 3. `erp` (Operación y Equipo): actividad por colaborador y módulo, horario operativo,
+ *    cumplimiento de corte 4:30 PM (`mismo_dia` vs `siguiente_dia`), tasa de entrega y salud del catálogo.
+ *
+ * Temporadas, Realtime y Exportación:
+ * - CRUD completo de temporadas comerciales en `tbl_temporadas` con comparativa interanual
+ *   (YoY) contra ediciones previas de la misma `clave` o contra el periodo inmediato anterior.
+ * - Suscripción Supabase Realtime (`sige-metricas-realtime`) con debounce de 2 segundos y
+ *   pausa manual para evitar ráfagas de consultas.
+ * - Exportación a Excel corporativo (`.xlsx` vía `exportarMetricasExcel`) y reporte PDF (`exportarMetricasPdf`).
+ *
+ * Tablas de Supabase:
+ * - `tbl_metricas_web`, `tbl_pedidos`, `tbl_detalle_pedidos`, `tbl_productos`, `tbl_categorias`,
+ *   `tbl_clientes`, `tbl_bitacora_auditoria`, `tbl_perfiles_usuarios` y `tbl_temporadas`.
+ */
+
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -11,6 +43,8 @@ import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
 import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
+
+/* ─────────── CONSTANTES Y HELPERS DE FECHA / FORMATO (PUEBLA) ─────────── */
 
 const ETIQUETA_ROL = {
   admin: 'Administrador',
@@ -27,6 +61,12 @@ const COLORES_TEMPORADA = [
   { hex: '#9D174D', nombre: 'Vino' }
 ];
 
+/**
+ * Formatea una cifra numérica como moneda mexicana (`$1,234.56`).
+ *
+ * @param {number|string} n Importe numérico.
+ * @returns {string} Monto formateado en MXN.
+ */
 function dineroMX(n) {
   return '$' + Number(n || 0).toLocaleString('es-MX', {
     minimumFractionDigits: 2,
@@ -34,6 +74,13 @@ function dineroMX(n) {
   });
 }
 
+/**
+ * Normaliza una fecha o ISO string a clave `YYYY-MM-DD` en zona horaria `America/Mexico_City`.
+ * Si el valor ya viene como `YYYY-MM-DD`, lo devuelve intacto para evitar desplazamientos por UTC.
+ *
+ * @param {Date|string|null|undefined} input Fecha de entrada.
+ * @returns {string} Clave de fecha `YYYY-MM-DD` o cadena vacía si es inválida.
+ */
 function fechaClaveMX(input) {
   if (!input) return '';
   if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
@@ -53,6 +100,14 @@ function fechaClaveMX(input) {
   }
 }
 
+/**
+ * Suma o resta días calendario sobre una fecha `YYYY-MM-DD` anclada a mediodía UTC
+ * para evitar errores por cambios de horario o zonas horarias locales.
+ *
+ * @param {string} ymd Fecha base en formato `YYYY-MM-DD`.
+ * @param {number} deltaDias Días a sumar (positivo) o restar (negativo).
+ * @returns {string} Nueva fecha en formato `YYYY-MM-DD`.
+ */
 function sumarDiasYMD(ymd, deltaDias) {
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return '';
   const [y, m, d] = ymd.split('-').map(Number);
@@ -60,6 +115,13 @@ function sumarDiasYMD(ymd, deltaDias) {
   return dt.toISOString().slice(0, 10);
 }
 
+/**
+ * Calcula la diferencia absoluta en días enteros entre dos claves `YYYY-MM-DD`.
+ *
+ * @param {string} inicioYmd Fecha inicial `YYYY-MM-DD`.
+ * @param {string} finYmd Fecha final `YYYY-MM-DD`.
+ * @returns {number} Número de días transcurridos (mínimo 0).
+ */
 function diffDiasYMD(inicioYmd, finYmd) {
   if (!inicioYmd || !finYmd) return 0;
   const [y1, m1, d1] = inicioYmd.split('-').map(Number);
@@ -69,6 +131,13 @@ function diffDiasYMD(inicioYmd, finYmd) {
   return Math.max(0, Math.round((t2 - t1) / (24 * 60 * 60 * 1000)));
 }
 
+/**
+ * Extrae la hora entera (0–23) en zona horaria `America/Mexico_City` de una marca ISO
+ * para construir los histogramas de demanda web y operación interna.
+ *
+ * @param {string|null|undefined} isoStr Fecha ISO.
+ * @returns {number|null} Hora de 0 a 23 o `null` si no es válida.
+ */
 function horaMX(isoStr) {
   if (!isoStr) return null;
   try {
@@ -85,11 +154,23 @@ function horaMX(isoStr) {
   }
 }
 
+/**
+ * Devuelve la fecha `YYYY-MM-DD` correspondiente a hace `dias` días desde hoy (hora Puebla).
+ *
+ * @param {number} dias Cantidad de días a retroceder.
+ * @returns {string} Clave de fecha resultante.
+ */
 function restarDiasMX(dias) {
   const hoy = fechaClaveMX(new Date());
   return sumarDiasYMD(hoy, -dias);
 }
 
+/**
+ * Convierte una fecha ISO a texto de antigüedad relativa (`Ahora`, `Hace X min`, `Hace X h` o fecha corta).
+ *
+ * @param {string|null|undefined} isoStr Marca de tiempo ISO.
+ * @returns {string} Texto legible para tablas e inspector lateral.
+ */
 function tiempoRelativo(isoStr) {
   if (!isoStr) return 'Sin registro';
   const fecha = new Date(isoStr);
@@ -106,10 +187,23 @@ function tiempoRelativo(isoStr) {
   });
 }
 
+/**
+ * Normaliza un correo electrónico para cruce confiable entre `tbl_clientes`, `tbl_pedidos` y bitácora.
+ *
+ * @param {string|null|undefined} c Correo electrónico crudo.
+ * @returns {string} Correo en minúsculas sin espacios externos.
+ */
 function normalizarCorreo(c) {
   return String(c || '').trim().toLowerCase();
 }
 
+/**
+ * Convierte un nombre de temporada en un slug técnico en minúsculas con guiones bajos
+ * (máximo 40 caracteres) para vincular productos, banners y ediciones anuales YoY.
+ *
+ * @param {string|null|undefined} txt Nombre o clave de temporada.
+ * @returns {string} Clave normalizada (ej. `dia_de_muertos`).
+ */
 function normalizarSlugClave(txt) {
   return String(txt || '')
     .normalize('NFD')
@@ -120,10 +214,23 @@ function normalizarSlugClave(txt) {
     .slice(0, 40);
 }
 
+/**
+ * Elimina cualquier carácter no numérico de un teléfono para generar enlaces directos de WhatsApp.
+ *
+ * @param {string|null|undefined} v Cadena de teléfono.
+ * @returns {string} Solo dígitos.
+ */
 function soloDigitos(v) {
   return String(v || '').replace(/\D/g, '');
 }
 
+/**
+ * Calcula la variación porcentual entre el periodo actual y su periodo de referencia anterior.
+ *
+ * @param {number} actual Valor del periodo activo.
+ * @param {number} anterior Valor del periodo comparable anterior.
+ * @returns {{ sube: boolean, pct: number, texto: string }|null} Delta formateado o `null` si ambos son 0.
+ */
 function calcularDelta(actual, anterior) {
   const a = Number(actual || 0);
   const b = Number(anterior || 0);
@@ -137,6 +244,15 @@ function calcularDelta(actual, anterior) {
   };
 }
 
+/* ─────────── COMPONENTE PRINCIPAL DE ANALÍTICA Y TEMPORADAS ─────────── */
+
+/**
+ * Pantalla ejecutiva de Métricas de SIGE Candy (exclusiva para Dirección / `admin`).
+ * Integra filtros globales de fecha/temporada, 3 pestañas analíticas, gestión de temporadas,
+ * inspector lateral de clientes/productos, sincronización Realtime y exportación Excel/PDF.
+ *
+ * @returns {JSX.Element} Tablero completo de analítica o pantalla de acceso restringido.
+ */
 export default function MetricasPage() {
   const supabase = useMemo(() => createClient(), []);
   const hoyMX = fechaClaveMX(new Date());
@@ -226,6 +342,17 @@ export default function MetricasPage() {
     temporadas: []
   });
 
+  /* ─────────── CARGA CONSOLIDADA, VERIFICACIÓN RBAC Y REALTIME ─────────── */
+
+  /**
+   * Descarga en paralelo las 8 fuentes de datos de Supabase que alimentan todas las pestañas
+   * analíticas y actualiza la hora de última sincronización en horario de Puebla.
+   *
+   * @param {object} [opts] Opciones de refresco.
+   * @param {boolean} [opts.silencioso=false] Si es `true`, refresca sin mostrar pantalla de carga bloqueante.
+   * @param {boolean} [opts.mostrarToast=false] Si es `true`, notifica el resultado mediante toast.
+   * @returns {Promise<void>}
+   */
   const cargarTodo = useCallback(async ({ silencioso = false, mostrarToast = false } = {}) => {
     if (silencioso) setSincronizandoVivo(true);
     else setCargando(true);
@@ -385,6 +512,15 @@ export default function MetricasPage() {
     return Array.from(mapa.values());
   }, [datos.temporadas]);
 
+  /* ─────────── SELECTORES DE PERIODO, TEMPORADAS Y MODALES ─────────── */
+
+  /**
+   * Aplica un rango rápido de fechas (`hoy`, `7d`, `30d`, `90d`, `todo`) y desactiva
+   * cualquier temporada seleccionada previamente.
+   *
+   * @param {'hoy'|'7d'|'30d'|'90d'|'todo'} preset Clave del rango predefinido.
+   * @returns {void}
+   */
   function aplicarPreset(preset) {
     setTemporadaId('ninguna');
     if (vistaRanking === 'temporada') setVistaRanking('vistos');
@@ -407,6 +543,13 @@ export default function MetricasPage() {
     }
   }
 
+  /**
+   * Activa una temporada registrada en `tbl_temporadas` ajustando automáticamente el rango
+   * global `fechaDesde` / `fechaHasta` a las fechas oficiales de esa edición.
+   *
+   * @param {string} idSel Identificador de temporada o `'ninguna'` para volver al preset 30d.
+   * @returns {void}
+   */
   function seleccionarTemporada(idSel) {
     setTemporadaId(idSel);
     if (idSel === 'ninguna') {
@@ -422,6 +565,12 @@ export default function MetricasPage() {
     }
   }
 
+  /**
+   * Cierra el modal de gestión de temporadas respetando su animación CSS de salida (220 ms).
+   *
+   * @param {boolean} [forzar=false] Permite cerrar incluso mientras `guardandoTemporada` cambia.
+   * @returns {void}
+   */
   function cerrarModalTemporada(forzar = false) {
     if ((!forzar && guardandoTemporada) || cerrandoModalTemp) return;
     setCerrandoModalTemp(true);
@@ -431,6 +580,11 @@ export default function MetricasPage() {
     }, 220);
   }
 
+  /**
+   * Cierra el panel inspector lateral de cliente/producto con animación suave de salida (220 ms).
+   *
+   * @returns {void}
+   */
   function cerrarInspector() {
     if (cerrandoInspector) return;
     setCerrandoInspector(true);
@@ -451,6 +605,12 @@ export default function MetricasPage() {
     return () => document.removeEventListener('keydown', alEscape);
   }, [modalTemporada, inspector, guardandoTemporada, cerrandoModalTemp, cerrandoInspector]);
 
+  /**
+   * Abre el modal de temporada en modo creación (sin argumentos) o edición (recibiendo una temporada existente).
+   *
+   * @param {object|null} [edicion=null] Registro de `tbl_temporadas` a editar o `null` para alta nueva.
+   * @returns {void}
+   */
   function abrirModalNuevaTemporada(edicion = null) {
     setCerrandoModalTemp(false);
     setSerieBaseSeleccionada('__nueva__');
@@ -484,6 +644,13 @@ export default function MetricasPage() {
     setModalTemporada(true);
   }
 
+  /**
+   * Precarga el formulario para crear una nueva edición anual de una serie de temporada
+   * existente (reutilizando su `clave` y color para habilitar comparativas interanuales YoY).
+   *
+   * @param {string} val Clave de serie previa o `'__nueva__'` para iniciar desde cero.
+   * @returns {void}
+   */
   function seleccionarSerieBase(val) {
     setSerieBaseSeleccionada(val);
     if (val === '__nueva__') {
@@ -510,6 +677,13 @@ export default function MetricasPage() {
     }));
   }
 
+  /**
+   * Valida y guarda (alta o actualización) una temporada comercial en `tbl_temporadas`,
+   * registra el movimiento en `tbl_bitacora_auditoria` y activa de inmediato la temporada en el tablero.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de temporada.
+   * @returns {Promise<void>}
+   */
   async function guardarTemporada(e) {
     e.preventDefault();
     const nombreLimpio = formTemp.nombre.trim();
@@ -583,6 +757,12 @@ export default function MetricasPage() {
     }
   }
 
+  /**
+   * Elimina una temporada de `tbl_temporadas` sin alterar productos ni historial de pedidos.
+   *
+   * @param {object} temp Registro de temporada a eliminar.
+   * @returns {Promise<void>}
+   */
   async function eliminarTemporada(temp) {
     setEliminandoTemp(true);
     try {
@@ -1383,6 +1563,15 @@ export default function MetricasPage() {
     return `${fechaDesde || 'Inicio'} al ${fechaHasta || hoyMX}`;
   }, [temporadaActiva, fechaDesde, fechaHasta, hoyMX]);
 
+  /* ─────────── EXPORTACIÓN EJECUTIVA (EXCEL Y PDF) ─────────── */
+
+  /**
+   * Invoca el generador de Excel corporativo (`exportarMetricasExcel`) ya sea para el
+   * reporte ejecutivo completo (4 hojas) o para la pestaña actualmente visible.
+   *
+   * @param {'completo'|'web'|'clientes'|'erp'} modoExport Alcance de hojas a exportar.
+   * @returns {Promise<void>}
+   */
   async function manejarExportarExcel(modoExport) {
     setMenuExcelAbierto(false);
     setExportandoExcel(true);
@@ -1411,6 +1600,12 @@ export default function MetricasPage() {
     }
   }
 
+  /**
+   * Abre la vista imprimible del Informe Ejecutivo PDF (`exportarMetricasPdf`) con los
+   * indicadores, comparativas y resumen de temporada del rango activo.
+   *
+   * @returns {void}
+   */
   function manejarExportarPdf() {
     exportarMetricasPdf({
       periodoTexto,

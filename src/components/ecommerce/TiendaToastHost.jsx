@@ -1,12 +1,39 @@
-// Ruta: src/components/ecommerce/TiendaToastHost.jsx
 'use client';
+
+/**
+ * @module src/components/ecommerce/TiendaToastHost.jsx
+ * @description Host global de notificaciones emergentes (toasts) para la Tienda en Línea
+ * de Dulcerías Candy.
+ *
+ * Arquitectura y flujo de datos:
+ * - Se monta una sola vez dentro de `TiendaCandy.jsx` y permanece escuchando el evento
+ *   personalizado `candy-tienda-aviso` (`EVENTO_AVISO_TIENDA`) emitido por `notificarTienda(...)`
+ *   desde `src/lib/ecommerce/notificacionesTienda.js`.
+ * - Al montarse, inspecciona `sessionStorage` (`LLAVE_AVISO_PENDIENTE`) para mostrar avisos
+ *   persistidos durante redirecciones inmediatas entre rutas (con vigencia máxima de 6 segundos).
+ * - Limita la pila visible a `MAX_AVISOS_ACTIVOS` (2 tarjetas simultáneas) cerrando primero
+ *   el aviso más antiguo para evitar saturación en móvil.
+ * - Sigue el sistema visual de la tienda pública: tarjeta blanca limpia con borde izquierdo
+ *   coloreado según variante (`marca`, `exito`, `neutro`, `alerta`, `error`), sin barra de
+ *   progreso temporal y compatible con `prefers-reduced-motion`.
+ */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EVENTO_AVISO_TIENDA, LLAVE_AVISO_PENDIENTE } from '@/lib/ecommerce/notificacionesTienda';
 
+/** Duración en milisegundos de la animación CSS de salida (`ctExit`) antes de desmontar el aviso. */
 const DURACION_SALIDA_MS = 240;
+
+/** Número máximo de avisos visibles simultáneamente en pantalla. */
 const MAX_AVISOS_ACTIVOS = 2;
 
+/**
+ * Renderiza el ícono SVG lineal correspondiente al tipo semántico del aviso.
+ *
+ * @param {Object} props
+ * @param {'favorito'|'favorito-off'|'carrito'|'pinata'|'lock'|'cuenta'|'logout'|'error'|'alerta'|'info'|'check'} props.tipo - Clave del ícono enviada en el payload de `notificarTienda`.
+ * @returns {JSX.Element} Elemento `<svg>` decorativo (`aria-hidden="true"`).
+ */
 function IconoAviso({ tipo }) {
   const base = {
     width: 17,
@@ -101,12 +128,29 @@ function IconoAviso({ tipo }) {
   }
 }
 
+/**
+ * Contenedor flotante de notificaciones de la tienda pública.
+ *
+ * Gestiona el ciclo de vida completo de cada aviso (entrada, autocierre programado,
+ * cierre manual al hacer clic y animación de salida) manteniendo los temporizadores en `useRef`
+ * para evitar cierres obsoletos y fugas de memoria al desmontar.
+ *
+ * @returns {JSX.Element|null} Pila de notificaciones activas o `null` cuando no hay avisos.
+ */
 export default function TiendaToastHost() {
   const [avisos, setAvisos] = useState([]);
+  // Por qué: las referencias de temporizadores y cola activa viven fuera del estado React
+  // para poder cancelar autocierres y expulsar avisos excedentes de forma síncrona ante ráfagas.
   const autoTimersRef = useRef(new Map());
   const exitTimersRef = useRef(new Map());
   const activosRef = useRef([]);
 
+  /**
+   * Inicia la transición de salida de un aviso y lo elimina del estado al concluir `DURACION_SALIDA_MS`.
+   * Es idempotente: si el aviso ya está saliendo, ignora invocaciones duplicadas.
+   *
+   * @param {string} id - Identificador único del aviso a cerrar.
+   */
   const cerrarAviso = useCallback((id) => {
     if (exitTimersRef.current.has(id)) return;
 
@@ -129,6 +173,12 @@ export default function TiendaToastHost() {
   }, []);
 
   useEffect(() => {
+    /**
+     * Encola un nuevo aviso recibido por evento global o recuperado de `sessionStorage`.
+     * Expulsa los avisos más antiguos si se supera `MAX_AVISOS_ACTIVOS` y programa el autocierre.
+     *
+     * @param {{ detail: { id: string, titulo: string, mensaje?: string, tipo?: string, icono?: string, duracion?: number } }} e
+     */
     function manejarEvento(e) {
       const item = e.detail;
       if (!item?.titulo) return;
@@ -153,6 +203,8 @@ export default function TiendaToastHost() {
 
     window.addEventListener(EVENTO_AVISO_TIENDA, manejarEvento);
 
+    // Por qué: al navegar entre rutas (p. ej. tras iniciar o cerrar sesión), `notificarTienda`
+    // puede guardar el aviso en `sessionStorage`; se descarta si tiene más de 6 segundos para no mostrar mensajes obsoletos.
     try {
       const pendienteRaw = sessionStorage.getItem(LLAVE_AVISO_PENDIENTE);
       if (pendienteRaw) {

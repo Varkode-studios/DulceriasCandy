@@ -1,5 +1,59 @@
 'use client';
 
+/**
+ * @module src/components/ecommerce/TiendaCandy.jsx
+ * @description Orquestador principal de la Tienda en Línea pública de **Dulcerías Candy**
+ * ("Las de la abejita" — Puebla, Pue., México). Provee el cascarón compartido de navegación,
+ * buscador inteligente, carrito lateral, autenticación de compradores, checkout en 3 pasos y
+ * sistema global de notificaciones para las rutas `/`, `/candy-plus` y `/mi-cuenta`.
+ *
+ * Arquitectura híbrida (React + controlador imperativo DOM + Realtime):
+ * 1. **Capa React declarativa:**
+ *    - Buscador inteligente en el encabezado con historial de búsquedas recientes, sugerencias
+ *      por faceta/producto, corrección aproximada ("¿Quisiste decir...?") y navegación por teclado
+ *      (`queryBusqueda`, `resultadoSugerencias`, `handleKeyDownBusqueda`).
+ *    - Vistas externas montadas dentro del mismo shell: `<CandyPlusLanding />` (`/candy-plus`) y
+ *      `<MiCuentaPanel />` (`/mi-cuenta` o `#/cuenta/<seccion>`).
+ *    - Host global de avisos `<TiendaToastHost />` acoplado al evento `candy-tienda-aviso`.
+ * 2. **Controlador imperativo de catálogo y modales (`useEffect` principal con `AbortController`):**
+ *    - Gestiona catálogo filtrado/paginado, mega-menú de categorías y marcas, carrusel de banners,
+ *      estantes, ficha de producto (`#/producto/<id>`), carrito lateral, herramienta interactiva
+ *      "Llena tu piñata / Arma tus aguinaldos", modal de cuenta (`<dialog id="cuenta">`),
+ *      visor interno de documentos legales y checkout en 3 pasos (`<dialog id="pago">`).
+ *    - Todos los listeners DOM se registran con `{ signal }` del `AbortController` para garantizar
+ *      limpieza determinista en StrictMode y cambios de vista sin duplicar handlers.
+ * 3. **Sincronización en vivo con SIGE Candy (`useEffect` Realtime):**
+ *    - Suscripción `postgres_changes` (`cambios-erp-tienda`) sobre `tbl_productos`,
+ *      `tbl_promociones_banners` y `tbl_temporadas`, respaldada por verificación periódica cada
+ *      30 s y evento `visibilitychange` para reflejar vigencias y cambios de stock al instante.
+ *
+ * Tablas de Supabase y APIs consumidas:
+ * - Lectura pública / catálogo: `tbl_productos` (join `tbl_categorias`), `vw_mas_vendidos`,
+ *   `tbl_temporadas`, `tbl_promociones_banners`, `tbl_config_clientes`.
+ * - Compradores y pedidos: `tbl_clientes`, `tbl_pedidos`, `tbl_detalle_pedidos`,
+ *   `tbl_movimientos_saldo`, `tbl_metricas_web` (vía `@/lib/ecommerce/metricasWeb`).
+ * - Endpoints internos: `POST /api/clientes/registro`, `GET /api/clientes/perfil`,
+ *   `PUT /api/clientes/perfil` (sincronización de favoritos/listas).
+ *
+ * Persistencia local y eventos personalizados:
+ * - `localStorage`: `candy_pedido_v2` (carrito), `candy_sesion_v1` (caché sesión comprador),
+ *   `candy_entrega_v1` (dirección/sucursal precargada), `candy_pinata_v2`, `candy_aguinaldo_v1`,
+ *   `candy_pinata_modo_v1`, `candy_busquedas_recientes_v1`, y llaves por cliente de `listasCliente.js`.
+ * - `sessionStorage`: `candy_nav_transicion` (anima transiciones de ruta) y avisos pendientes.
+ * - Eventos globales: `candy-tienda-aviso` (`notificarTienda`) y `candy-listas-actualizadas`
+ *   (`EVENTO_LISTAS_ACTUALIZADAS`) para mantener corazones sincronizados con `MiCuentaPanel`.
+ *
+ * Reglas de negocio obligatorias implementadas:
+ * - Login forzoso para finalizar compras (`RN_03_02` / `RN_S02`): bloquea compras anónimas.
+ * - Catálogo y límites (`RN_02_01` / `RN_S05` / `RN_S08`): tope máximo por artículo, stock `0`
+ *   bloqueado ("Agotado") y artículos no transaccionales canalizados a cotización por WhatsApp.
+ * - Ahorro automático por volumen: 5% de descuento directo al agregar >= 5 piezas del mismo dulce.
+ * - Corte operativo Puebla: **16:30:00 hrs** zona `America/Mexico_City` (`calcularTurnoSurtido`).
+ * - Click & Collect (`RN_05_01` / `RN_05_02`): 8 sucursales autorizadas con folio y código QR.
+ * - Cobertura de envío: códigos postales de Puebla (`72xxx`) y evaluación automática de Candy Plus
+ *   y Saldo a Favor (`RN_03_03` / `tbl_config_clientes`).
+ */
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -37,6 +91,13 @@ const LLAVE_RECIENTES_BUSQUEDA = 'candy_busquedas_recientes_v1';
 const MAX_RECIENTES_BUSQUEDA = 6;
 const ATAJOS_BUSQUEDA_BASE = ['Gomitas', 'Chocolates', 'Ricolino', 'Vero', 'Mazapán', 'Piñatas'];
 
+/* ─────────── HELPERS PUROS DEL BUSCADOR INTELIGENTE ─────────── */
+
+/**
+ * Recupera y deduplica el historial de búsquedas recientes guardado en `localStorage`.
+ *
+ * @returns {string[]} Hasta `MAX_RECIENTES_BUSQUEDA` (6) términos únicos limpios.
+ */
 function leerRecientesStorage() {
   try {
     const raw = localStorage.getItem(LLAVE_RECIENTES_BUSQUEDA);
@@ -58,12 +119,25 @@ function leerRecientesStorage() {
   }
 }
 
+/**
+ * Persiste en `localStorage` la lista recortada de términos buscados recientemente.
+ *
+ * @param {string[]} lista - Términos ordenados del más reciente al más antiguo.
+ */
 function guardarRecientesStorage(lista) {
   try {
     localStorage.setItem(LLAVE_RECIENTES_BUSQUEDA, JSON.stringify(lista.slice(0, MAX_RECIENTES_BUSQUEDA)));
   } catch (_) {}
 }
 
+/**
+ * Resuelve la imagen miniatura a mostrar en el panel desplegable del buscador,
+ * cayendo en la imagen de la categoría o en `/img/ICONO.png` si el producto no tiene foto.
+ *
+ * @param {Object} p - Objeto producto del catálogo en memoria.
+ * @param {Object[]} [categorias=[]] - Lista de categorías disponibles con su imagen base.
+ * @returns {string} Ruta o URL lista para el atributo `src`.
+ */
 function resolverImgBusqueda(p, categorias = []) {
   const cat = categorias.find(c => c.id === p.cat);
   const raw = p.img || cat?.img || '/img/ICONO.png';
@@ -73,6 +147,12 @@ function resolverImgBusqueda(p, categorias = []) {
   return `/${raw}`;
 }
 
+/**
+ * Formatea un precio numérico con separador de miles y dos decimales para sugerencias del buscador.
+ *
+ * @param {number|string} n - Precio unitario.
+ * @returns {string} Cadena con prefijo `$` (ej. `$120.00`).
+ */
 function formatearPrecioBusqueda(n) {
   return '$' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
@@ -135,6 +215,18 @@ const TEXTOS_LEGALES_BORRADOR = {
   }
 };
 
+/**
+ * Componente contenedor principal de la Tienda en Línea de Dulcerías Candy.
+ *
+ * Renderiza el encabezado global, barra de categorías, contenido principal según `vistaInicial`
+ * (tienda/catálogo, `/candy-plus` o `/mi-cuenta`), pie de página, carrito lateral y modales
+ * nativos `<dialog>` para autenticación y checkout.
+ *
+ * @param {Object} [props]
+ * @param {'tienda'|'candy-plus'|'cuenta'} [props.vistaInicial='tienda'] - Vista raíz a montar dentro del shell compartido.
+ * @param {string} [props.seccionCuentaInicial='inicio'] - Sección inicial del portal `MiCuentaPanel` cuando `vistaInicial === 'cuenta'`.
+ * @returns {JSX.Element} Experiencia completa de la Tienda en Línea.
+ */
 export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInicial = 'inicio' } = {}) {
   const esVistaCandyPlus = vistaInicial === 'candy-plus';
   const esVistaCuenta = vistaInicial === 'cuenta';
@@ -188,6 +280,13 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
     limpiarTextoEnCatalogo: null
   });
 
+  /* ─────────── CONTROLADORES REACT DEL BUSCADOR INTELIGENTE ─────────── */
+
+  /**
+   * Registra un término en el historial local de búsquedas evitando duplicados normalizados.
+   *
+   * @param {string} termino - Texto buscado o nombre de faceta/producto seleccionado.
+   */
   const registrarRecienteReact = (termino) => {
     const t = String(termino || '').replace(/\s+/g, ' ').trim();
     const clave = normalizarTexto(t);
@@ -269,6 +368,13 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
     abrirSugReact();
   };
 
+  /**
+   * Calcula de forma memoizada el contenido del panel de autocompletado del buscador:
+   * - Sin consulta (`modo: 'vacio'`): búsquedas recientes + atajos frecuentes con stock real.
+   * - Con consulta (`modo: 'resultados'`): sugerencia ortográfica ("¿Quisiste decir...?"),
+   *   facetas (categorías/marcas), top 6 productos y arreglo lineal `opcionesTeclado` para
+   *   navegación accesible con flechas y Enter.
+   */
   const resultadoSugerencias = useMemo(() => {
     const qTrim = queryBusqueda.trim();
     const { productos, categorias } = datosBusqueda;
@@ -379,6 +485,12 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
     accionesBusquedaRef.current.aplicarTextoEnVivo?.(val);
   };
 
+  /**
+   * Maneja accesibilidad por teclado dentro del buscador (`ArrowDown`, `ArrowUp`, `Escape` y `Enter`),
+   * ciclando sobre `resultadoSugerencias.opcionesTeclado` y ejecutando la acción correspondiente.
+   *
+   * @param {React.KeyboardEvent<HTMLInputElement>} e - Evento de teclado del input buscador.
+   */
   const handleKeyDownBusqueda = (e) => {
     const opts = resultadoSugerencias.opcionesTeclado;
     if (e.key === 'ArrowDown') {
@@ -440,6 +552,8 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
     nextRouterRef.current = nextRouter;
   }, [nextRouter]);
 
+  // Por qué: cada cambio de ruta en Next.js cierra menús desplegables, drawers, overlay
+  // y dropdowns del DOM imperativo para evitar estados huérfanos entre `/`, `/candy-plus` y `/mi-cuenta`.
   useEffect(() => {
     redirigiendoPlusRef.current = false;
     sugAbiertoRef.current = false;
@@ -480,6 +594,12 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
     return () => clearTimeout(resetTimer);
   }, [pathname, esVistaCuenta, seccionCuentaInicial]);
 
+  /* ═══════════════════════════════════════════════════════════════════════════
+     CONTROLADOR PRINCIPAL DE TIENDA (CATÁLOGO, FAVORITOS, CARRITO, PIÑATA,
+     AUTH CLIENTE, CHECKOUT 3 PASOS Y SINCRONIZACIÓN CON SUPABASE)
+     Por qué: se encapsula con `AbortController` para registrar todos los eventos
+     DOM con `{ signal }` y limpiarlos atómicamente al desmontar o cambiar de vista.
+     ═══════════════════════════════════════════════════════════════════════════ */
   useEffect(() => {
     const ac = new AbortController();
     const { signal } = ac;
@@ -746,6 +866,12 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
       }, 360);
     }
 
+    /**
+     * Reconstruye el `Set` de códigos/nombres favoritos en memoria a partir de `localStorage`
+     * y actualiza el badge del encabezado (con rebote visual cuando fue acción directa del usuario).
+     *
+     * @param {{ porAccionUsuario?: boolean }} [opciones]
+     */
     function recalcularEstadoFavoritos({ porAccionUsuario = false } = {}) {
       if (!usuario?.id_cliente) {
         idsFavoritos = new Set();
@@ -819,6 +945,18 @@ function dispararAnimacionLike(el) {
       setTimeout(() => el.classList.remove('like-burst'), 650);
     }
 
+    /**
+     * Alterna el estado de favorito de un producto desde tarjetas o ficha con UI optimista
+     * y sincronización asíncrona contra `PUT /api/clientes/perfil`.
+     * Requiere sesión activa; si el comprador no ha iniciado sesión, abre el modal de acceso.
+     *
+     * Por qué (`silenciarEventoListas`): `alternarFavoritoCliente` despacha
+     * `EVENTO_LISTAS_ACTUALIZADAS`; silenciarlo temporalmente evita recomputar dos veces
+     * el DOM local mientras se refleja el rebote del corazón.
+     *
+     * @param {string} idProd - Identificador/código de barras del producto en `PRODUCTOS`.
+     * @param {HTMLElement|null} [btnEl=null] - Botón de corazón pulsado para animar `like-burst`.
+     */
     async function alternarFavoritoEnTienda(idProd, btnEl = null) {
       const p = PRODUCTOS.find(x => String(x.id) === String(idProd));
       if (!p) return;
@@ -903,6 +1041,14 @@ function dispararAnimacionLike(el) {
       { signal }
     );
 
+    /**
+     * Adaptador heredado que traduce avisos cortos con emoji al sistema unificado
+     * `notificarTienda(...)` (escuchado por `<TiendaToastHost />`).
+     *
+     * @param {string} msg - Título del aviso.
+     * @param {string} [ico='🍬'] - Emoji guía para derivar ícono SVG y variante semántica.
+     * @param {string} [subtitulo=''] - Texto secundario opcional.
+     */
 function avisar(msg, ico = '🍬', subtitulo = '') {
       let tipo = 'marca';
       let icono = 'check';
@@ -937,6 +1083,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     /* ─────────── CATÁLOGO Y FILTROS ─────────── */
     const filtro = { cat:'todos', marca:'', texto:'', rango:null, oferta:false, nuevo:false, temporada:null, orden:'relevancia', pagina:1 };
 
+    /**
+     * Evalúa si un producto cumple todos los filtros activos distintos al texto libre
+     * (temporada, categoría, marca, oferta, etiqueta "nuevo" y rango de precio).
+     *
+     * @param {Object} p - Producto del catálogo en memoria.
+     * @returns {boolean} `true` si el producto pasa todos los filtros estructurados.
+     */
     function coincideSinTexto(p){
       if (filtro.temporada) {
         const temps = Array.isArray(p.temporadas) ? p.temporadas : [];
@@ -954,6 +1107,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       return true;
     }
 
+    /**
+     * Ordena una copia del listado de productos según `filtro.orden`
+     * (`menor`, `mayor`, `nombre` o `relevancia` comercial: top -> oferta -> nuevo -> resto).
+     *
+     * @param {Object[]} lista - Productos ya filtrados.
+     * @returns {Object[]} Nueva lista ordenada.
+     */
     function ordenar(lista){
       const l = [...lista];
       if (filtro.orden === 'menor')  return l.sort((a,b)=>a.precio-b.precio);
@@ -963,6 +1123,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       return l.sort((a,b)=>peso(a)-peso(b));
     }
 
+    /**
+     * Ejecuta el pipeline completo de filtrado, búsqueda inteligente (`buscarProductosInteligente`),
+     * ordenamiento y sugerencia de corrección ortográfica para la vista de catálogo.
+     *
+     * @returns {{ lista: Object[], esSoloFuzzy: boolean, hayResultadosDirectos: boolean, sugerencia: string|null }}
+     */
     function evaluarCatalogo(){
       const base = PRODUCTOS.filter(coincideSinTexto);
       const texto = String(filtro.texto || '').trim();
@@ -1359,6 +1525,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }, 210);
     }
 
+    /**
+     * Renderiza la rejilla paginada del catálogo, chips de filtros activos, migas de pan,
+     * pista de búsqueda aproximada/sin resultados y controles de paginación.
+     *
+     * @param {{ animar?: boolean, stagger?: boolean, animarCabecera?: boolean }} [opciones]
+     */
     function pintarCatalogo({ animar = false, stagger = false, animarCabecera = false } = {}){
       const evalCat = evaluarCatalogo();
       const lista = evalCat.lista;
@@ -1702,6 +1874,17 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     /* ─────────── FICHA DE PRODUCTO ─────────── */
     let cantidadFicha = 1;
+    /**
+     * Renderiza la vista de detalle de producto (`#vista-producto`) con controles de cantidad,
+     * cálculo de ahorro por volumen (>= 5 piezas = -5%), botón de favorito, productos
+     * relacionados y registro único de métrica `vista_producto`.
+     *
+     * Por qué (`firmaFichaActivaRef` + `preservarEstado`): al llegar un evento Realtime mientras
+     * el cliente ya mira la ficha, evita reconstruir innecesariamente el DOM ni reiniciar la cantidad elegida.
+     *
+     * @param {Object} p - Producto a mostrar.
+     * @param {{ preservarEstado?: boolean }} [opciones]
+     */
     function pintarFicha(p, { preservarEstado = false } = {}){
       const idActual = String(p.id);
       const esMismoProducto =
@@ -1879,6 +2062,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
     }
 
+    /**
+     * Enrutador interno basado en `location.hash` que coordina las vistas `#/cuenta/<sec>`,
+     * `#/producto/<id>` y la tienda principal (`#vista-tienda`), respetando rutas externas
+     * de Next.js (`/candy-plus` y `/mi-cuenta`) y protegiendo `#/cuenta` si no hay sesión.
+     *
+     * @param {{ omitirTransicionVolver?: boolean }} [opciones]
+     */
     function router({ omitirTransicionVolver = false } = {}){
       const h = location.hash;
       const saliaDeProducto = !$('#vista-producto')?.hidden;
@@ -1955,6 +2145,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
       }
     }
+    /**
+     * Sincroniza los parámetros de URL (`?categoria=&marca=`) con el filtro activo
+     * mediante `history.pushState` o `replaceState` para soportar compartir enlaces y botón Atrás.
+     *
+     * @param {string} catId - Slug de categoría activa (`'todos'` elimina el parámetro).
+     * @param {string} [marcaSlug=''] - Slug normalizado de marca.
+     * @param {boolean} [push=true] - `true` agrega entrada al historial; `false` reemplaza la actual.
+     */
     function sincronizarUrlCategoria(catId, marcaSlug = '', push = true) {
       try {
         const url = new URL(window.location.href);
@@ -1987,6 +2185,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       } catch (_) {}
     }
 
+    /**
+     * Aplica una selección de categoría/marca limpiando filtros incompatibles (temporada, oferta,
+     * nuevo). Si el usuario está en `/candy-plus` o `/mi-cuenta`, redirige con `nextRouter.push`
+     * hacia `/?categoria=...` preservando la transición visual.
+     *
+     * @param {string} catId - Identificador de categoría o `'todos'`.
+     * @param {{ marca?: string, pushHistory?: boolean, hacerScroll?: boolean }} [opciones]
+     */
     function seleccionarCategoria(catId, { marca = '', pushHistory = true, hacerScroll = true } = {}) {
       const catFinal = catId || 'todos';
       const marcaFinal = slugMarca(marca);
@@ -2059,14 +2265,25 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const LLAVE = 'candy_pedido_v2';
     let pedido = {};
 
+    /**
+     * Restaura el carrito persistido en `localStorage` (`candy_pedido_v2`) filtrando cantidades válidas (> 0).
+     */
     function cargarPedido(){
       try{
         const g = JSON.parse(localStorage.getItem(LLAVE)||'{}');
         Object.entries(g).forEach(([id,c])=>{ if(c>0) pedido[id]=c; });
       }catch(_){ pedido={}; }
     }
+
+    /** Persiste el mapa `{ [idProducto]: cantidad }` del carrito en `localStorage`. */
     function guardarPedido(){ try{ localStorage.setItem(LLAVE, JSON.stringify(pedido)); }catch(_){} }
 
+    /**
+     * Calcula piezas totales, subtotal bruto, descuento automático por volumen
+     * (5% sobre líneas con >= `CONFIG.piezasParaDescuento` piezas) y detalle por partida.
+     *
+     * @returns {{ piezas: number, subtotal: number, descuento: number, total: number, lineas: Object[], hayDescuento: boolean, conDescuento: number }}
+     */
     function totales(){
       let piezas=0, subtotal=0, descuento=0;
       const lineas=[];
@@ -2094,6 +2311,16 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       };
     }
 
+    /**
+     * Suma piezas de un producto al carrito respetando el tope máximo configurable por artículo (`RN_S05`),
+     * actualiza UI/localStorage y registra evento `agregar_carrito` en `tbl_metricas_web`.
+     *
+     * @param {string} id - Código de barras o identificador del producto.
+     * @param {number} [cant=1] - Cantidad a sumar.
+     * @param {boolean} [callado=false] - Si es `true`, omite el toast de confirmación.
+     * @param {string} [origen='catalogo'] - Origen de la interacción para analítica web.
+     * @returns {boolean} `true` si se agregó correctamente; `false` si no existe o rebasa el tope.
+     */
     function agregar(id, cant=1, callado=false, origen='catalogo'){
       const p = PRODUCTOS.find(x=>String(x.id)===String(id));
       if(!p) return false;
@@ -2128,6 +2355,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const svgCheckItem = `<svg class="item__hint-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     const timersEliminarItem = new Set();
 
+    /**
+     * Re-renderiza el cajón lateral del carrito, sus barras de progreso hacia el -5% por línea,
+     * los totales del encabezado y la barra inferior fija para móvil (`#movil`).
+     */
     function pintarCarrito(){
       const { piezas, subtotal, descuento, total, lineas, hayDescuento } = totales();
       $('#carrito-lista').innerHTML = lineas.map(({p,cant,bruto,aplica,neto,faltan})=>{
@@ -2504,6 +2735,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       setSugIndiceActivo(-1);
     }
 
+    /**
+     * Aplica una consulta confirmada desde el buscador React sobre el catálogo (o redirige
+     * a `/?q=...` si el comprador está en `/candy-plus` o `/mi-cuenta`), limpiando hashes
+     * de ficha/cuenta para mostrar directamente los resultados.
+     *
+     * @param {string} termino - Texto buscado confirmado por el usuario.
+     */
     function ejecutarBusquedaConfirmada(termino) {
       const textoQ = String(termino || '').replace(/\s+/g, ' ').trim();
       establecerTextoBusqueda(textoQ);
@@ -2905,6 +3143,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const sumar     = o => Object.values(o).reduce((a,b)=>a+b,0);
     const sirveParaBolsa = p => p.cat !== 'fiesta' && Number(p.piezas) > 0;
 
+    /**
+     * Renderiza la parrilla de dulces seleccionables en "Llena tu piñata / Arma tus aguinaldos",
+     * excluyendo artículos de categoría `fiesta`, productos agotados (`stock === 0`) y,
+     * en modo aguinaldo, artículos sin conteo de piezas por paquete (`piezas > 0`).
+     */
     function pintarDulces(){
       const lista = PRODUCTOS.filter(p => (enBolsa() ? sirveParaBolsa(p) : p.cat !== 'fiesta') && (p.stock === undefined || p.stock > 0));
       $('#dulces').innerHTML = lista.map(p=>`
@@ -2926,6 +3169,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       ], {duration:480, easing:'ease-out'});
     }
 
+    /**
+     * Anima con Web Animations API una trayectoria parabólica del dulce desde la parrilla
+     * hasta la piñata o bolsita de aguinaldo, respetando `prefers-reduced-motion`.
+     *
+     * @param {HTMLElement|null} origen - Imagen del botón pulsado.
+     * @param {string} src - URL de la imagen del dulce a animar.
+     */
     function volar(origen, src){
       if(quieto() || !origen || !objetivo()) return sacudir();
       const o = origen.getBoundingClientRect();
@@ -2948,6 +3198,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       ], {duration:760, easing:'cubic-bezier(.42,0,.58,1)'}).onfinish = ()=>{ v.remove(); sacudir(); };
     }
 
+    /**
+     * Convierte la selección actual de piñata o aguinaldos en paquetes comprables del catálogo.
+     * En modo `bolsa` (aguinaldos), calcula `Math.ceil((piezasPorBolsa * nBolsas) / piezasPorPaquete)`
+     * e incluye automáticamente los paquetes necesarios de bolsitas de celofán (`CELOFAN`).
+     *
+     * @returns {Record<string, number>} Mapa `{ [idProducto]: cantidadPaquetes }`.
+     */
     function paquetes(){
       if(!enBolsa()) return {...pinata};
       const r = {};
@@ -2967,6 +3224,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       return s + (p ? p.precio * c : 0);
     }, 0);
 
+    /**
+     * Actualiza la vista interactiva de piñata/aguinaldos (barra de llenado, desglose de
+     * paquetes, costo estimado por bolsita, estado de botones) y persiste en `localStorage`.
+     */
     function pintarPinata(){
       const cont = contenido();
       const ids = Object.keys(cont).filter(id => PRODUCTOS.some(x=>String(x.id)===String(id)));
@@ -3026,6 +3287,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       guardarJSON(LLAVE_BOLSA, { items: bolsa, n: nBolsas });
     }
 
+    /**
+     * Alterna entre el modo `'pinata'` y el modo `'bolsa'` (aguinaldos), actualizando textos,
+     * ilustración activa, controles de número de bolsitas y preferencia en `localStorage`.
+     *
+     * @param {'pinata'|'bolsa'} nuevo - Modo seleccionado.
+     */
     function cambiarModo(nuevo){
       modo = nuevo === 'bolsa' ? 'bolsa' : 'pinata';
       const b = enBolsa();
@@ -3089,6 +3356,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       pintarPinata();
     }, { signal });
 
+    /**
+     * Vuelca los paquetes calculados de la piñata o los aguinaldos al carrito principal
+     * y registra el evento `conversion_pinata` en `tbl_metricas_web`.
+     */
     function pinataAlPedido(){
       const paq = paquetes();
       Object.entries(paq).forEach(([id,c])=>{ pedido[id]=(pedido[id]||0)+c; });
@@ -3212,6 +3483,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     let configPlus = { ...CONFIG_PLUS_BASE };
     let pendienteIrAPlus = false;
 
+    /**
+     * Obtiene de Supabase (`tbl_config_clientes`, fila `id = 1`) los parámetros globales
+     * vigentes de Candy Plus (meta de pedidos, monto mínimo, envío gratis y descuento extra)
+     * para mantener sincronizados checkout y `/candy-plus`.
+     */
     async function cargarConfigPlus() {
       try {
         const { data } = await supabase
@@ -3226,6 +3502,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       } catch (_) {}
     }
 
+    /**
+     * Descarga desde `GET /api/clientes/perfil` las listas y favoritos canónicos del cliente
+     * autenticado y los sincroniza hacia `localStorage` y los botones de corazón en DOM.
+     *
+     * @param {string|null} [tokenActivo=null] - JWT Bearer opcional ya recuperado de sesión.
+     */
     async function sincronizarListasDesdeServidor(tokenActivo = null) {
       if (!usuario?.id_cliente) return;
       try {
@@ -3248,6 +3530,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       } catch (_) {}
     }
 
+    /**
+     * Normaliza un registro de `tbl_clientes` al formato compacto guardado en `candy_sesion_v1`.
+     *
+     * @param {Object} cli - Registro de `tbl_clientes` o payload de sesión local.
+     * @returns {{ id_cliente: string|null, nombre: string, correo: string, tel: string, tipo_cliente: string, es_miembro_plus: boolean, saldo_a_favor: number, acepta_promos_wa: boolean }}
+     */
     function mapearClienteSesion(cli) {
       return {
         id_cliente: cli.id_cliente || null,
@@ -3261,6 +3549,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       };
     }
 
+    /**
+     * Fachada de autenticación del comprador (Supabase Auth + `tbl_clientes`).
+     * - `iniciar`: autentica credenciales, bloquea cuentas con `activo === false` y asegura
+     *   expediente en `tbl_clientes` (creando registro base con `upsert` si faltara).
+     * - `registrar`: delega el alta atómica a `POST /api/clientes/registro` y abre sesión automática.
+     * - `recuperar` / `salir`: restablecimiento por correo y cierre de sesión en Supabase Auth.
+     */
     const API = {
       async iniciar({ correo, clave }) {
         const { data, error } = await supabase.auth.signInWithPassword({
@@ -3980,6 +4275,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     $('#perfil-pedido').addEventListener('click', () => { dlg.close(); abrirCarrito(); }, { signal });
     $('#cerrar-sesion').addEventListener('click', () => ejecutarCerrarSesion(false), { signal });
 
+    // Hidratación inicial de sesión del comprador al cargar la tienda:
+    // Por qué: valida que el JWT de Supabase Auth siga vigente y reconcilia `tbl_clientes`
+    // mediante `GET /api/clientes/perfil`; si la cuenta fue desactivada o expiró la sesión,
+    // limpia caché local y redirige desde `/mi-cuenta` al modal de acceso.
     (async () => {
       cargarConfigPlus();
       try {
@@ -4077,6 +4376,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       beneficiario: 'Dulcerías Candy'
     };
 
+    /**
+     * Identifica la red de tarjeta (`amex`, `visa`, `mc`) a partir del BIN inicial.
+     *
+     * @param {string} num - Número de tarjeta con o sin espacios.
+     * @returns {'amex'|'visa'|'mc'|''} Código interno de marca.
+     */
     function marcaTarjeta(num){
       const n = soloDigitos(num);
       if (/^3[47]/.test(n))           return 'amex';
@@ -4086,6 +4391,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }
     const NOMBRE_MARCA = { visa:'Visa', mc:'Mastercard', amex:'American Express' };
 
+    /**
+     * Valida la integridad del número de tarjeta mediante el algoritmo de Luhn (módulo 10).
+     *
+     * @param {string} n - Cadena solo dígitos de la tarjeta.
+     * @returns {boolean} `true` si el dígito verificador es válido.
+     */
     function luhn(n){
       let suma = 0, doble = false;
       for (let i = n.length - 1; i >= 0; i--){
@@ -4126,6 +4437,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
     });
 
+    /**
+     * Determina el turno operativo de surtido según la regla de corte de Dulcerías Candy:
+     * **16:30:00 hrs** en zona horaria oficial de Puebla (`America/Mexico_City`).
+     * Antes de las 16:30 -> `'mismo_dia'`; a partir de las 16:30 -> `'siguiente_dia'`.
+     *
+     * @returns {'mismo_dia'|'siguiente_dia'} Turno asignado al pedido.
+     */
     function calcularTurnoSurtido() {
       const partes = new Intl.DateTimeFormat('en-GB', {
         timeZone: 'America/Mexico_City',
@@ -4138,6 +4456,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       return (hora > 16 || (hora === 16 && min >= 30)) ? 'siguiente_dia' : 'mismo_dia';
     }
 
+    /**
+     * Genera el folio comercial (`CND-YYYYMMDD-XXXX`) y el token QR (`QR-<folio>-XXXXXX`)
+     * utilizados para seguimiento y validación de entrega Click & Collect (`RN_05_02`).
+     *
+     * @returns {{ folio: string, codigo_qr: string }} Identificadores únicos del pedido.
+     */
     function generarFolioYQR() {
       const fecha = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/Mexico_City',
@@ -4151,6 +4475,18 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       return { folio, codigo_qr: `QR-${folio}-${tokenQR}` };
     }
 
+    /**
+     * Persiste un pedido confirmado en Supabase (`tbl_pedidos` y `tbl_detalle_pedidos`),
+     * descuenta y audita el Saldo a Favor utilizado (`tbl_clientes` + `tbl_movimientos_saldo`),
+     * guarda la última dirección/sucursal del comprador y evalúa automáticamente si alcanzó
+     * las metas vigentes de **Candy Plus** (`tbl_config_clientes`).
+     *
+     * Por qué (seguridad de tarjeta): nunca se almacena el PAN completo ni el CVV; solo se
+     * guardan `tarjeta_marca` y los últimos 4 dígitos (`tarjeta_ultimos4`).
+     *
+     * @param {{ cliente: Object, metodo: string, resumen: Object, tarjeta?: Object }} params
+     * @returns {Promise<{ folio: string, codigo_qr: string, turno_surtido: string, metodoFinal: string, marca: string|null, ultimos: string|null, subioAPlus: boolean }>}
+     */
     async function enviarPedido({ cliente, metodo, resumen, tarjeta }) {
       if (!usuario) {
         throw new Error('Debes iniciar sesión o crear tu cuenta para confirmar el pedido.');
@@ -4316,6 +4652,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const tipoEntrega = () => ($('input[name="entrega"]:checked', dlgPago) || {}).value || 'domicilio';
     const metodoPago  = () => ($('input[name="metodo"]:checked',  dlgPago) || {}).value || 'tarjeta';
 
+    /**
+     * Calcula el desglose financiero final del checkout integrando:
+     * subtotal del carrito, descuento -5% por volumen, descuento porcentual Candy Plus,
+     * envío gratis Candy Plus en Puebla (o recolección sin costo en sucursal) y aplicación
+     * opcional de Saldo a Favor disponible (`RN_03_03`).
+     *
+     * @returns {Object} Resumen consolidado con `aPagar`, `envio`, `descuentoPlus` y `saldoAplicado`.
+     */
     function cuentas(){
       const t = totales();
       const esPlus = Boolean(usuario?.es_miembro_plus);
@@ -4619,6 +4963,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
     }
 
+    /**
+     * Inicia el flujo de checkout en 3 pasos (`<dialog id="pago">`).
+     * - Aplica la regla `RN_03_02` / `RN_S02`: bloquea compras anónimas abriendo el modal de
+     *   acceso con bandera `pendienteIrAPago = true` para retomar el pago al autenticarse.
+     * - Refresca desde `tbl_clientes` y `tbl_config_clientes` el saldo a favor, estatus
+     *   Candy Plus y vigencia activa antes de calcular importes.
+     */
     async function abrirPago(){
       const t = totales();
       if (t.piezas === 0){ avisar('Tu pedido está vacío', '🛒'); return; }
@@ -4867,6 +5218,15 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       terminar(r.valor, metodo, c);
     }, { signal });
 
+    /**
+     * Cierra el checkout tras confirmar un pedido exitoso: guarda preferencias de entrega,
+     * vacía el carrito, pinta el comprobante del paso 3 (folio, turno de surtido, resumen de
+     * pago/SPEI y celebración si se desbloqueó Candy Plus) y prepara enlace de seguimiento por WhatsApp.
+     *
+     * @param {{ folio: string, codigo_qr: string, turno_surtido: string, metodoFinal: string, marca: string|null, ultimos: string|null, subioAPlus: boolean }} resultado
+     * @param {string} metodo - Método elegido en el paso 2 (`tarjeta`, `spei`, `efectivo`).
+     * @param {Object} c - Snapshot financiero devuelto por `cuentas()`.
+     */
     function terminar({ folio, codigo_qr, turno_surtido, metodoFinal, marca, ultimos, subioAPlus }, metodo, c){
       const ent = entregaActual;
       guardarJSON(LLAVE_ENTREGA, { ...ent });
@@ -4938,6 +5298,17 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }, { signal });
 
     /* ─────────── SINCRONIZACIÓN EN VIVO CON SUPABASE ─────────── */
+
+    /**
+     * Sincroniza catálogo, ventas reales, temporadas y banners promocionales desde Supabase
+     * (`tbl_productos`, `vw_mas_vendidos`, `tbl_temporadas`, `tbl_promociones_banners`):
+     * - Fusiona registros publicados de BD sobre `PRODUCTOS_BASE` y excluye productos con
+     *   `activo = false` o `publicado_web = false`.
+     * - Evalúa vigencias temporales de descuentos por producto y fechas de expiración de banners
+     *   (`RN_02_02` / `RN_S04`), cayendo en `BANNERS_RESPALDO` si no hay promociones vigentes.
+     * - Repinta banners, categorías, estantes, catálogo, buscador React, carrito, piñata y la
+     *   ficha de producto si estuviera abierta (preservando la cantidad seleccionada).
+     */
     async function sincronizarConSupabase() {
       try {
         const ahora = new Date();
@@ -5292,6 +5663,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     };
   }, [esVistaCandyPlus, esVistaCuenta, esVistaExterna]);
 
+  // Suscripción Supabase Realtime + respaldo por temporizador (30 s) y `visibilitychange`:
+  // Por qué: refleja casi en tiempo real cambios publicados desde SIGE Candy (precios,
+  // stock PEPS, temporadas, banners) y garantiza la expiración puntual de promociones aun
+  // cuando no haya escritura reciente en BD.
   useEffect(() => {
     const supabase = createClient();
 

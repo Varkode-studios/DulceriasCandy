@@ -1,8 +1,26 @@
-// Ruta: src/app/api/admin/usuarios/route.js
+/**
+ * @module src/app/api/admin/usuarios/route
+ * @description API Route administrativa de **SIGE Candy** para el ciclo de vida completo
+ * del personal interno y control RBAC (`src/app/(erp)/usuarios-admin/page.jsx`).
+ *
+ * Seguridad y RBAC (`RN_S01`):
+ * - Acceso exclusivo para cuentas activas en `tbl_perfiles_usuarios` con rol `'admin'`.
+ * - Gestiona únicamente los 4 roles válidos de SIGE Candy (`admin`, `almacen_2norte`,
+ *   `asesor_crm`, `cajero_sucursal`), manteniendo separación estricta respecto a `tbl_clientes`.
+ *
+ * Tablas y servicios involucrados:
+ * - Supabase Auth Admin (`listUsers`, `inviteUserByEmail`, `updateUserById`, `deleteUser`, `generateLink`)
+ *   y cliente anónimo (`auth.resend`) vía Hostinger Custom SMTP.
+ * - `tbl_perfiles_usuarios` (sincronizada en cambios de correo mediante el trigger `trg_sync_email_perfil_usuario`),
+ *   `tbl_sucursales_pickup` y `tbl_bitacora_auditoria`.
+ */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
+/** Roles autorizados para administrar personal interno en SIGE Candy. */
 const ADMIN_ROLES = ['admin'];
+
+/** Roles corporativos permitidos en `tbl_perfiles_usuarios` (coincide con el `CHECK` de BD). */
 const ROLES_ERP_VALIDOS = [
   'admin',
   'almacen_2norte',
@@ -10,6 +28,16 @@ const ROLES_ERP_VALIDOS = [
   'cajero_sucursal',
 ];
 
+/* ============================================================================
+ * 1. CLIENTES SUPABASE, TRADUCCIÓN DE ERRORES, RBAC Y AUDITORÍA
+ * ========================================================================== */
+
+/**
+ * Crea un cliente privilegiado de Supabase (Service Role) para operaciones administrativas de servidor.
+ *
+ * @returns {import('@supabase/supabase-js').SupabaseClient} Cliente Supabase con llave de servicio.
+ * @throws {Error} Si faltan `NEXT_PUBLIC_SUPABASE_URL` o `SUPABASE_SERVICE_ROLE_KEY`.
+ */
 function getSupabaseAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -32,6 +60,12 @@ function getSupabaseAdmin() {
   });
 }
 
+/**
+ * Crea un cliente anónimo de Supabase en servidor para invocar `auth.resend(...)` al reenviar
+ * enlaces de activación o confirmación de cambio de correo.
+ *
+ * @returns {import('@supabase/supabase-js').SupabaseClient} Cliente público de Supabase.
+ */
 function getSupabaseAnon() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
@@ -48,6 +82,13 @@ function getSupabaseAnon() {
   });
 }
 
+/**
+ * Resuelve el origen HTTP del sitio para generar URLs de redirección (`/login?modo=activar`
+ * y `/login?modo=correo_confirmado`) en correos transaccionales.
+ *
+ * @param {Request} request - Petición entrante.
+ * @returns {string} URL base del sitio.
+ */
 function obtenerOrigen(request) {
   const originHeader = request.headers.get('origin');
   if (originHeader) return originHeader;
@@ -58,6 +99,13 @@ function obtenerOrigen(request) {
   }
 }
 
+/**
+ * Traduce mensajes técnicos de error de Supabase Auth a avisos claros en español de México
+ * (correo duplicado, rate limit de 60 s, correo inválido o llave inválida).
+ *
+ * @param {string} [mensaje=''] - Mensaje original devuelto por Supabase Auth.
+ * @returns {string} Mensaje amigable listo para mostrar al administrador.
+ */
 function traducirErrorAuth(mensaje = '') {
   const texto = String(mensaje).toLowerCase();
   if (texto.includes('already been registered') || texto.includes('already exists') || texto.includes('email_exists')) {
@@ -75,6 +123,14 @@ function traducirErrorAuth(mensaje = '') {
   return mensaje || 'No se pudo completar la operación en Supabase Auth.';
 }
 
+/**
+ * Valida que la petición provenga de un administrador activo de SIGE Candy (`rol === 'admin'`).
+ * En desarrollo local (o con `ALLOW_DEMO_ADMIN=true`) permite el encabezado demo `x-erp-demo-admin`.
+ *
+ * @param {Request} request - Petición HTTP con token `Bearer`.
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @returns {Promise<{ user?: Object|null, perfil?: Object, error?: string, status?: number }>} Datos del admin verificado o error HTTP.
+ */
 async function verificarAdmin(request, supabaseAdmin) {
   const authHeader = request.headers.get('authorization');
 
@@ -146,6 +202,15 @@ async function verificarAdmin(request, supabaseAdmin) {
   };
 }
 
+/**
+ * Registra altas, ediciones, bajas y reactivaciones de personal en `tbl_bitacora_auditoria`
+ * de forma tolerante a fallos.
+ *
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @param {Object} adminPerfil - Perfil del administrador que ejecuta la operación.
+ * @param {Object} datos - Metadatos de la acción auditada.
+ * @returns {Promise<void>}
+ */
 async function registrarAuditoria(supabaseAdmin, adminPerfil, datos) {
   try {
     await supabaseAdmin.from('tbl_bitacora_auditoria').insert([
@@ -168,7 +233,18 @@ async function registrarAuditoria(supabaseAdmin, adminPerfil, datos) {
   }
 }
 
-// GET: Listar usuarios de SIGE Candy + estado de verificación en Auth + sucursales
+/* ============================================================================
+ * 2. HANDLER GET — LISTADO DE PERSONAL INTERNO Y ESTADO AUTH
+ * ========================================================================== */
+
+/**
+ * Devuelve el directorio de personal interno de SIGE Candy (`tbl_perfiles_usuarios`) enriquecido
+ * con su estado real en Supabase Auth (`email_confirmado`, `correo_pendiente`, `ultimo_acceso`),
+ * junto con las sucursales activas para asignación.
+ *
+ * @param {Request} request - Petición HTTP autenticada por un administrador.
+ * @returns {Promise<NextResponse>} JSON con `{ usuarios, sucursales, admin_actual_id }` o error HTTP.
+ */
 export async function GET(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -233,7 +309,21 @@ export async function GET(request) {
   }
 }
 
-// POST: Dar de alta usuario enviando correo real de activación (Invite)
+/* ============================================================================
+ * 3. HANDLER POST — ALTA DE PERSONAL MEDIANTE INVITACIÓN POR CORREO
+ * ========================================================================== */
+
+/**
+ * Da de alta un nuevo colaborador interno en SIGE Candy:
+ * 1. Envía invitación real vía `inviteUserByEmail` hacia `/login?modo=activar` (Hostinger SMTP).
+ * 2. Registra su expediente RBAC en `tbl_perfiles_usuarios`.
+ * 3. Si la inserción en BD falla, ejecuta rollback inmediato (`deleteUser`) en Supabase Auth
+ *    para no dejar cuentas huérfanas.
+ * 4. Registra el alta en `tbl_bitacora_auditoria`.
+ *
+ * @param {Request} request - Petición HTTP con `{ nombre_completo, email, telefono, rol, sucursal_asignada }`.
+ * @returns {Promise<NextResponse>} JSON con el usuario creado (`201`) o error de validación/Auth.
+ */
 export async function POST(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -319,6 +409,7 @@ export async function POST(request) {
       .single();
 
     if (perfilError) {
+      // Por qué: rollback inmediato en Auth para impedir cuentas huérfanas sin perfil en SIGE Candy.
       await supabaseAdmin.auth.admin.deleteUser(nuevoId);
       return NextResponse.json(
         { error: `Error al guardar perfil en BD: ${perfilError.message}` },
@@ -357,7 +448,23 @@ export async function POST(request) {
   }
 }
 
-// PATCH: Editar perfil (con validación de nuevo correo), cambiar estatus (baja/reactivar) o reenviar correo
+/* ============================================================================
+ * 4. HANDLER PATCH — BAJA/REACTIVACIÓN, REENVÍO DE VERIFICACIÓN Y EDICIÓN
+ * ========================================================================== */
+
+/**
+ * Ejecuta operaciones de mantenimiento sobre un usuario de SIGE Candy según `body.accion`:
+ * - `cambiar_estatus`: aplica baja lógica (`activo = false`) + bloqueo de acceso en Auth
+ *   (`ban_duration: '876000h'`), impidiendo que el administrador dé de baja su propia sesión;
+ *   o reactiva la cuenta (`ban_duration: 'none'`).
+ * - `reenviar_verificacion`: reenvía enlace de cambio de correo pendiente o de activación inicial.
+ * - `editar` (por defecto): actualiza perfil y rol; si cambia el correo, corrige directamente en
+ *   cuentas no confirmadas o inicia confirmación segura (`email_change_new` + `resend`) en cuentas
+ *   ya verificadas (el trigger `trg_sync_email_perfil_usuario` actualizará `tbl_perfiles_usuarios` al confirmar).
+ *
+ * @param {Request} request - Petición HTTP autenticada con `id_usuario` y payload de la acción.
+ * @returns {Promise<NextResponse>} JSON con el perfil actualizado y mensaje descriptivo, o error HTTP.
+ */
 export async function PATCH(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();

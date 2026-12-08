@@ -1,13 +1,46 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Baloo+2:wght@700;800&display=swap');
 
-/* ═══════════════════════════════════════════════════════════
-   DULCERÍAS CANDY — Tienda en línea
+/* ═══════════════════════════════════════════════════════════════════════════
+   HOJA DE ESTILOS MAESTRA — DULCERÍAS CANDY & SIGE CANDY
+   Archivo: src/app/globals.css
 
-   Principio rector: el color lo ponen los productos.
-   La marca (magenta y amarillo) vive SOLO en el encabezado,
-   en los botones de compra y en las etiquetas de precio.
-   Todo lo demás es gris neutro para que las fotos resalten.
-   ═══════════════════════════════════════════════════════════ */
+   Principio rector (Tienda Pública):
+   - El color lo ponen los productos. La paleta de marca (`--marca`, `--amarillo`,
+     `--uva`) vive en el encabezado, botones de acción, etiquetas de precio,
+     credenciales Candy Plus y marco corporativo; el resto usa superficies
+     neutras (`--fondo`, `--tarjeta`) para que las fotografías resalten.
+
+   Regla de arquitectura (SIGE Candy):
+   - El panel interno (`src/app/(erp)/**`) NO utiliza clases utilitarias de
+     Tailwind; consume exclusivamente las variables CSS corporativas y los
+     componentes `.erp-*` definidos en este archivo.
+
+   TOKENS CORPORATIVOS PRINCIPALES (`:root`):
+   - Marca:     --uva (#3C1053), --marca (#EC008C), --marca-osc (#C40076), --amarillo (#FEDD00)
+   - Interfaz:  --fondo (#F4F1F6), --tarjeta (#FFFFFF), --texto (#26232B),
+                --texto-2 (#5F5C68), --tenue (#8E8B98), --linea (#E2E1E7), --linea-2 (#CFCDD6)
+   - Semáforo:  --verde (#00A650), --naranja (#F04E23)
+   - Fuentes:   --texto-fam ('Inter'), --marca-fam ('Baloo 2')
+
+   MAPA DE SECCIONES DE ESTA HOJA DE ESTILOS:
+   1. Tokens globales, reset, accesibilidad y piezas reutilizables (`.btn`, `.link`, `.titulo`)
+   2. Tienda Pública — Encabezado sticky, buscador inteligente, mega-menú `.catnav`,
+      portada/banners, accesos, estantes, tarjetas, catálogo/skeletons, ficha de producto,
+      "Llena tu piñata", trust bar, marcas, sucursales, FAQ, carrito lateral, barra móvil,
+      responsivo, "Cómo comprar" y botón flotante WhatsApp
+   3. Capa de diseño corporativo y Pie de Página (`.banda`, `.pie`)
+   4. Sistema de Diseño SIGE Candy (`.erp-*`):
+      - Animaciones, botones ejecutivos, layout/sidebar RBAC, topbar, KPIs, tablas, inputs y badges
+      - Hero de bienvenida con reloj de corte Puebla (16:30)
+      - Drawer animado, simulador/editor de banners, toast interno y cola/stepper PEPS
+      - Catálogo escalable a 500+ productos, archivo de bajas y comparador de bitácora
+      - Componentes reutilizables: `ErpSelect`, `ErpDatePicker`, `ErpImageUpload`
+   5. Tienda Pública (Extensiones): selector Piñata/Aguinaldos, Modal Mi Cuenta
+      (`<dialog id="cuenta">`), switch píldora, visor de documentos legales y
+      Checkout en 3 pasos con selector agrupado de sucursales y tarjeta virtual
+   6. Membresía Candy Plus: credencial metálica (`.candy-plus-card*`) y página
+      informativa `/candy-plus` con skeleton shimmer (`.cplus*`)
+   ═══════════════════════════════════════════════════════════════════════════ */
 
 :root{
   /* marca — uso restringido */
@@ -2584,7 +2617,7 @@ svg{width:1em;height:1em;fill:currentColor}
 }
 
 /* ═══════════════════════════════════════════════════════════
-   SISTEMA DE DISEÑO CORPORATIVO MINI-ERP — DULCERÍAS CANDY
+   SISTEMA DE DISEÑO CORPORATIVO SIGE CANDY — DULCERÍAS CANDY
    Mantiene la paleta oficial (--uva, --marca, --amarillo, --fondo)
    con estética ejecutiva de software empresarial.
    ═══════════════════════════════════════════════════════════ */

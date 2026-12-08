@@ -1,6 +1,25 @@
-// Ruta: src/lib/email/correoBienvenidaCliente.js
+/**
+ * @module src/lib/email/correoBienvenidaCliente
+ * @description Servicio de envío de correo transaccional de bienvenida para clientes recién
+ * registrados en la Tienda en Línea de Dulcerías Candy. Es invocado en entorno servidor
+ * (`runtime = 'nodejs'`) por `POST /api/clientes/registro`.
+ *
+ * Infraestructura y seguridad:
+ * - Utiliza `nodemailer` contra Hostinger SMTP configurado vía variables de entorno
+ *   (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`).
+ * - Escapa todo contenido dinámico antes de interpolarlo en la plantilla HTML para evitar
+ *   inyección HTML/XSS en clientes de correo.
+ * - Falla de forma controlada (`{ enviado: false, motivo: 'smtp_no_configurado' }`) si las
+ *   variables SMTP no existen, evitando bloquear el alta del cliente en desarrollo local.
+ */
 import nodemailer from 'nodemailer';
 
+/**
+ * Escapa caracteres especiales de HTML para insertar texto dinámico de forma segura en correos.
+ *
+ * @param {string} [texto=''] - Cadena de entrada potencialmente proporcionada por el usuario.
+ * @returns {string} Texto seguro para interpolar en HTML.
+ */
 function escaparHtml(texto = '') {
   return String(texto).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
@@ -11,6 +30,11 @@ function escaparHtml(texto = '') {
   })[c]);
 }
 
+/**
+ * Crea el transporte SMTP de Nodemailer a partir de las variables de entorno del servidor.
+ *
+ * @returns {import('nodemailer').Transporter|null} Instancia lista para enviar correos, o `null` si faltan credenciales SMTP.
+ */
 function obtenerTransporteSmtp() {
   const host = (process.env.SMTP_HOST || 'smtp.hostinger.com').trim();
   const port = Number(process.env.SMTP_PORT || 465);
@@ -32,6 +56,16 @@ function obtenerTransporteSmtp() {
   });
 }
 
+/**
+ * Construye el documento HTML del correo de bienvenida usando tablas con estilos en línea
+ * para garantizar compatibilidad visual en Gmail, Outlook, Apple Mail y clientes móviles.
+ *
+ * @param {Object} datos - Datos personalizados del destinatario.
+ * @param {string} datos.nombre - Nombre completo del cliente (se toma solo el primer nombre para el saludo).
+ * @param {string} datos.correo - Correo electrónico registrado de la cuenta.
+ * @param {string} datos.urlSitio - URL base pública de la tienda para resolver enlaces y logotipo.
+ * @returns {string} Código HTML completo del correo electrónico.
+ */
 function construirHtmlBienvenida({ nombre, correo, urlSitio }) {
   const primerNombre = escaparHtml(String(nombre || 'Cliente').trim().split(/\s+/)[0]);
   const correoSeguro = escaparHtml(correo);
@@ -155,6 +189,16 @@ function construirHtmlBienvenida({ nombre, correo, urlSitio }) {
 </html>`;
 }
 
+/**
+ * Envía el correo corporativo de bienvenida al cliente recién registrado en Dulcerías Candy,
+ * incluyendo versión HTML y respaldo en texto plano para clientes sin soporte HTML.
+ *
+ * @param {Object} datos - Información del destinatario y origen del sitio.
+ * @param {string} datos.nombre - Nombre completo del cliente.
+ * @param {string} datos.correo - Correo electrónico destino.
+ * @param {string} [datos.urlSitio] - Origen base de la aplicación (respaldo: `NEXT_PUBLIC_SITE_URL` o dominio oficial).
+ * @returns {Promise<{ enviado: boolean, motivo?: string }>} Resultado del intento de envío.
+ */
 export async function enviarCorreoBienvenidaCliente({ nombre, correo, urlSitio }) {
   const transporter = obtenerTransporteSmtp();
 

@@ -1,5 +1,28 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/auditoria/page.jsx
+ * @description Módulo de Bitácora Global y Control de Accesos de SIGE Candy (solo lectura).
+ * Centraliza el historial inmutable de inicios/cierres de sesión, intentos de acceso fallidos
+ * y cambios operativos realizados en catálogo, inventario PEPS, usuarios, surtido y entregas QR.
+ *
+ * Control de acceso RBAC (`RN_S01`):
+ * - Exclusivo para el rol `admin`. Al montar, valida tanto la sesión local
+ *   (`localStorage.candy_erp_sesion`) como el perfil real en `tbl_perfiles_usuarios`
+ *   vía `supabase.auth.getUser()`; si el usuario no es `admin`, muestra bloqueo de acceso.
+ *
+ * Funcionalidades principales:
+ * - Lectura opcional del parámetro `?modulo=...` para aterrizar pre-filtrado desde otro módulo.
+ * - KPIs diarios calculados en zona horaria `America/Mexico_City` (Puebla).
+ * - Filtros combinados (vista rápida accesos/operación, búsqueda libre, módulo, tipo de evento,
+ *   colaborador y rango de fechas) con paginación de 40 registros por página.
+ * - Exportación del conjunto filtrado a archivo Excel (`.xlsx`) mediante `xlsx`.
+ *
+ * Tablas de Supabase:
+ * - `tbl_bitacora_auditoria` (lectura de los últimos 500 movimientos ordenados descendentemente).
+ * - `tbl_perfiles_usuarios` (verificación de rol de administrador).
+ */
+
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
@@ -8,6 +31,12 @@ import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
 
+/* ─────────── CATÁLOGO DE ETIQUETAS Y HELPERS DE FECHA ─────────── */
+
+/**
+ * Mapeo de códigos `tipo_accion` de `tbl_bitacora_auditoria` hacia su texto legible
+ * y variante visual `.erp-badge--*`.
+ */
 const ETIQUETA_ACCION = {
   INICIO_SESION: { texto: 'Inicio de Sesión', clase: 'erp-badge--verde' },
   CIERRE_SESION: { texto: 'Cierre de Sesión', clase: 'erp-badge--uva' },
@@ -29,6 +58,13 @@ const ETIQUETA_ACCION = {
   ENTREGA_QR: { texto: 'Entrega Validada QR', clase: 'erp-badge--verde' }
 };
 
+/**
+ * Convierte una marca de tiempo ISO a clave de fecha `YYYY-MM-DD` en zona horaria
+ * `America/Mexico_City` (Puebla) para agrupar métricas diarias y comparar rangos sin desfase UTC.
+ *
+ * @param {string|null|undefined} isoStr Marca de tiempo ISO proveniente de la base de datos.
+ * @returns {string} Fecha en formato `YYYY-MM-DD` o cadena vacía si es inválida.
+ */
 function fechaMX(isoStr) {
   if (!isoStr) return '';
   try {
@@ -43,6 +79,13 @@ function fechaMX(isoStr) {
   }
 }
 
+/* ─────────── COMPONENTE PRINCIPAL DE AUDITORÍA GLOBAL ─────────── */
+
+/**
+ * Vista inmutable de auditoría y control de accesos de SIGE Candy (exclusiva para Dirección).
+ *
+ * @returns {JSX.Element} Tablero de KPIs, barra de filtros, tabla paginada o aviso de acceso denegado.
+ */
 export default function AuditoriaGlobalPage() {
   const supabase = createClient();
 
@@ -79,6 +122,14 @@ export default function AuditoriaGlobalPage() {
     setPagina(1);
   }, [vistaRapida, busqueda, filtroModulo, filtroAccion, filtroUsuario, fechaDesde, fechaHasta]);
 
+  /* ─────────── VERIFICACIÓN RBAC Y CARGA DE BITÁCORA ─────────── */
+
+  /**
+   * Resuelve el perfil autenticado combinando `localStorage.candy_erp_sesion` con la consulta
+   * autoritativa en `tbl_perfiles_usuarios` y, si corresponde al rol `admin`, carga la bitácora.
+   *
+   * @returns {Promise<void>}
+   */
   async function inicializar() {
     let perfil = null;
 
@@ -116,6 +167,12 @@ export default function AuditoriaGlobalPage() {
     }
   }
 
+  /**
+   * Obtiene los últimos 500 registros de `tbl_bitacora_auditoria` ordenados del más reciente
+   * al más antiguo.
+   *
+   * @returns {Promise<void>}
+   */
   async function cargarBitacora() {
     setCargando(true);
     const { data, error } = await supabase
@@ -129,6 +186,8 @@ export default function AuditoriaGlobalPage() {
     }
     setCargando(false);
   }
+
+  /* ─────────── CÁLCULO DE KPIs, OPCIONES Y FILTRADO ─────────── */
 
   const hoyMX = fechaMX(new Date().toISOString());
 
@@ -220,6 +279,13 @@ export default function AuditoriaGlobalPage() {
     fechaDesde !== '' ||
     fechaHasta !== '';
 
+  /* ─────────── ACCIONES DE FILTROS Y EXPORTACIÓN EXCEL ─────────── */
+
+  /**
+   * Restablece todos los filtros activos de búsqueda, módulo, evento, colaborador y fechas.
+   *
+   * @returns {void}
+   */
   function limpiarFiltros() {
     setVistaRapida('todos');
     setBusqueda('');
@@ -230,6 +296,12 @@ export default function AuditoriaGlobalPage() {
     setFechaHasta('');
   }
 
+  /**
+   * Genera y descarga un libro de Excel (`Bitacora_SIGE_Candy_YYYY-MM-DD.xlsx`)
+   * conteniendo únicamente los registros actualmente filtrados en pantalla.
+   *
+   * @returns {void}
+   */
   function exportarExcel() {
     if (filtrados.length === 0) return;
 

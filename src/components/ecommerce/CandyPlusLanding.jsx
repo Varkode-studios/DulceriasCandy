@@ -1,5 +1,25 @@
 'use client';
 
+/**
+ * @module src/components/ecommerce/CandyPlusLanding.jsx
+ * @description Landing informativa pública de la membresía **Candy Plus** (`/candy-plus`),
+ * renderizada dentro del cascarón compartido de `TiendaCandy.jsx`.
+ *
+ * Propósito y reglas de negocio:
+ * - Comunica de forma dinámica las reglas vigentes del programa de fidelidad configuradas
+ *   en Supabase (`tbl_config_clientes`, normalizadas por `src/lib/ecommerce/candyPlusConfig.js`):
+ *   meta de pedidos confirmados, monto acumulado en MXN, envío gratis en Puebla y descuento
+ *   porcentual adicional cuando esté habilitado desde SIGE Candy.
+ * - Estructura en 6 bloques:
+ *   1. Hero con vista previa interactiva de credencial (estado `estandar` inhabilitada vs. `plus` habilitada).
+ *   2. Grid de beneficios reales.
+ *   3. Comparativa de evolución de niveles (resalta automáticamente el nivel del cliente si tiene sesión).
+ *   4. Guía "Cómo funciona en 3 pasos".
+ *   5. Acordeón de preguntas frecuentes (FAQ).
+ *   6. Bloque de cierre / CTA hacia la tarjeta real en `MiCuentaPanel` (`/mi-cuenta?tab=plus`).
+ * - Los estilos visuales `.cplus*` y `.candy-plus-card*` residen en `src/app/globals.css`.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -12,6 +32,14 @@ import {
   obtenerPreguntasCandyPlus
 } from '@/lib/ecommerce/candyPlusConfig';
 
+/**
+ * Renderiza íconos SVG lineales exclusivos de la landing Candy Plus.
+ *
+ * @param {Object} props
+ * @param {'star'|'card'|'lock'|'truck'|'tag'|'shield'|'user'|'bag'|'check'|'plus'|'chevron-right'|'chevron-down'} props.nombre - Identificador del ícono.
+ * @param {number} [props.size=20] - Tamaño en píxeles (ancho y alto).
+ * @returns {JSX.Element|null} Elemento `<svg>` decorativo o `null` si el nombre no coincide.
+ */
 function IconoPlus({ nombre, size = 20 }) {
   const props = {
     width: size,
@@ -114,6 +142,13 @@ function IconoPlus({ nombre, size = 20 }) {
   }
 }
 
+/**
+ * Esqueleto de carga (shimmer) con la misma geometría del Hero y la franja de beneficios
+ * de `/candy-plus`. Se utiliza tanto en la transición breve inicial de `CandyPlusLanding`
+ * como en estados de carga externos para evitar saltos de layout (CLS).
+ *
+ * @returns {JSX.Element} Estructura skeleton accesible (`aria-busy="true"`).
+ */
 export function CandyPlusSkeleton() {
   return (
     <div className="cplus cplus-skel" aria-busy="true" aria-label="Cargando Candy Plus">
@@ -166,6 +201,21 @@ export function CandyPlusSkeleton() {
   );
 }
 
+/**
+ * Vista principal de la página informativa Candy Plus.
+ *
+ * Muestra parámetros comerciales en tiempo real, selector interactivo de vista previa
+ * de tarjeta (con efecto destello metálico cuando no está activo `prefers-reduced-motion`)
+ * y accesos directos al portal de cuenta para revisar el avance real del comprador.
+ *
+ * @param {Object} props
+ * @param {Object} [props.configPlus] - Configuración proveniente de `tbl_config_clientes` (se normaliza contra `CONFIG_PLUS_BASE`).
+ * @param {boolean} [props.verificandoSesion=false] - Indica si `TiendaCandy` aún valida la sesión activa en Supabase Auth.
+ * @param {{ es_miembro_plus?: boolean }|null} [props.usuarioActual=null] - Resumen de sesión del cliente autenticado, o `null` si es visitante.
+ * @param {boolean} [props.redirigiendo=false] - Deshabilita el botón CTA mientras se navega hacia `/mi-cuenta?tab=plus`.
+ * @param {() => void} [props.onVerMiTarjeta] - Callback ejecutado al pulsar "Ver mi tarjeta" (abre login si no hay sesión o redirige al portal).
+ * @returns {JSX.Element} Landing completa de Candy Plus o `CandyPlusSkeleton` durante la transición de entrada.
+ */
 export default function CandyPlusLanding({
   configPlus,
   verificandoSesion = false,
@@ -181,6 +231,8 @@ export default function CandyPlusLanding({
   const timerSkeletonRef = useRef(null);
   const timerDestelloRef = useRef(null);
 
+  // Por qué: un skeleton breve (190 ms, o 0 ms con `prefers-reduced-motion`) suaviza la entrada
+  // al cambiar de ruta desde la tienda principal y garantiza la limpieza de timers al desmontar.
   useEffect(() => {
     const reducido = Boolean(
       typeof window !== 'undefined' &&
@@ -210,6 +262,13 @@ export default function CandyPlusLanding({
 
   const botonDeshabilitado = verificandoSesion || redirigiendo;
 
+  /**
+   * Alterna la vista previa interactiva entre la tarjeta inhabilitada (`estandar`)
+   * y la credencial habilitada (`plus`), disparando un destello temporal si el usuario
+   * no tiene movimiento reducido activado.
+   *
+   * @param {'estandar'|'plus'} nuevoEstado - Identificador del estado de tarjeta a mostrar.
+   */
   function cambiarVistaTarjeta(nuevoEstado) {
     if (nuevoEstado === estadoPreview) return;
     setEstadoPreview(nuevoEstado);
@@ -235,6 +294,11 @@ export default function CandyPlusLanding({
     }
   }
 
+  /**
+   * Desplaza la ventana hacia el bloque de beneficios (`#cplus-beneficios`) compensando
+   * dinámicamente la altura del encabezado fijo (`.head`) y la barra de categorías (`.catnav`)
+   * cuando esta última opera en posición `sticky`.
+   */
   function irABeneficios() {
     const el = document.getElementById('cplus-beneficios');
     if (!el) return;
@@ -249,6 +313,10 @@ export default function CandyPlusLanding({
     window.scrollTo({ top: destinoY, behavior: reducido ? 'auto' : 'smooth' });
   }
 
+  /**
+   * Ejecuta el callback `onVerMiTarjeta` evitando disparos duplicados mientras se valida
+   * la sesión o existe una redirección en curso.
+   */
   function manejarClickVerTarjeta() {
     if (botonDeshabilitado) return;
     onVerMiTarjeta?.();

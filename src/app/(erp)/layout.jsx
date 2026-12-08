@@ -1,5 +1,31 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/layout.jsx
+ * @description Shell corporativo principal de SIGE Candy (grupo de rutas `(erp)`).
+ * Envuelve todas las pantallas internas con la barra lateral RBAC, cabecera con
+ * breadcrumbs, reloj de corte operativo en Puebla y host global de notificaciones.
+ *
+ * Cómo funciona internamente:
+ * - Omite el shell en `/login` para renderizar la pantalla de autenticación a pantalla completa.
+ * - Verifica la sesión activa del colaborador desde `localStorage.getItem('candy_erp_sesion')`
+ *   y redirige a `/login` si no existe o está corrupta (`RN_S01`).
+ * - Construye la navegación lateral en 5 secciones plegables (`Administración`,
+ *   `Marketing y publicidad`, `Ventas`, `Almacén`, `Usuarios`) más `Áreas Personalizadas`,
+ *   filtrando cada módulo según el rol autenticado (`admin`, `almacen_2norte`, `cajero_sucursal`, `asesor_crm`).
+ * - Sincroniza en tiempo real los módulos personalizados desde `tbl_modulos_erp` vía
+ *   Supabase Realtime y permite al rol `admin` crear nuevas áreas dinámicas (`/modulo/[slug]`).
+ * - Ejecuta un reloj en vivo en zona horaria `America/Mexico_City` para monitorear el
+ *   corte operativo de las **16:30:00 hrs** (antes = surtido inmediato mismo día; después = turno siguiente).
+ * - Registra el cierre de sesión en `tbl_bitacora_auditoria` antes de limpiar `localStorage`
+ *   y ejecutar `supabase.auth.signOut()`.
+ *
+ * Tablas de Supabase y eventos:
+ * - `tbl_modulos_erp` (lectura, inserción y suscripción Realtime).
+ * - `tbl_bitacora_auditoria` (registro de cierre de sesión vía `registrarCierreSesion`).
+ * - `localStorage['candy_erp_sesion']` y evento `window` personalizado `sige-catalogo-tab`.
+ */
+
 import { useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -10,6 +36,12 @@ import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpToastHost from '@/components/erp/ErpToastHost';
 
+/* ─────────── CONFIGURACIÓN DE NAVEGACIÓN RBAC Y CONSTANTES ─────────── */
+
+/**
+ * Matriz estática de las 5 secciones plegables del menú lateral de SIGE Candy.
+ * Cada módulo define su ruta base, ícono y los roles autorizados (`RN_S01`).
+ */
 const SECCIONES_SIDEBAR = [
   {
     id: 'administracion',
@@ -142,6 +174,13 @@ const OPCIONES_SECCION_MODULO = [
   { value: 'Áreas Personalizadas', label: 'Áreas Personalizadas' }
 ];
 
+/**
+ * Clasifica el texto libre del área/departamento de un módulo dinámico (`tbl_modulos_erp`)
+ * en una de las 5 secciones fijas del menú lateral o en la sección `personalizadas`.
+ *
+ * @param {string} [area=''] Nombre del área o departamento capturado al crear el módulo.
+ * @returns {'administracion'|'marketing'|'ventas'|'almacen'|'usuarios'|'personalizadas'} Identificador de sección destino.
+ */
 function resolverSeccionDinamica(area = '') {
   const norm = String(area || '')
     .normalize('NFD')
@@ -167,6 +206,9 @@ function resolverSeccionDinamica(area = '') {
   return 'personalizadas';
 }
 
+/**
+ * Etiquetas legibles para mostrar el cargo corporativo en la cabecera según el rol RBAC.
+ */
 const ETIQUETA_ROL = {
   admin: 'Dirección / Administrador',
   almacen_2norte: 'Jefe de Almacén 2 Norte',
@@ -187,9 +229,22 @@ const ICONOS_DISPONIBLES = [
   { value: 'briefcase', label: 'Comercial / Ventas' }
 ];
 
+/* ─────────── COMPONENTE PRINCIPAL DEL SHELL SIGE CANDY ─────────── */
+
+/**
+ * Layout envolvente del Back-Office SIGE Candy.
+ * Gestiona la sesión del colaborador en cliente, navegación RBAC fija y dinámica,
+ * reloj de corte 16:30 hrs (Puebla), creación de módulos dinámicos y cierre de sesión.
+ *
+ * @param {object} props Propiedades del layout de Next.js App Router.
+ * @param {React.ReactNode} props.children Contenido de la página activa dentro de `(erp)`.
+ * @returns {JSX.Element} Shell administrativo completo o vista limpia en `/login`.
+ */
 export default function ErpLayout({ children }) {
   const pathname = usePathname();
   const router = useRouter();
+  // Por qué: se memoiza el cliente Supabase para mantener estable su referencia en los
+  // efectos de suscripción Realtime y evitar reconexiones innecesarias por re-render.
   const supabase = useMemo(() => createClient(), []);
 
   const [usuario, setUsuario] = useState(null);
@@ -210,6 +265,10 @@ export default function ErpLayout({ children }) {
     campos_texto: 'Empresa, Responsable, Teléfono, Estatus'
   });
 
+  /* ─────────── SINCRONIZACIÓN DE SUB-TABS, RELOJ DE CORTE Y SESIÓN ─────────── */
+
+  // Por qué: "Catálogo y Precios" y "Promociones y Banners" comparten la ruta `/catalogo-admin`
+  // y se distinguen por `?tab=banners` o el evento custom `sige-catalogo-tab` para resaltar el enlace activo.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const leerQueryCatalogo = () => {
@@ -232,6 +291,8 @@ export default function ErpLayout({ children }) {
     };
   }, [pathname]);
 
+  // Por qué: el corte operativo oficial de Sucursal 2 Norte es a las 16:30:00 hrs hora local de Puebla;
+  // al formatear en 24h (`HH:mm:ss`) con padding de dos dígitos, la comparación lexicográfica es exacta.
   useEffect(() => {
     const actualizarReloj = () => {
       const ahora = new Date();
@@ -281,6 +342,13 @@ export default function ErpLayout({ children }) {
     };
   }, [pathname, router, supabase]);
 
+  /* ─────────── MANEJADORES DE MÓDULOS DINÁMICOS Y SESIÓN ─────────── */
+
+  /**
+   * Cierra el modal de alta de módulo dinámico respetando la duración de la animación CSS (200 ms).
+   *
+   * @returns {void}
+   */
   function cerrarModalModulo() {
     if (cerrandoModal) return;
     setCerrandoModal(true);
@@ -299,6 +367,12 @@ export default function ErpLayout({ children }) {
     return () => document.removeEventListener('keydown', alEscape);
   }, [modalAbierto, cerrandoModal]);
 
+  /**
+   * Consulta los módulos dinámicos activos registrados en `tbl_modulos_erp`
+   * para inyectarlos en el menú lateral según el área y permisos RBAC.
+   *
+   * @returns {Promise<void>}
+   */
   async function cargarModulosDinamicos() {
     const { data } = await supabase
       .from('tbl_modulos_erp')
@@ -308,6 +382,14 @@ export default function ErpLayout({ children }) {
     if (data) setModulosDinamicos(data);
   }
 
+  /**
+   * Crea un nuevo módulo dinámico en `tbl_modulos_erp` (solo disponible para rol `admin`),
+   * normaliza su `slug` URL-safe, convierte los campos separados por coma en `campos_json`
+   * y navega inmediatamente a la nueva vista `/modulo/[slug]`.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario del modal.
+   * @returns {Promise<void>}
+   */
   async function crearModuloDinamico(e) {
     e.preventDefault();
     const slug = nuevoModulo.nombre_modulo
@@ -351,6 +433,14 @@ export default function ErpLayout({ children }) {
     }
   }
 
+  /**
+   * Cierra de forma segura la sesión del colaborador en SIGE Candy:
+   * 1) Registra el evento `CIERRE_SESION` en `tbl_bitacora_auditoria` (tolerando fallos de red).
+   * 2) Elimina `candy_erp_sesion` de `localStorage` y cierra sesión en Supabase Auth.
+   * 3) Redirige a `/login`.
+   *
+   * @returns {Promise<void>}
+   */
   async function cerrarSesion() {
     if (cerrandoSesion) return;
     setCerrandoSesion(true);
@@ -379,6 +469,14 @@ export default function ErpLayout({ children }) {
     );
   }
 
+  /* ─────────── RESOLUCIÓN DE MENÚ VISIBLE Y BREADCRUMBS ─────────── */
+
+  /**
+   * Determina si un elemento del menú lateral corresponde a la ruta y sub-pestaña actual.
+   *
+   * @param {object} m Definición del módulo del sidebar.
+   * @returns {boolean} `true` cuando el enlace debe marcarse como activo.
+   */
   const esModuloActivo = m => {
     if (m.pathnameBase === '/catalogo-admin') {
       if (pathname !== '/catalogo-admin') return false;
@@ -432,6 +530,12 @@ export default function ErpLayout({ children }) {
   }
   const tituloActual = moduloActivoObj?.nombre || moduloDinamicoExtra?.nombre_modulo || 'Módulo Operativo';
 
+  /**
+   * Alterna el estado plegado/expandido de una sección del menú lateral.
+   *
+   * @param {string} idSec Identificador de la sección a alternar.
+   * @returns {void}
+   */
   function alternarSeccion(idSec) {
     setSeccionesPlegadas(prev => ({ ...prev, [idSec]: !prev[idSec] }));
   }

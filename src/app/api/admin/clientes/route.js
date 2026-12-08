@@ -1,10 +1,44 @@
-// Ruta: src/app/api/admin/clientes/route.js
+/**
+ * @module src/app/api/admin/clientes/route
+ * @description API Route administrativa de **SIGE Candy** para la gestión integral de la
+ * Cartera de Clientes del E-Commerce (`src/app/(erp)/clientes-admin/page.jsx`).
+ *
+ * Seguridad y RBAC (`RN_S01`):
+ * - Solo permite acceso a personal interno activo en `tbl_perfiles_usuarios` con rol
+ *   `'admin'` o `'asesor_crm'` (verificado vía token JWT `Bearer`).
+ * - Las operaciones críticas (`guardar_config_plus` y `cambiar_estatus`) están restringidas
+ *   exclusivamente al rol `'admin'`.
+ * - Usa `SUPABASE_SERVICE_ROLE_KEY` únicamente en servidor.
+ *
+ * Tablas involucradas:
+ * - Lectura/escritura: `tbl_clientes`, `tbl_movimientos_saldo`, `tbl_config_clientes`, `tbl_bitacora_auditoria`.
+ * - Lectura cruzada: `tbl_pedidos`, `tbl_listas_cliente`, `tbl_lista_items`, `tbl_facturas_clientes`,
+ *   `tbl_sucursales_pickup`, `tbl_perfiles_usuarios` y Supabase Auth (`auth.admin`).
+ *
+ * Reglas de negocio aplicadas:
+ * - Cumplimiento `RN_03_02` / `RN_S02` (nombre, teléfono válido y correo verificado).
+ * - Política cero efectivo (`RN_03_03` / `RN_06_02`): abonos y cargos auditables de Saldo a Favor sin saldos negativos.
+ * - Protección de cuentas duales: jamás banea en Auth un UUID que también exista en `tbl_perfiles_usuarios`.
+ */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
+/** Roles internos de SIGE Candy autorizados para consultar y operar la cartera de clientes. */
 const ROLES_PERMITIDOS = ['admin', 'asesor_crm'];
+
+/** Clasificaciones comerciales admitidas para `tbl_clientes.tipo_cliente`. */
 const TIPOS_CLIENTE_VALIDOS = ['menudeo', 'mayorista'];
 
+/* ============================================================================
+ * 1. CLIENTES SUPABASE, SEGURIDAD RBAC Y BITÁCORA
+ * ========================================================================== */
+
+/**
+ * Instancia el cliente privilegiado de Supabase (Service Role) para operaciones de servidor sin persistencia de sesión.
+ *
+ * @returns {import('@supabase/supabase-js').SupabaseClient} Cliente administrativo de Supabase.
+ * @throws {Error} Si faltan `NEXT_PUBLIC_SUPABASE_URL` o `SUPABASE_SERVICE_ROLE_KEY` en variables de entorno.
+ */
 function getSupabaseAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -27,6 +61,12 @@ function getSupabaseAdmin() {
   });
 }
 
+/**
+ * Instancia un cliente anónimo de Supabase en servidor, usado específicamente para invocar
+ * `auth.resend(...)` (acción soportada en el cliente público de Auth).
+ *
+ * @returns {import('@supabase/supabase-js').SupabaseClient} Cliente público de Supabase.
+ */
 function getSupabaseAnon() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
@@ -43,6 +83,12 @@ function getSupabaseAnon() {
   });
 }
 
+/**
+ * Determina el origen HTTP (`https://...`) de la petición para construir enlaces de redirección de correo.
+ *
+ * @param {Request} request - Petición entrante de Next.js.
+ * @returns {string} Origen resuelto desde encabezados, URL o `NEXT_PUBLIC_SITE_URL`.
+ */
 function obtenerOrigen(request) {
   const originHeader = request.headers.get('origin');
   if (originHeader) return originHeader;
@@ -53,6 +99,15 @@ function obtenerOrigen(request) {
   }
 }
 
+/**
+ * Verifica que el solicitante sea un colaborador activo de SIGE Candy con rol `'admin'` o `'asesor_crm'`.
+ * Cumple `RN_S01`: nunca asigna `'admin'` por defecto cuando el usuario no existe en `tbl_perfiles_usuarios`.
+ * En desarrollo local (o con `ALLOW_DEMO_ADMIN=true`) admite el encabezado de respaldo demo.
+ *
+ * @param {Request} request - Petición HTTP con encabezado `Authorization: Bearer <jwt>`.
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @returns {Promise<{ user?: Object|null, perfil?: Object, error?: string, status?: number }>} Identidad validada o error HTTP.
+ */
 async function verificarAccesoClientes(request, supabaseAdmin) {
   const authHeader = request.headers.get('authorization');
 
@@ -124,6 +179,15 @@ async function verificarAccesoClientes(request, supabaseAdmin) {
   };
 }
 
+/**
+ * Registra un evento administrativo del módulo Cartera de Clientes en `tbl_bitacora_auditoria`
+ * sin interrumpir la operación principal si la bitácora llegara a fallar.
+ *
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @param {Object} operador - Perfil del colaborador autenticado que ejecuta el cambio.
+ * @param {Object} datos - Detalle de la acción auditada (`tipo_accion`, `id_referencia`, `nombre_referencia`, `descripcion_cambio`, etc.).
+ * @returns {Promise<void>}
+ */
 async function registrarAuditoria(supabaseAdmin, operador, datos) {
   try {
     await supabaseAdmin.from('tbl_bitacora_auditoria').insert([
@@ -146,7 +210,19 @@ async function registrarAuditoria(supabaseAdmin, operador, datos) {
   }
 }
 
-// GET: Cartera completa de clientes web + indicadores comerciales, CFDI, Candy Plus y saldo a favor
+/* ============================================================================
+ * 2. HANDLER GET — CARTERA COMPLETA Y MÉTRICAS POR CLIENTE
+ * ========================================================================== */
+
+/**
+ * Consulta la cartera completa de clientes del E-Commerce (`tbl_clientes`) y la enriquece en
+ * paralelo con estado de verificación en Auth, pedidos históricos (cruzados por UUID y correo sin
+ * duplicar), movimientos de Saldo a Favor, listas/favoritos, facturas CFDI 4.0, configuración
+ * vigente de Candy Plus y sucursales autorizadas de recolección.
+ *
+ * @param {Request} request - Petición HTTP autenticada (`admin` o `asesor_crm`).
+ * @returns {Promise<NextResponse>} JSON con `{ clientes, config_plus, sucursales, operador_rol }` o error HTTP.
+ */
 export async function GET(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -361,7 +437,26 @@ export async function GET(request) {
   }
 }
 
-// PATCH: Gestión de expediente, saldo a favor (cero efectivo), estatus, verificación y reglas Candy Plus
+/* ============================================================================
+ * 3. HANDLER PATCH — EXPEDIENTE, SALDO A FAVOR, ESTATUS Y CANDY PLUS
+ * ========================================================================== */
+
+/**
+ * Ejecuta acciones administrativas sobre clientes o sobre la configuración global de Candy Plus
+ * según `body.accion`:
+ * - `guardar_config_plus` (solo `admin`): actualiza metas y beneficios globales en `tbl_config_clientes`.
+ * - `reenviar_verificacion`: reenvía correo de confirmación de alta (`RN_S02`).
+ * - `ajustar_saldo`: registra abono o cargo en `tbl_movimientos_saldo` y actualiza `saldo_a_favor`
+ *   bajo política cero efectivo (`RN_03_03` / `RN_06_02`), rechazando saldos negativos.
+ * - `cambiar_estatus` (solo `admin`): suspende o reactiva la cuenta web protegiendo a personal interno
+ *   para no aplicar `ban_duration` a usuarios presentes en `tbl_perfiles_usuarios`.
+ * - `editar_expediente`: actualiza datos comerciales, logísticos, fiscales CFDI 4.0, notas internas y membresía Plus.
+ *
+ * Todas las operaciones quedan trazadas en `tbl_bitacora_auditoria`.
+ *
+ * @param {Request} request - Petición HTTP autenticada con payload JSON.
+ * @returns {Promise<NextResponse>} JSON con mensaje de confirmación y datos actualizados o error HTTP.
+ */
 export async function PATCH(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();

@@ -1,10 +1,33 @@
-// Ruta: src/app/api/clientes/registro/route.js
+/**
+ * @module src/app/api/clientes/registro/route
+ * @description API Route de alta de compradores de la Tienda en Línea (`POST /api/clientes/registro`).
+ * Implementa el requisito obligatorio de registro previo a compra (`RN_03_02` / `RN_S02`) con
+ * separación estricta de cuentas entre el Front-Office y SIGE Candy.
+ *
+ * Flujo transaccional y seguridad:
+ * 1. Valida nombre, correo electrónico, teléfono celular de 10 dígitos y contraseña (>= 8 caracteres).
+ * 2. Bloquea con `409` cualquier correo perteneciente al personal interno (`tbl_perfiles_usuarios`).
+ * 3. Crea la cuenta en Supabase Auth con acceso inmediato (`email_confirm: true`).
+ * 4. Crea el expediente inicial en `tbl_clientes` (`tipo_cliente: 'menudeo'`, `saldo_a_favor: 0`);
+ *    si falla, ejecuta rollback eliminando el usuario de Auth para evitar cuentas huérfanas.
+ * 5. Envía el correo corporativo de bienvenida (`enviarCorreoBienvenidaCliente`) de forma no bloqueante.
+ *
+ * Tablas de Supabase involucradas:
+ * - Lectura: `tbl_perfiles_usuarios`.
+ * - Escritura: `auth.users` (Admin API) y `tbl_clientes`.
+ */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { enviarCorreoBienvenidaCliente } from '@/lib/email/correoBienvenidaCliente';
 
 export const runtime = 'nodejs';
 
+/**
+ * Instancia el cliente Service Role de Supabase para registrar el usuario en Auth y `tbl_clientes`.
+ *
+ * @returns {import('@supabase/supabase-js').SupabaseClient} Cliente administrativo de Supabase.
+ * @throws {Error} Si faltan `NEXT_PUBLIC_SUPABASE_URL` o `SUPABASE_SERVICE_ROLE_KEY`.
+ */
 function getSupabaseAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -21,6 +44,13 @@ function getSupabaseAdmin() {
   });
 }
 
+/**
+ * Resuelve el dominio público base del sitio para construir los enlaces del correo de bienvenida.
+ * Prioriza `NEXT_PUBLIC_SITE_URL`, luego el header `origin`, luego `request.url` y finalmente el dominio oficial.
+ *
+ * @param {Request} request - Petición HTTP entrante.
+ * @returns {string} URL base pública de la tienda.
+ */
 function obtenerOrigen(request) {
   if (process.env.NEXT_PUBLIC_SITE_URL?.trim()) {
     return process.env.NEXT_PUBLIC_SITE_URL.trim();
@@ -34,6 +64,14 @@ function obtenerOrigen(request) {
   }
 }
 
+/**
+ * Registra un nuevo cliente comprador de la Tienda en Línea en Supabase Auth y `tbl_clientes`,
+ * protegiendo correos corporativos de SIGE Candy, ejecutando rollback en Auth si falla la BD
+ * y enviando el correo de bienvenida por Hostinger SMTP.
+ *
+ * @param {Request} request - Petición HTTP JSON con `{ nombre|nombre_completo, correo|email, tel|telefono, clave|password, promos|acepta_promos_wa }`.
+ * @returns {Promise<NextResponse>} JSON con `{ cliente, correo_enviado, mensaje }` (`201`) o error HTTP (`400`/`409`/`500`).
+ */
 export async function POST(request) {
   try {
     const body = await request.json();

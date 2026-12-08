@@ -1,5 +1,22 @@
 'use client';
 
+/**
+ * @module src/app/mi-cuenta/page
+ * @description Ruta pública del portal del comprador (`/mi-cuenta`) con soporte dual:
+ *
+ * 1. **Portal de cuenta del cliente:** cuando no hay parámetros de recuperación, normaliza
+ *    `?tab=` o `?sec=` con `normalizarSeccionCuenta` (`src/lib/ecommerce/candyPlusConfig.js`) y
+ *    delega en `<TiendaCandy vistaInicial="cuenta" seccionCuentaInicial={...} />` para mostrar
+ *    pedidos, Candy Plus, Saldo a Favor, favoritos/listas, direcciones y datos fiscales CFDI 4.0.
+ * 2. **Recuperación de contraseña (Supabase Auth):** cuando detecta `?modo=nueva-clave`,
+ *    `?type=recovery`, `#type=recovery` o el evento `PASSWORD_RECOVERY`, valida el enlace
+ *    (soportando PKCE `code`, OTP `token_hash` y tokens implícitos en el hash), limpia las
+ *    credenciales sensibles de la URL, permite definir la nueva contraseña y cierra la sesión
+ *    temporal (`supabase.auth.signOut()` + limpieza de `localStorage['candy_sesion_v1']`) para
+ *    exigir un inicio de sesión limpio (`RN_03_02` / `RN_S02`). Si el enlace expiró, ofrece
+ *    reenviar uno nuevo mediante `supabase.auth.resetPasswordForEmail`.
+ */
+
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -7,8 +24,15 @@ import { createClient } from '@/lib/supabase/client';
 import TiendaCandy from '@/components/ecommerce/TiendaCandy';
 import { normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
 
+/** Llave de caché local usada por la tienda pública para persistir el perfil del cliente activo. */
 const LLAVE_SESION = 'candy_sesion_v1';
 
+/**
+ * Contenido interactivo de `/mi-cuenta` que lee `useSearchParams()` y decide entre mostrar
+ * el portal de cuenta dentro de `TiendaCandy` o la pantalla dedicada de recuperación de contraseña.
+ *
+ * @returns {JSX.Element} Vista de `TiendaCandy` en modo cuenta o flujo de restablecimiento de clave.
+ */
 function MiCuentaContenido() {
   const supabase = useMemo(() => createClient(), []);
   const searchParams = useSearchParams();
@@ -33,6 +57,9 @@ function MiCuentaContenido() {
   const [verConf, setVerConf] = useState(false);
   const [guardando, setGuardando] = useState(false);
 
+  // Detecta y procesa enlaces de recuperación de Supabase Auth (PKCE, OTP o hash implícito).
+  // Por qué: se usa la bandera `cancelado` para evitar actualizaciones de estado tras un desmontaje
+  // y `history.replaceState` para retirar códigos/tokens de la barra de direcciones una vez consumidos.
   useEffect(() => {
     let cancelado = false;
 
@@ -45,6 +72,12 @@ function MiCuentaContenido() {
       }
     });
 
+    /**
+     * Inspecciona query string y fragmento hash al montar la ruta, intercambia el token de
+     * recuperación por una sesión válida en Supabase y verifica al usuario autenticado.
+     *
+     * @returns {Promise<void>}
+     */
     async function init() {
       const search = new URLSearchParams(window.location.search);
       const hashRaw = window.location.hash ? window.location.hash.replace(/^#/, '') : '';
@@ -91,6 +124,8 @@ function MiCuentaContenido() {
         console.warn('[Recuperacion]:', err);
       }
 
+      // Por qué: elimina `code`, `token_hash` y tokens del historial del navegador inmediatamente
+      // después del intercambio para evitar reenvíos accidentales al recargar la página.
       if (code || tokenHash || accessToken) {
         window.history.replaceState({}, '', '/mi-cuenta?modo=nueva-clave');
       }
@@ -115,6 +150,14 @@ function MiCuentaContenido() {
     };
   }, [supabase]);
 
+  /**
+   * Valida la nueva contraseña (mínimo 8 caracteres y confirmación idéntica), la guarda en
+   * Supabase Auth y cierra la sesión temporal junto con `candy_sesion_v1` en `localStorage`
+   * para obligar al cliente a autenticarse con su nueva clave.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e - Evento de envío del formulario de nueva contraseña.
+   * @returns {Promise<void>}
+   */
   async function guardarNuevaClave(e) {
     e.preventDefault();
     setErrorMsg('');
@@ -147,6 +190,12 @@ function MiCuentaContenido() {
     setEstado('completado');
   }
 
+  /**
+   * Envía un nuevo correo de recuperación cuando el enlace original expiró o falló la validación PKCE.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e - Evento de envío del formulario de reenvío.
+   * @returns {Promise<void>}
+   */
   async function reenviarEnlace(e) {
     e.preventDefault();
     const correoLimpio = correoReenvio.trim().toLowerCase();
@@ -399,6 +448,13 @@ function MiCuentaContenido() {
   );
 }
 
+/**
+ * Página `/mi-cuenta` envuelta en `<Suspense>`.
+ * Por qué: Next.js App Router exige un límite `Suspense` alrededor de componentes cliente
+ * que invocan `useSearchParams()` para permitir el prerenderizado estático sin errores de build.
+ *
+ * @returns {JSX.Element} Límite `Suspense` con fallback corporativo y `MiCuentaContenido`.
+ */
 export default function MiCuentaPage() {
   return (
     <Suspense

@@ -1,5 +1,18 @@
 'use client';
 
+/**
+ * @module src/components/erp/ErpDatePicker
+ * @description Selector de fecha corporativo reutilizable para SIGE Candy.
+ *
+ * Reemplaza a `<input type="date">` nativo para garantizar apariencia homogénea en todos los
+ * navegadores, cálculo de "Hoy" anclado a la zona horaria oficial de Puebla (`America/Mexico_City`)
+ * y soporte de fecha mínima (`min`), usado por ejemplo en validaciones de caducidad PEPS
+ * (`RN_01_01` / `RN_S06`, mínimo 90 días) y vigencias de temporadas o banners promocionales.
+ *
+ * El calendario flotante se renderiza mediante `createPortal` en `document.body` para evitar
+ * recortes dentro de modales, tarjetas o tablas con `overflow: hidden`.
+ */
+
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -15,6 +28,13 @@ const MESES_CORTOS = [
 
 const DIAS_SEMANA = ['Do', 'Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá'];
 
+/**
+ * Obtiene la fecha actual en formato ISO corto `YYYY-MM-DD` usando la zona horaria de México Central.
+ * Por qué: el locale `'en-CA'` formatea de manera determinista como `YYYY-MM-DD` sin depender
+ * del desplazamiento UTC del equipo local ni sufrir desfases de día por la tarde/noche.
+ *
+ * @returns {string} Fecha de hoy en `America/Mexico_City` con formato `YYYY-MM-DD`.
+ */
 function obtenerHoyStr() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Mexico_City',
@@ -24,24 +44,58 @@ function obtenerHoyStr() {
   }).format(new Date());
 }
 
+/**
+ * Descompone una cadena `YYYY-MM-DD` en partes numéricas listas para operar con `Date`.
+ *
+ * @param {string} str - Cadena de fecha esperada en formato `YYYY-MM-DD`.
+ * @returns {{ anio: number, mes: number, dia: number } | null} Objeto con `mes` base 0 (`0-11`), o `null` si es inválida.
+ */
 function parsearFecha(str) {
   if (!str || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return null;
   const [anio, mes, dia] = str.split('-').map(Number);
   return { anio, mes: mes - 1, dia };
 }
 
+/**
+ * Construye una cadena `YYYY-MM-DD` con relleno de ceros a partir de año, índice de mes y día.
+ *
+ * @param {number} anio - Año de cuatro dígitos.
+ * @param {number} mesIdx - Índice de mes base 0 (`0` = enero, `11` = diciembre).
+ * @param {number} dia - Día del mes (`1-31`).
+ * @returns {string} Fecha formateada como `YYYY-MM-DD`.
+ */
 function construirFechaStr(anio, mesIdx, dia) {
   const m = String(mesIdx + 1).padStart(2, '0');
   const d = String(dia).padStart(2, '0');
   return `${anio}-${m}-${d}`;
 }
 
+/**
+ * Convierte una fecha `YYYY-MM-DD` a etiqueta legible en español (ej. `"08 dic 2026"`).
+ *
+ * @param {string} str - Fecha en formato `YYYY-MM-DD`.
+ * @returns {string} Texto formateado para el botón disparador o cadena vacía si no es válida.
+ */
 function formatearVisible(str) {
   const p = parsearFecha(str);
   if (!p) return '';
   return `${String(p.dia).padStart(2, '0')} ${MESES_CORTOS[p.mes]} ${p.anio}`;
 }
 
+/**
+ * Selector de fecha flotante con navegación mensual, accesos rápidos ("Limpiar", "Hoy") y portal en `body`.
+ *
+ * @param {object} [props] - Propiedades del selector de fecha.
+ * @param {string} [props.value=''] - Fecha seleccionada actualmente en formato `YYYY-MM-DD`.
+ * @param {(fechaStr: string) => void} [props.onChange] - Callback invocado con la fecha `YYYY-MM-DD` elegida (o `''` al limpiar).
+ * @param {string} [props.min=''] - Fecha mínima seleccionable en formato `YYYY-MM-DD`; los días anteriores se deshabilitan.
+ * @param {string} [props.placeholder='dd/mm/aaaa'] - Texto guía cuando `value` está vacío.
+ * @param {boolean} [props.disabled=false] - Deshabilita la apertura del calendario.
+ * @param {boolean} [props.compact=false] - Aplica la variante compacta `.erp-cselect--compact` para barras de filtros.
+ * @param {object} [props.style={}] - Estilos en línea adicionales para el botón disparador.
+ * @param {string} [props.className=''] - Clases CSS adicionales para el botón disparador.
+ * @returns {JSX.Element} Botón disparador y calendario emergente montado vía `createPortal`.
+ */
 export default function ErpDatePicker({
   value = '',
   onChange,
@@ -65,6 +119,13 @@ export default function ErpDatePicker({
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
 
+  /**
+   * Calcula las coordenadas `fixed` del portal respecto al botón disparador.
+   * Por qué: detecta si falta espacio inferior en el viewport para desplegar el calendario
+   * hacia arriba (`abreArriba`) y acota `left` con un margen de 12 px para que nunca se salga de pantalla.
+   *
+   * @returns {void}
+   */
   function calcularPosicion() {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
@@ -85,6 +146,12 @@ export default function ErpDatePicker({
     });
   }
 
+  /**
+   * Abre o cierra el calendario emergente.
+   * Al abrir, posiciona la vista mensual priorizando `value`, luego `min` y finalmente hoy.
+   *
+   * @returns {void}
+   */
   function alternarCalendario() {
     if (disabled) return;
     if (!abierto) {
@@ -97,6 +164,12 @@ export default function ErpDatePicker({
     }
   }
 
+  /**
+   * Avanza o retrocede el mes visible ajustando el cambio de año automáticamente.
+   *
+   * @param {number} delta - Desplazamiento mensual (`-1` mes anterior, `+1` mes siguiente).
+   * @returns {void}
+   */
   function cambiarMes(delta) {
     setVistaMes(prev => {
       let nuevoMes = prev.mes + delta;
@@ -112,6 +185,13 @@ export default function ErpDatePicker({
     });
   }
 
+  /**
+   * Valida la restricción `min`, cierra el calendario, notifica el nuevo valor y devuelve el foco al disparador.
+   * Por qué: las cadenas `YYYY-MM-DD` permiten comparación lexicográfica directa (`fechaStr < min`).
+   *
+   * @param {string} fechaStr - Fecha elegida en formato `YYYY-MM-DD`.
+   * @returns {void}
+   */
   function seleccionarFecha(fechaStr) {
     if (min && fechaStr < min) return;
     setAbierto(false);
@@ -119,6 +199,8 @@ export default function ErpDatePicker({
     triggerRef.current?.focus();
   }
 
+  // Escucha clic externo, tecla Escape y scroll/resize en fase de captura (`true`) para
+  // reposicionar el portal incluso cuando el usuario desplaza un contenedor interno con scroll.
   useEffect(() => {
     if (!abierto) return;
 
@@ -159,7 +241,8 @@ export default function ErpDatePicker({
     };
   }, [abierto]);
 
-  // Genera las 42 celdas (6 semanas) del mes visible
+  // Genera siempre 42 celdas fijas (6 semanas completas) del mes visible.
+  // Por qué: mantener 6 filas constantes evita saltos de altura del calendario al cambiar de mes.
   const celdasCalendario = useMemo(() => {
     const primerDiaSemana = new Date(vistaMes.anio, vistaMes.mes, 1).getDay();
     const diasEnMes = new Date(vistaMes.anio, vistaMes.mes + 1, 0).getDate();

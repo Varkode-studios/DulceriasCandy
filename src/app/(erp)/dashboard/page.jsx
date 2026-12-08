@@ -1,10 +1,41 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/dashboard/page.jsx
+ * @description Panel Ejecutivo y Tablero de Control Operativo en tiempo real de SIGE Candy.
+ * Actúa como pantalla de inicio tras el login corporativo y adapta sus indicadores y accesos
+ * según el rol RBAC autenticado (`RN_S01`).
+ *
+ * Cómo funciona y reglas operativas:
+ * - Lee la sesión del colaborador en `localStorage.candy_erp_sesion` y muestra un reloj en vivo
+ *   en zona horaria `America/Mexico_City` (Puebla) con barra de progreso hacia el **corte
+ *   operativo de las 16:30 hrs (4:30 PM)** (jornada base 09:00–16:30).
+ * - Consulta en paralelo el estado del catálogo (`tbl_productos`), inventario PEPS
+ *   (`tbl_lotes_peps`), pedidos (`tbl_pedidos`), promociones activas (`tbl_promociones_banners`)
+ *   y módulos dinámicos (`tbl_modulos_erp`). Si el usuario es `admin`, consulta además
+ *   `tbl_bitacora_auditoria` y `tbl_perfiles_usuarios` para el monitor de seguridad y personal.
+ * - Mantiene una suscripción Supabase Realtime (`dashboard-sige-live`) sobre `tbl_pedidos`,
+ *   `tbl_productos` y `tbl_bitacora_auditoria` para refrescar automáticamente las métricas.
+ * - Genera alertas operativas accionables: intentos fallidos de acceso (24h), pedidos para
+ *   surtido mismo día, lotes PEPS por caducar (≤ 30 días), productos publicados con stock 0
+ *   y borradores pendientes de fotografía.
+ *
+ * Control de acceso RBAC (`RN_S01`):
+ * - Accesible para los 4 roles internos (`admin`, `almacen_2norte`, `cajero_sucursal`, `asesor_crm`).
+ *   Los widgets financieros, gráfica diaria 7/14 días y monitor de auditoría son exclusivos de `admin`.
+ */
+
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import ErpIcon from '@/components/erp/ErpIcon';
 
+/* ─────────── MATRIZ DE MÓDULOS RBAC Y ETIQUETAS CORPORATIVAS ─────────── */
+
+/**
+ * Catálogo de módulos operativos clave (`CUS_02`–`CUS_07`) mostrados en las tarjetas
+ * de acceso rápido del tablero según los roles permitidos de cada perfil.
+ */
 const MATRIZ_MODULOS = [
   {
     codigo: 'CUS_02',
@@ -90,6 +121,14 @@ const ETIQUETA_ACCION = {
   ENTRADA_LOTE: { texto: 'Lote PEPS', clase: 'erp-badge--verde', grupo: 'cambios' }
 };
 
+/* ─────────── FUNCIONES UTILITARIAS DE FORMATO Y FECHA (PUEBLA) ─────────── */
+
+/**
+ * Formatea una cantidad numérica a pesos mexicanos con dos decimales (ej. `$1,450.00`).
+ *
+ * @param {number|string} n Monto numérico.
+ * @returns {string} Importe formateado.
+ */
 function dineroMX(n) {
   return '$' + Number(n || 0).toLocaleString('es-MX', {
     minimumFractionDigits: 2,
@@ -97,6 +136,12 @@ function dineroMX(n) {
   });
 }
 
+/**
+ * Formatea montos grandes en notación compacta para ejes y barras de gráficas (`$1.2k`, `$2.4M`).
+ *
+ * @param {number|string} n Monto numérico.
+ * @returns {string} Representación abreviada en pesos.
+ */
 function dineroCompacto(n) {
   const num = Number(n || 0);
   if (num >= 1000000) return `$${(num / 1000000).toFixed(1)}M`;
@@ -104,6 +149,13 @@ function dineroCompacto(n) {
   return `$${Math.round(num)}`;
 }
 
+/**
+ * Convierte una fecha o ISO string a clave `YYYY-MM-DD` en zona horaria `America/Mexico_City`
+ * para agrupar ventas de hoy, ayer, mes y serie diaria de 14 días sin desfases UTC.
+ *
+ * @param {Date|string|null|undefined} input Fecha fuente.
+ * @returns {string} Fecha en formato `YYYY-MM-DD` o cadena vacía si es inválida.
+ */
 function fechaClaveMX(input) {
   if (!input) return '';
   try {
@@ -120,6 +172,12 @@ function fechaClaveMX(input) {
   }
 }
 
+/**
+ * Genera una etiqueta corta de día (`lun 08`, `mar 09`) en español de México para la gráfica diaria.
+ *
+ * @param {string} fechaStr Clave de fecha en formato `YYYY-MM-DD`.
+ * @returns {string} Etiqueta abreviada de día de semana y número de día.
+ */
 function etiquetaDiaCorto(fechaStr) {
   try {
     const d = new Date(`${fechaStr}T12:00:00-06:00`);
@@ -134,6 +192,12 @@ function etiquetaDiaCorto(fechaStr) {
   }
 }
 
+/**
+ * Convierte una fecha ISO a texto de antigüedad relativa (`Ahora`, `Hace 12m`, `Hace 3h` o fecha corta).
+ *
+ * @param {string|null|undefined} isoStr Marca de tiempo ISO.
+ * @returns {string} Texto relativo legible para el monitor de actividad y personal.
+ */
 function tiempoRelativoCorto(isoStr) {
   if (!isoStr) return 'Sin registro';
   const fecha = new Date(isoStr);
@@ -153,12 +217,27 @@ function tiempoRelativoCorto(isoStr) {
   });
 }
 
+/**
+ * Verifica si un producto cuenta con una fotografía real cargada y no con el ícono de respaldo.
+ *
+ * @param {object} prod Registro de `tbl_productos`.
+ * @returns {boolean} `true` si tiene imagen comercial distinta al placeholder corporativo.
+ */
 function tieneFotoReal(prod) {
   const url = String(prod?.imagen_url || '').trim().toLowerCase();
   if (!url || url === 'img/icono.png' || url === '/img/icono.png') return false;
   return true;
 }
 
+/* ─────────── COMPONENTE PRINCIPAL DEL PANEL EJECUTIVO ─────────── */
+
+/**
+ * Tablero principal de SIGE Candy. Combina reloj de corte 4:30 PM, indicadores financieros
+ * y operativos en vivo, gráfica interactiva de ventas (7/14 días), widget de pedidos recientes,
+ * monitor de auditoría/personal y alertas accionables filtradas por rol RBAC.
+ *
+ * @returns {JSX.Element} Vista del Panel Ejecutivo de SIGE Candy.
+ */
 export default function DashboardErpPage() {
   const supabase = useMemo(() => createClient(), []);
 
@@ -219,6 +298,16 @@ export default function DashboardErpPage() {
     modulosExtra: []
   });
 
+  /* ─────────── CONSULTA CONSOLIDADA DE MÉTRICAS Y SERIES ─────────── */
+
+  /**
+   * Consulta en paralelo las tablas operativas de Supabase y calcula todos los KPIs del tablero:
+   * segmentación de catálogo (publicados/borradores/agotados), lotes PEPS por caducar (≤ 30 días),
+   * ventas del día/ayer/mes, serie de 14 días y (para `admin`) actividad reciente y último acceso del equipo.
+   *
+   * @param {string} rolActual Rol RBAC del colaborador autenticado.
+   * @returns {Promise<void>}
+   */
   const cargarMetricas = useCallback(async (rolActual) => {
     setSincronizando(true);
     const esAdmin = rolActual === 'admin';
@@ -419,6 +508,8 @@ export default function DashboardErpPage() {
     }
   }, [supabase]);
 
+  /* ─────────── RELOJ DE CORTE 4:30 PM Y SUSCRIPCIÓN REALTIME ─────────── */
+
   useEffect(() => {
     let rolDetectado = 'admin';
     try {
@@ -504,6 +595,8 @@ export default function DashboardErpPage() {
       supabase.removeChannel(canal);
     };
   }, [cargarMetricas, supabase]);
+
+  /* ─────────── VALORES DERIVADOS, FILTROS Y ALERTAS OPERATIVAS ─────────── */
 
   const esAdmin = usuario.rol === 'admin';
   const modulosDelPerfil = MATRIZ_MODULOS.filter(m => m.roles.includes(usuario.rol));

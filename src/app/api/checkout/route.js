@@ -1,6 +1,27 @@
+/**
+ * @module src/app/api/checkout/route
+ * @description API Route del Front-Office encargada de procesar y registrar pedidos de la
+ * Tienda en Línea de Dulcerías Candy (`POST /api/checkout`).
+ *
+ * Seguridad y reglas de negocio aplicadas en servidor:
+ * - Recalcula precios unitarios, promociones vigentes (`descuento_inicio` / `descuento_fin`),
+ *   descuento por mayoreo (5% desde 5 piezas del mismo producto) y costo de envío ($59 MXN o
+ *   gratis en sucursal / pedidos >= $399 MXN) consultando `tbl_productos`, evitando manipulación
+ *   de montos desde el navegador.
+ * - Pago en efectivo restringido exclusivamente a recolección en sucursal (`cliente.tipo === 'sucursal'`).
+ * - Corte operativo a las **16:30 hrs** (`America/Mexico_City`, Puebla): antes -> `'mismo_dia'`,
+ *   a partir de 16:30 -> `'dia_siguiente'`.
+ * - Seguridad de tarjetas: jamás almacena PAN completo ni CVV; solo conserva marca y últimos 4 dígitos.
+ * - Genera folio (`CND-YYMMDD-XXXX`) y código QR (`QR-<folio>`) para Click & Collect (`RN_05_01` / `RN_05_02`).
+ *
+ * Tablas de Supabase involucradas:
+ * - Lectura: `tbl_productos` (activos).
+ * - Escritura: `tbl_pedidos`, `tbl_detalle_pedidos` y actualización de dirección/sucursal preferida en `tbl_clientes`.
+ */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
+/** Reglas comerciales vigentes de envío y descuento automático por volumen en checkout. */
 const CONFIG_ENVIO = {
   costoEnvio: 59,
   envioGratisDesde: 399, // Cambia a null si deciden cobrar $59 fijos sin importar el monto
@@ -8,6 +29,13 @@ const CONFIG_ENVIO = {
   descuentoPorProducto: 0.05
 };
 
+/**
+ * Identifica la red emisora de la tarjeta (`'amex'`, `'visa'`, `'mc'`) únicamente a partir de sus
+ * primeros dígitos (BIN) sin persistir el número completo.
+ *
+ * @param {string} [num=''] - Número de tarjeta ingresado (con o sin espacios/guiones).
+ * @returns {'amex'|'visa'|'mc'|''} Código corto de marca o cadena vacía si no coincide.
+ */
 function detectarMarcaTarjeta(num = '') {
   const n = String(num).replace(/\D/g, '');
   if (/^3[47]/.test(n)) return 'amex';
@@ -16,6 +44,12 @@ function detectarMarcaTarjeta(num = '') {
   return '';
 }
 
+/**
+ * Calcula el turno de surtido operativo según la regla del corte de las **16:30 hrs**
+ * en zona horaria `America/Mexico_City` (Puebla, Pue.).
+ *
+ * @returns {'mismo_dia'|'dia_siguiente'} Turno asignado al pedido para Almacén 2 Norte.
+ */
 function calcularTurnoSurtido() {
   const ahoraMx = new Date(
     new Date().toLocaleString('en-US', { timeZone: 'America/Mexico_City' })
@@ -26,6 +60,12 @@ function calcularTurnoSurtido() {
   return hora > 16 || (hora === 16 && minutos >= 30) ? 'dia_siguiente' : 'mismo_dia';
 }
 
+/**
+ * Genera un folio comercial legible con fecha de Puebla (`YYMMDD`) y sufijo aleatorio de 4 dígitos
+ * (ej. `CND-261208-4821`).
+ *
+ * @returns {string} Folio único del pedido.
+ */
 function generarFolio() {
   const hoy = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Mexico_City',
@@ -39,6 +79,16 @@ function generarFolio() {
   return `CND-${hoy}-${sufijo}`;
 }
 
+/**
+ * Registra un nuevo pedido de la Tienda en Línea:
+ * 1. Valida datos mínimos del cliente, líneas del carrito y restricción de efectivo solo en sucursal.
+ * 2. Recalcula importes en servidor contra `tbl_productos` aplicando vigencias de descuento y 5% >= 5 pzas.
+ * 3. Inserta la cabecera en `tbl_pedidos` y las partidas en `tbl_detalle_pedidos`.
+ * 4. Si existe `id_cliente`, actualiza su última dirección y sucursal preferida en `tbl_clientes`.
+ *
+ * @param {Request} request - Petición HTTP JSON con `{ cliente, metodo, lineas, tarjeta, id_cliente }`.
+ * @returns {Promise<NextResponse>} JSON con `{ folio, codigo_qr, turno_surtido, marca, ultimos }` o error HTTP.
+ */
 export async function POST(request) {
   try {
     const body = await request.json();

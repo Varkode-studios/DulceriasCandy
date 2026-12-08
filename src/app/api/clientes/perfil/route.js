@@ -1,10 +1,34 @@
-// Ruta: src/app/api/clientes/perfil/route.js
+/**
+ * @module src/app/api/clientes/perfil/route
+ * @description API Route del portal del comprador (`MiCuentaPanel` y sincronización de favoritos
+ * en `TiendaCandy`). Centraliza la lectura del expediente del cliente, la edición de perfil/dirección/CFDI 4.0,
+ * la persistencia en BD de listas personalizadas/favoritos y la autofacturación de pedidos.
+ *
+ * Seguridad y ejecución:
+ * - Se ejecuta en `runtime = 'nodejs'` y `dynamic = 'force-dynamic'` para garantizar datos en vivo sin caché.
+ * - Autentica cada petición verificando el JWT `Bearer` del cliente mediante `supabaseAdmin.auth.getUser(token)`,
+ *   y restringe todas las mutaciones estrictamente al `id_cliente` del usuario autenticado.
+ *
+ * Tablas de Supabase involucradas:
+ * - `tbl_clientes`, `tbl_config_clientes`, `tbl_movimientos_saldo`, `tbl_pedidos`, `tbl_detalle_pedidos`,
+ *   `tbl_productos`, `tbl_categorias`, `tbl_facturas_clientes`, `tbl_listas_cliente` y `tbl_lista_items`.
+ */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+/* ============================================================================
+ * 1. HELPERS DE SUPABASE, AUTENTICACIÓN, CFDI Y LISTAS/FAVORITOS
+ * ========================================================================== */
+
+/**
+ * Crea el cliente Service Role de Supabase para operar las tablas del expediente del cliente en servidor.
+ *
+ * @returns {import('@supabase/supabase-js').SupabaseClient} Cliente privilegiado sin sesión persistente.
+ * @throws {Error} Si faltan `NEXT_PUBLIC_SUPABASE_URL` o `SUPABASE_SERVICE_ROLE_KEY`.
+ */
 function getSupabaseAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -18,6 +42,13 @@ function getSupabaseAdmin() {
   });
 }
 
+/**
+ * Valida el encabezado `Authorization: Bearer <token>` y recupera el usuario autenticado de Supabase Auth.
+ *
+ * @param {Request} request - Petición HTTP entrante.
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @returns {Promise<{ user?: Object, error?: string, status?: number }>} Usuario autenticado o error `401`.
+ */
 async function autenticarCliente(request, supabaseAdmin) {
   const authHeader = request.headers.get('authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -33,6 +64,11 @@ async function autenticarCliente(request, supabaseAdmin) {
   return { user: data.user };
 }
 
+/**
+ * Genera un identificador interno de comprobante fiscal con formato `CFDI-CND-YYYYMMDD-XXXXXX`.
+ *
+ * @returns {string} Folio fiscal único para `tbl_facturas_clientes`.
+ */
 function generarFolioFiscal() {
   const f = new Date();
   const ymd = `${f.getFullYear()}${String(f.getMonth() + 1).padStart(2, '0')}${String(f.getDate()).padStart(2, '0')}`;
@@ -40,6 +76,11 @@ function generarFolioFiscal() {
   return `CFDI-CND-${ymd}-${rand}`;
 }
 
+/**
+ * Construye el objeto por defecto de la lista protegida "Mis favoritos" cuando el cliente aún no tiene ítems.
+ *
+ * @returns {Object} Representación normalizada de la lista de favoritos vacía.
+ */
 function listaFavoritosVacia() {
   return {
     id: 'favoritos',
@@ -51,6 +92,14 @@ function listaFavoritosVacia() {
   };
 }
 
+/**
+ * Adapta las filas relacionales de `tbl_listas_cliente` + `tbl_lista_items` al contrato JSON
+ * consumido por el Front-Office, garantizando que la lista `'favoritos'` siempre exista y que los
+ * productos se ordenen del más reciente al más antiguo.
+ *
+ * @param {Array<Object>} [filas=[]] - Registros crudos provenientes de Supabase.
+ * @returns {Array<Object>} Arreglo de listas listas para el cliente.
+ */
 function formatearListas(filas = []) {
   const mapeadas = (filas || []).map((l) => ({
     id: l.es_favoritos ? 'favoritos' : l.id_lista,
@@ -79,6 +128,14 @@ function formatearListas(filas = []) {
   return mapeadas;
 }
 
+/**
+ * Obtiene desde PostgreSQL todas las listas y productos guardados del cliente, tolerando entornos
+ * donde las tablas de listas aún no se hayan migrado.
+ *
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @param {string} idCliente - UUID del comprador en `tbl_clientes`.
+ * @returns {Promise<Array<Object>>} Listas formateadas del cliente.
+ */
 async function obtenerListasClienteDB(supabaseAdmin, idCliente) {
   const { data, error } = await supabaseAdmin
     .from('tbl_listas_cliente')
@@ -110,6 +167,14 @@ async function obtenerListasClienteDB(supabaseAdmin, idCliente) {
   return formatearListas(data || []);
 }
 
+/**
+ * Recupera el `id_lista` de la lista protegida "Mis favoritos" (`es_favoritos = true`) del cliente,
+ * creándola de forma idempotente si todavía no existe en `tbl_listas_cliente`.
+ *
+ * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin - Cliente Service Role.
+ * @param {string} idCliente - UUID del comprador.
+ * @returns {Promise<string|number>} Identificador primario `id_lista` en BD.
+ */
 async function asegurarListaFavoritosDB(supabaseAdmin, idCliente) {
   const { data: existente } = await supabaseAdmin
     .from('tbl_listas_cliente')
@@ -136,6 +201,21 @@ async function asegurarListaFavoritosDB(supabaseAdmin, idCliente) {
   return creada.id_lista;
 }
 
+/* ============================================================================
+ * 2. HANDLER GET — EXPEDIENTE INTEGRAL DEL CLIENTE
+ * ========================================================================== */
+
+/**
+ * Carga en paralelo toda la información del portal Mi Cuenta del cliente autenticado:
+ * expediente (`tbl_clientes`, auto-creado si es su primer ingreso), metas Candy Plus
+ * (`tbl_config_clientes`), historial de Saldo a Favor (`tbl_movimientos_saldo`), últimos 50 pedidos
+ * con su detalle (`tbl_pedidos` + `tbl_detalle_pedidos`), catálogo con stock vigente (`tbl_productos`),
+ * facturas emitidas (`tbl_facturas_clientes`) y listas/favoritos (`tbl_listas_cliente`).
+ * Bloquea con `403` si la cuenta se encuentra suspendida (`activo === false`).
+ *
+ * @param {Request} request - Petición HTTP autenticada con token `Bearer`.
+ * @returns {Promise<NextResponse>} JSON con el expediente integral o error HTTP.
+ */
 export async function GET(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -184,6 +264,8 @@ export async function GET(request) {
     let cliente = cliRes.data;
 
     if (!cliente && correoNorm) {
+      // Por qué: respalda cuentas creadas en Auth antes de tener fila en `tbl_clientes`, buscando primero por correo
+      // y auto-aprovisionando un perfil estándar de menudeo si no existía expediente previo.
       const { data: porCorreo } = await supabaseAdmin
         .from('tbl_clientes')
         .select('*')
@@ -278,6 +360,19 @@ export async function GET(request) {
   }
 }
 
+/* ============================================================================
+ * 3. HANDLER PATCH — EDICIÓN DE PERFIL, DIRECCIÓN Y DATOS FISCALES CFDI 4.0
+ * ========================================================================== */
+
+/**
+ * Actualiza de forma segmentada el expediente del cliente autenticado según `body.seccion`:
+ * - `'perfil'`: nombre completo, teléfono celular de 10 dígitos y permiso de promociones WhatsApp.
+ * - `'direccion'`: domicilio de entrega (validando código postal de Puebla `72XXX`) y sucursal preferida.
+ * - `'facturacion'`: datos fiscales CFDI 4.0 (RFC de 12/13 caracteres, razón social, régimen, uso CFDI, C.P. de 5 dígitos y correo fiscal).
+ *
+ * @param {Request} request - Petición HTTP autenticada con `{ seccion, ...campos }`.
+ * @returns {Promise<NextResponse>} JSON con `{ cliente }` actualizado o error `400`/`401`/`500`.
+ */
 export async function PATCH(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -366,7 +461,18 @@ export async function PATCH(request) {
   }
 }
 
-// PUT: Gestión de Listas y Favoritos en Supabase
+/* ============================================================================
+ * 4. HANDLER PUT — GESTIÓN DE LISTAS PERSONALIZADAS Y FAVORITOS EN SUPABASE
+ * ========================================================================== */
+
+/**
+ * Sincroniza las listas y favoritos del comprador autenticado en `tbl_listas_cliente` y `tbl_lista_items`
+ * según `body.accion`: `'crear_lista'`, `'eliminar_lista'` (protegiendo favoritos), `'alternar_item'`,
+ * `'actualizar_cantidad'` (rango 1..99) y `'quitar_item'`.
+ *
+ * @param {Request} request - Petición HTTP autenticada con `{ accion, ... }`.
+ * @returns {Promise<NextResponse>} JSON con el arreglo actualizado `{ listas }` (y `nuevaId` o `agregado` según la acción).
+ */
 export async function PUT(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
@@ -379,6 +485,13 @@ export async function PUT(request) {
     const body = await request.json();
     const accion = String(body.accion || '');
 
+    /**
+     * Resuelve el `id_lista` en BD validando pertenencia al cliente autenticado, o asegura la
+     * existencia de la lista única de favoritos cuando se recibe `'favoritos'` o valor vacío.
+     *
+     * @param {string|number|null|undefined} idListaParam - Identificador solicitado por el frontend.
+     * @returns {Promise<string|number>} `id_lista` verificado en `tbl_listas_cliente`.
+     */
     async function resolverIdListaDB(idListaParam) {
       if (!idListaParam || idListaParam === 'favoritos') {
         return asegurarListaFavoritosDB(supabaseAdmin, idCliente);
@@ -513,7 +626,21 @@ export async function PUT(request) {
   }
 }
 
-// POST: Autofacturación de un pedido
+/* ============================================================================
+ * 5. HANDLER POST — AUTOFACTURACIÓN CFDI 4.0 DE PEDIDOS
+ * ========================================================================== */
+
+/**
+ * Emite el registro de autofactura CFDI 4.0 para un pedido perteneciente al cliente autenticado:
+ * - Valida integridad de datos fiscales (RFC, Razón Social, Régimen Fiscal y C.P. de 5 dígitos).
+ * - Verifica que el pedido corresponda al cliente, no esté cancelado/rechazado y no tenga ya una
+ *   factura vigente (`409 Conflict`).
+ * - Desglosa subtotal e IVA (16%) contemplando el total pagado más el saldo a favor aplicado, y
+ *   guarda el comprobante en `tbl_facturas_clientes`.
+ *
+ * @param {Request} request - Petición HTTP autenticada con `folio_pedido` o `id_pedido` y opcionalmente datos fiscales.
+ * @returns {Promise<NextResponse>} JSON con `{ factura }` (`201`) o error de validación/negocio.
+ */
 export async function POST(request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();

@@ -1,11 +1,39 @@
 'use client';
 
+/**
+ * @module src/components/erp/ErpImportarExcel
+ * @description Asistente de importación masiva de productos desde archivos Excel/CSV (`.xlsx`, `.xls`, `.csv`)
+ * para el módulo Catálogo y Precios (`catalogo-admin`) de SIGE Candy.
+ *
+ * Flujo interno en dos etapas:
+ * 1. Generación de plantilla oficial con SheetJS (`xlsx`) que incluye ejemplos y el catálogo vigente
+ *    de categorías en una hoja de guía (`Guia_y_Categorias`).
+ * 2. Lectura, normalización de columnas y prevalidación en memoria contra el catálogo real de Supabase
+ *    (clasificando cada fila en `nuevo`, `existente` o `error`), seguido de la inserción por lotes de 100.
+ *
+ * Tablas de Supabase que consume/modifica:
+ * - `tbl_productos`: consulta códigos y combinaciones nombre+presentación para evitar duplicados, e inserta
+ *   nuevos productos mediante `upsert(..., { onConflict: 'codigo_barras', ignoreDuplicates: true })`.
+ * - `tbl_bitacora_auditoria`: registra el evento `IMPORTACION_EXCEL` con conteos y autor.
+ *
+ * Reglas de negocio aplicadas:
+ * - Protección de catálogo existente: nunca sobrescribe productos ya registrados (ni activos ni dados de baja).
+ * - PEPS (`RN_01_01` / `RN_S06`): todo producto importado inicia con `stock_web: 0` para ingresar lotes con caducidad en Almacén PEPS.
+ * - Catálogo transaccional (`RN_02_01` / `RN_S03` / `RN_S05`): asigna `tope_maximo_compra: 20`, calcula automáticamente
+ *   el 5% de descuento por mayoreo (`precio_mayoreo_5_mas = precio * 0.95`) y distingue modalidad `Web` vs. `Cotizar`.
+ */
+
 import { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import ErpIcon from '@/components/erp/ErpIcon';
 
+/** Etiqueta mostrada en la vista previa cuando el producto se guarda sin marca (`marca: null`). */
 const SIN_MARCA_DISPLAY = 'Sin marca / Genérico';
 
+/**
+ * Definición de las 9 columnas obligatorias de la plantilla oficial de importación.
+ * @type {Array<{ nombre: string, detalle: string }>}
+ */
 const COLUMNAS_REQUERIDAS = [
   { nombre: 'Codigo', detalle: 'Código único o de barras (si ya existe, se omite sin sobrescribir).' },
   { nombre: 'Nombre', detalle: 'Nombre comercial del producto.' },
@@ -18,6 +46,14 @@ const COLUMNAS_REQUERIDAS = [
   { nombre: 'Modalidad', detalle: '"Web" (compra en línea) o "Cotizar" (WhatsApp).' }
 ];
 
+/**
+ * Normaliza texto eliminando diacríticos/acentos, pasando a minúsculas y recortando espacios.
+ * Por qué: permite empatar encabezados de Excel, categorías y textos de modalidad aunque
+ * el archivo tenga variaciones de acentuación o mayúsculas.
+ *
+ * @param {*} t - Valor crudo proveniente de una celda o catálogo.
+ * @returns {string} Cadena normalizada sin acentos y en minúsculas.
+ */
 function limpiarTexto(t) {
   return String(t ?? '')
     .normalize('NFD')
@@ -26,6 +62,12 @@ function limpiarTexto(t) {
     .trim();
 }
 
+/**
+ * Parsea un valor monetario o numérico limpiando símbolos `$`, comas y espacios.
+ *
+ * @param {*} valor - Contenido crudo de celda (número o cadena formateada como `"$1,250.50"`).
+ * @returns {number} Número finito válido o `NaN` si la celda está vacía o no es numérica.
+ */
 function parsearNumeroEstricto(valor) {
   if (valor === null || valor === undefined || String(valor).trim() === '') return NaN;
   const limpio = String(valor).replace(/[$,\s]/g, '');
@@ -33,6 +75,12 @@ function parsearNumeroEstricto(valor) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+/**
+ * Interpreta la columna `Modalidad` y determina si el producto será transaccional en tienda web.
+ *
+ * @param {*} valor - Valor textual de la celda (ej. `"Web"`, `"Cotizar"`, `"WhatsApp"`, `"Sí"`).
+ * @returns {boolean|null} `true` para compra en línea, `false` para solo cotización por WhatsApp, o `null` si no es reconocido.
+ */
 function parsearModalidad(valor) {
   const v = limpiarTexto(valor);
   if (!v) return null;
@@ -41,11 +89,31 @@ function parsearModalidad(valor) {
   return null;
 }
 
+/**
+ * Evalúa si el texto capturado en `Marca` representa un producto genérico o sin marca.
+ *
+ * @param {string} texto - Valor capturado en la columna `Marca`.
+ * @returns {boolean} `true` si debe persistirse como `null` en `tbl_productos.marca`.
+ */
 function esSinMarca(texto) {
   const v = limpiarTexto(texto);
   return ['sin marca', 'generico', 'sin marca / generico', 'ninguna', 'n/a'].includes(v);
 }
 
+/**
+ * Panel completo de importación masiva de productos desde Excel con plantilla descargable,
+ * previsualización filtrable y carga por lotes con barra de progreso.
+ *
+ * @param {object} props - Propiedades recibidas desde `catalogo-admin/page.jsx`.
+ * @param {object} props.supabase - Instancia cliente de Supabase para consultas e inserciones.
+ * @param {Array<{ id_categoria: number|string, nombre_categoria: string, slug?: string }>} [props.categorias=[]] - Catálogo oficial de categorías activas.
+ * @param {Array<object>} [props.productosExistentes=[]] - Lista de respaldo de productos ya cargados en memoria por la vista padre.
+ * @param {{ id_usuario?: string, nombre?: string, correo?: string, rol?: string }} [props.usuarioActual] - Datos del colaborador autenticado en SIGE Candy para auditoría.
+ * @param {() => void} [props.onImportSuccess] - Callback ejecutado al concluir exitosamente la importación (recarga el catálogo padre).
+ * @param {(mensaje: string, tipo?: 'exito'|'error') => void} [props.onNotificar] - Función de notificación toast del módulo padre.
+ * @param {() => void} [props.onCerrar] - Callback para cerrar el panel de importación.
+ * @returns {JSX.Element} Tarjeta interactiva con pasos guiados, filtros de validación y tabla de vista previa.
+ */
 export default function ErpImportarExcel({
   supabase,
   categorias = [],
@@ -66,6 +134,13 @@ export default function ErpImportarExcel({
   const [progreso, setProgreso] = useState(0);
   const [filtroVista, setFiltroVista] = useState('todos');
 
+  /**
+   * Construye y descarga el archivo `Plantilla_SIGE_Candy.xlsx` en el navegador.
+   * Incluye una hoja `Productos` con 3 filas de ejemplo adaptadas a las categorías reales
+   * y una hoja `Guia_y_Categorias` con las reglas de llenado y slugs vigentes.
+   *
+   * @returns {void}
+   */
   function descargarPlantilla() {
     const primeraCat = categorias[0]?.nombre_categoria || 'Gomitas';
     const segundaCat = categorias[1]?.nombre_categoria || primeraCat;
@@ -139,6 +214,13 @@ export default function ErpImportarExcel({
     if (onNotificar) onNotificar('Plantilla Excel descargada correctamente');
   }
 
+  /**
+   * Lee el archivo seleccionado con SheetJS, consulta en paralelo el catálogo real de `tbl_productos`
+   * y valida cada fila contra reglas de obligatoriedad, tipos, duplicados internos y registros ya en BD.
+   *
+   * @param {File} archivo - Archivo `.xlsx`, `.xls` o `.csv` cargado por el usuario.
+   * @returns {Promise<void>}
+   */
   async function procesarArchivo(archivo) {
     if (!archivo) return;
     setNombreArchivo(archivo.name);
@@ -146,6 +228,8 @@ export default function ErpImportarExcel({
     setValidandoArchivo(true);
 
     try {
+      // Por qué: se consulta `tbl_productos` en fresco (incluyendo inactivos) en paralelo a la lectura
+      // del archivo para detectar duplicados creados por otros colaboradores o productos dados de baja.
       const [buffer, resDB] = await Promise.all([
         archivo.arrayBuffer(),
         supabase.from('tbl_productos').select('codigo_barras, nombre_dulce, presentacion, activo')
@@ -164,6 +248,8 @@ export default function ErpImportarExcel({
 
       const listaBase = resDB?.data && resDB.data.length > 0 ? resDB.data : productosExistentes;
 
+      // Índices O(1) para resolver categorías por nombre/slug y detectar productos existentes
+      // tanto por `codigo_barras` como por la combinación `nombre_dulce|presentacion`.
       const mapaCats = new Map();
       categorias.forEach(c => {
         mapaCats.set(limpiarTexto(c.nombre_categoria), c);
@@ -185,6 +271,8 @@ export default function ErpImportarExcel({
       const codigosVistosEnExcel = new Set();
 
       const analizadas = filasRaw.map((raw, idx) => {
+        // Normaliza los encabezados del Excel (sin acentos, minúsculas, guion bajo)
+        // para aceptar alias razonables (ej. `SKU`, `Precio unitario`, `Piezas`).
         const norm = {};
         Object.entries(raw).forEach(([k, v]) => {
           const clave = limpiarTexto(k).replace(/\s+/g, '_');
@@ -281,6 +369,12 @@ export default function ErpImportarExcel({
     return f.estado === filtroVista;
   });
 
+  /**
+   * Persiste en Supabase únicamente las filas válidas marcadas como `nuevo`, en lotes de 100 registros,
+   * actualizando la barra de progreso y dejando registro en `tbl_bitacora_auditoria`.
+   *
+   * @returns {Promise<void>}
+   */
   async function ejecutarImportacion() {
     if (filasNuevas.length === 0) {
       if (onNotificar) onNotificar('No hay productos nuevos para registrar', 'error');
@@ -748,6 +842,7 @@ export default function ErpImportarExcel({
                   <th>Modalidad</th>
                 </tr>
               </thead>
+              {/* Por qué: se limitan a 120 filas en DOM para mantener fluidez en archivos grandes; al confirmar se importan todas las filas nuevas */}
               <tbody>
                 {filasMostradas.slice(0, 120).map(f => (
                   <tr

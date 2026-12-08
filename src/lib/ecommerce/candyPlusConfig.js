@@ -1,6 +1,17 @@
-// Ruta: src/lib/ecommerce/candyPlusConfig.js
-// Constantes y reglas reales compartidas entre /candy-plus y MiCuentaPanel
+/**
+ * @module src/lib/ecommerce/candyPlusConfig
+ * @description Constantes, validadores de navegación y generadores de contenido dinámico
+ * para el programa de lealtad **Candy Plus** y el portal del cliente (`MiCuentaPanel`).
+ * Compartido entre la landing informativa `/candy-plus` y la vista de cuenta `/mi-cuenta`.
+ *
+ * Reglas de negocio reflejadas:
+ * - Meta base Candy Plus configurable en `tbl_config_clientes`: 10 pedidos y $5,000 MXN acumulados.
+ * - Beneficios combinables con el 5% automático a partir de 5 piezas del mismo producto,
+ *   recolección sin costo en 8 sucursales de Puebla, autofacturación CFDI 4.0 y Saldo a Favor
+ *   bajo política cero efectivo (`RN_03_03` / `RN_06_02`).
+ */
 
+/** Valores predeterminados de Candy Plus usados como respaldo si aún no responde `tbl_config_clientes`. */
 export const CONFIG_PLUS_BASE = {
   plus_min_pedidos: 10,
   plus_min_monto: 5000,
@@ -9,6 +20,7 @@ export const CONFIG_PLUS_BASE = {
   plus_descuento_pct: 0
 };
 
+/** Lista blanca de identificadores de sección válidos dentro de `/mi-cuenta` (`MiCuentaPanel`). */
 export const SECCIONES_CUENTA_VALIDAS = [
   'inicio',
   'pedidos',
@@ -26,11 +38,18 @@ export const SECCIONES_CUENTA_VALIDAS = [
   'comunicaciones'
 ];
 
+/**
+ * Sanitiza un parámetro de sección (`?sec=` o `?tab=`) contra la lista blanca de `MiCuentaPanel`.
+ *
+ * @param {string|null|undefined} valor - Nombre de sección recibido por query string o estado.
+ * @returns {string} Sección válida o `'inicio'` como respaldo seguro.
+ */
 export function normalizarSeccionCuenta(valor) {
   const limpio = String(valor || '').trim().toLowerCase();
   return SECCIONES_CUENTA_VALIDAS.includes(limpio) ? limpio : 'inicio';
 }
 
+/** Rutas internas explícitamente autorizadas para redirección tras login o acciones de Candy Plus. */
 export const RUTAS_RETORNO_PERMITIDAS = [
   '/',
   '/candy-plus',
@@ -39,9 +58,17 @@ export const RUTAS_RETORNO_PERMITIDAS = [
   '/mi-cuenta?sec=plus'
 ];
 
+/**
+ * Valida que una ruta de retorno sea exclusivamente una ruta interna autorizada.
+ *
+ * @param {unknown} ruta - Cadena de destino propuesta (ej. desde query params).
+ * @param {string} [fallback='/mi-cuenta?tab=plus'] - Destino seguro si la validación falla.
+ * @returns {string} Ruta interna segura contenida en `RUTAS_RETORNO_PERMITIDAS` o el `fallback`.
+ */
 export function validarRutaInternaSegura(ruta, fallback = '/mi-cuenta?tab=plus') {
   if (typeof ruta !== 'string') return fallback;
   const limpia = ruta.trim();
+  // Por qué: bloquea redirecciones abiertas (Open Redirect) mediante URLs protocol-relative (`//`), barras invertidas o esquemas (`https:`, `javascript:`).
   if (!limpia.startsWith('/') || limpia.startsWith('//') || limpia.includes('\\')) {
     return fallback;
   }
@@ -49,6 +76,12 @@ export function validarRutaInternaSegura(ruta, fallback = '/mi-cuenta?tab=plus')
   return RUTAS_RETORNO_PERMITIDAS.includes(limpia) ? limpia : fallback;
 }
 
+/**
+ * Formatea un monto numérico a moneda mexicana (`$1,234.56`).
+ *
+ * @param {number|string|null|undefined} n - Cantidad numérica en pesos mexicanos.
+ * @returns {string} Importe formateado con signo `$` y dos decimales.
+ */
 export function formatearMXN(n) {
   return '$' + Number(n || 0).toLocaleString('es-MX', {
     minimumFractionDigits: 2,
@@ -56,6 +89,13 @@ export function formatearMXN(n) {
   });
 }
 
+/**
+ * Normaliza la configuración cruda de `tbl_config_clientes` aplicando respaldos de `CONFIG_PLUS_BASE`
+ * y coerción de tipos numéricos/booleanos.
+ *
+ * @param {Object|null|undefined} raw - Fila proveniente de Supabase o de la API.
+ * @returns {{ plus_min_pedidos: number, plus_min_monto: number, plus_envio_gratis: boolean, plus_envio_gratis_minimo: number, plus_descuento_pct: number }} Configuración tipada y segura.
+ */
 export function normalizarConfigPlus(raw) {
   return {
     plus_min_pedidos: Number(raw?.plus_min_pedidos ?? CONFIG_PLUS_BASE.plus_min_pedidos),
@@ -68,6 +108,7 @@ export function normalizarConfigPlus(raw) {
   };
 }
 
+/** Estados visuales de demostración para el selector interactivo de la credencial digital en `/candy-plus`. */
 export const ESTADOS_TARJETA_PLUS = [
   {
     id: 'estandar',
@@ -93,6 +134,13 @@ export const ESTADOS_TARJETA_PLUS = [
   }
 ];
 
+/**
+ * Construye las 4 tarjetas de beneficios principales de Candy Plus adaptando montos y textos
+ * a los parámetros vigentes en `tbl_config_clientes`.
+ *
+ * @param {Object|null|undefined} configRaw - Configuración vigente de Candy Plus.
+ * @returns {Array<{ id: string, icono: string, tono: string, titulo: string, descripcion: string }>} Lista de beneficios para renderizado en UI.
+ */
 export function obtenerBeneficiosCandyPlus(configRaw) {
   const cfg = normalizarConfigPlus(configRaw);
   const tieneDescExtra = Number(cfg.plus_descuento_pct) > 0;
@@ -137,6 +185,13 @@ export function obtenerBeneficiosCandyPlus(configRaw) {
   ];
 }
 
+/**
+ * Genera la tabla comparativa entre la cuenta estándar y la Membresía Candy Plus
+ * reflejando dinámicamente las metas y descuentos activos.
+ *
+ * @param {Object|null|undefined} configRaw - Configuración vigente de Candy Plus.
+ * @returns {Array<{ id: string, esPlus: boolean, distintivo: string, titulo: string, requisito: string, descripcion: string, beneficios: string[] }>} Niveles comparativos.
+ */
 export function obtenerNivelesCandyPlus(configRaw) {
   const cfg = normalizarConfigPlus(configRaw);
   const tieneDescExtra = Number(cfg.plus_descuento_pct) > 0;
@@ -179,6 +234,12 @@ export function obtenerNivelesCandyPlus(configRaw) {
   ];
 }
 
+/**
+ * Devuelve la guía paso a paso (3 pasos) para desbloquear la credencial Candy Plus.
+ *
+ * @param {Object|null|undefined} configRaw - Configuración vigente de Candy Plus.
+ * @returns {Array<{ numero: string, marcaAgua: string, icono: string, tono: string, titulo: string, descripcion: string }>} Pasos descriptivos.
+ */
 export function obtenerPasosCandyPlus(configRaw) {
   const cfg = normalizarConfigPlus(configRaw);
   return [
@@ -209,6 +270,13 @@ export function obtenerPasosCandyPlus(configRaw) {
   ];
 }
 
+/**
+ * Construye el listado de preguntas frecuentes (FAQ) de Candy Plus sincronizado con los montos
+ * mínimos y reglas vigentes en `tbl_config_clientes`.
+ *
+ * @param {Object|null|undefined} configRaw - Configuración vigente de Candy Plus.
+ * @returns {Array<{ pregunta: string, respuesta: string }>} Preguntas y respuestas para el acordeón informativo.
+ */
 export function obtenerPreguntasCandyPlus(configRaw) {
   const cfg = normalizarConfigPlus(configRaw);
   return [

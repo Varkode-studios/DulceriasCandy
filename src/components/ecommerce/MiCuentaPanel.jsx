@@ -1,5 +1,49 @@
 'use client';
 
+/**
+ * @module src/components/ecommerce/MiCuentaPanel.jsx
+ * @description Portal integral "Mi Cuenta" del comprador en la Tienda en Línea de
+ * Dulcerías Candy (accesible en `/mi-cuenta` y en la vista interna `#/cuenta/<seccion>`).
+ *
+ * Separación estricta de cuentas:
+ * - Este módulo atiende EXCLUSIVAMENTE a compradores del E-Commerce registrados en
+ *   `tbl_clientes` (nunca consulta ni modifica `tbl_perfiles_usuarios`, reservado para
+ *   personal interno de SIGE Candy).
+ *
+ * Estructura de secciones (`NOMBRES_SECCION`):
+ * - Resumen y operación: `inicio`, `pedidos` (con stepper de 4 pasos, modal QR Click & Collect
+ *   y reorden inteligente), `plus` (credencial digital Candy Plus y barras de progreso),
+ *   `saldo` (monedero auditable Saldo a Favor) y `mensajes` (bandeja derivada de actividad).
+ * - Tus productos: `reordenar` (catálogo comprado anteriormente con filtro por categoría),
+ *   `favoritos` (Mis favoritos y listas personalizadas sincronizadas con Supabase) y
+ *   `listas` (accesos a Piñata y Aguinaldos guardados localmente).
+ * - Configuración de cuenta: `config_inicio`, `contacto` (datos + cambio de contraseña),
+ *   `direcciones` (envío en Puebla y sucursal preferida), `facturacion` (datos fiscales y
+ *   autofacturación CFDI 4.0), `pagos` y `comunicaciones`.
+ *
+ * Integraciones y persistencia:
+ * - API `/api/clientes/perfil`:
+ *   - `GET`: carga expediente, pedidos, detalle de pedidos, catálogo/stock vigente,
+ *     movimientos de saldo (`tbl_movimientos_saldo`), facturas (`tbl_facturas_clientes`),
+ *     listas (`tbl_listas_cliente` / `tbl_lista_items`) y metas Candy Plus (`tbl_config_clientes`).
+ *   - `PATCH`: guarda cambios de `perfil`, `direccion` o `facturacion` (CFDI 4.0).
+ *   - `POST`: emite autofactura CFDI 4.0 vinculada a un pedido elegible.
+ *   - `PUT`: sincroniza mutaciones de listas y favoritos (`crear_lista`, `eliminar_lista`,
+ *     `alternar_item`, `actualizar_cantidad`, `quitar_item`).
+ * - Supabase Auth (`createClient()`): obtención/refresco de JWT y actualización de contraseña.
+ * - `localStorage`: `candy_entrega_v1`, `candy_pinata_v2`, `candy_aguinaldo_v1`,
+ *   `candy_msgs_leidos_<id_cliente>` y caché de listas (`@/lib/ecommerce/listasCliente`).
+ * - Eventos globales: escucha `candy-listas-actualizadas` (`EVENTO_LISTAS_ACTUALIZADAS`) y
+ *   `storage` para reflejar en vivo los corazones marcados desde el catálogo de `TiendaCandy`.
+ *
+ * Reglas de negocio cubiertas:
+ * - Política cero efectivo (`RN_03_03` / `RN_06_02`): seguimiento transparente de Saldo a Favor.
+ * - Click & Collect (`RN_05_01` / `RN_05_02`): visualización de folio y código QR de recolección.
+ * - Control de agotados (`RN_S08`): al reordenar pedidos o listas, detecta artículos sin stock
+ *   y abre modal con hasta 3 alternativas disponibles de la misma categoría o nombre similar.
+ * - Autofacturación CFDI 4.0: catálogos SAT (`REGIMENES_SAT`, `USOS_CFDI_SAT`).
+ */
+
 import { useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -88,6 +132,14 @@ const NOMBRES_SECCION = {
   comunicaciones: 'Comunicaciones y promociones'
 };
 
+/* ─────────── UTILIDADES DE FORMATO Y NORMALIZACIÓN ─────────── */
+
+/**
+ * Formatea una cantidad numérica como moneda mexicana (`$1,234.56`).
+ *
+ * @param {number|string} n - Importe a formatear.
+ * @returns {string} Cadena formateada en `es-MX` con 2 decimales.
+ */
 function dineroMX(n) {
   return '$' + Number(n || 0).toLocaleString('es-MX', {
     minimumFractionDigits: 2,
@@ -95,6 +147,12 @@ function dineroMX(n) {
   });
 }
 
+/**
+ * Convierte una fecha ISO a formato corto legible con hora en `es-MX`.
+ *
+ * @param {string|null|undefined} iso - Marca temporal ISO 8601.
+ * @returns {string} Fecha formateada o `'—'` si es inválida.
+ */
 function formatoFecha(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -108,6 +166,12 @@ function formatoFecha(iso) {
   });
 }
 
+/**
+ * Convierte una fecha ISO a formato extendido con día de la semana (p. ej. "lunes, 8 de diciembre").
+ *
+ * @param {string|null|undefined} iso - Marca temporal ISO 8601.
+ * @returns {string} Fecha legible o `'Fecha reciente'` como respaldo.
+ */
 function formatoFechaLarga(iso) {
   if (!iso) return 'Fecha reciente';
   const d = new Date(iso);
@@ -119,38 +183,83 @@ function formatoFechaLarga(iso) {
   });
 }
 
+/**
+ * Extrae únicamente dígitos numéricos de una cadena (útil para teléfonos y CP).
+ *
+ * @param {string|number} v - Valor de entrada.
+ * @returns {string} Cadena compuesta exclusivamente por dígitos `0-9`.
+ */
 function soloDigitos(v) {
   return String(v || '').replace(/\D/g, '');
 }
 
+/**
+ * Enmascara un número celular mostrando solo los últimos 4 dígitos por privacidad en pantalla.
+ *
+ * @param {string} tel - Teléfono registrado del cliente.
+ * @returns {string} Número enmascarado `(xxx)-xxx-1234` o aviso si no hay registro.
+ */
 function telEnmascarado(tel) {
   const d = soloDigitos(tel);
   if (d.length < 4) return 'Sin celular registrado';
   return `(xxx)-xxx-${d.slice(-4)}`;
 }
 
+/**
+ * Genera el enlace directo a WhatsApp oficial de Dulcerías Candy con mensaje prellenado.
+ *
+ * @param {string} msg - Texto del mensaje a codificar en la URL.
+ * @returns {string} URL `https://wa.me/...`.
+ */
 function waLink(msg) {
   return `https://wa.me/${WHATSAPP_TIENDA}?text=${encodeURIComponent(msg)}`;
 }
 
+/**
+ * Deriva una clave visual determinista de socio Candy Plus (`CANDY-XXXX-XXXX`)
+ * a partir del UUID del cliente en `tbl_clientes`.
+ *
+ * @param {string} [uuid=''] - Identificador `id_cliente`.
+ * @returns {string} Clave formateada para mostrar en la credencial digital.
+ */
 function codigoSocioMembresia(uuid = '') {
   const limpio = String(uuid || '').replace(/[^a-f0-9]/gi, '').toUpperCase();
   const base = (limpio + '74195208').slice(0, 8);
   return `CANDY-${base.slice(0, 4)}-${base.slice(4, 8)}`;
 }
 
+/**
+ * Formatea la fecha de alta del comprador como etiqueta corta de antigüedad (p. ej. `ABR 2026`).
+ *
+ * @param {string|null|undefined} iso - Fecha de registro del cliente.
+ * @returns {string} Mes y año en mayúsculas.
+ */
 function miembroDesde(iso) {
   const d = iso ? new Date(iso) : new Date();
   if (isNaN(d.getTime())) return '2026';
   return d.toLocaleDateString('es-MX', { month: 'short', year: 'numeric' }).toUpperCase();
 }
 
+/**
+ * Normaliza rutas de imagen de producto garantizando una URL relativa válida o ícono de respaldo.
+ *
+ * @param {string|null|undefined} url - URL absoluta, data URI o ruta relativa de la imagen.
+ * @returns {string} Ruta lista para `<img src={...}>`.
+ */
 function resolverImg(url) {
   if (!url) return '/img/ICONO.png';
   if (url.startsWith('http') || url.startsWith('data:') || url.startsWith('/')) return url;
   return `/${url}`;
 }
 
+/**
+ * Catálogo interno de íconos SVG lineales utilizados en el portal Mi Cuenta.
+ *
+ * @param {Object} props
+ * @param {string} props.name - Nombre semántico del ícono (`user`, `bag`, `box`, `star`, `wallet`, `heart-filled`, etc.).
+ * @param {number} [props.size=18] - Dimensión cuadrada en píxeles.
+ * @returns {JSX.Element|null} Elemento `<svg>` decorativo o `null` si no existe.
+ */
 function Icono({ name, size = 18 }) {
   const esRelleno = name === 'heart-filled';
   const props = {
@@ -229,6 +338,22 @@ function Icono({ name, size = 18 }) {
   }
 }
 
+/**
+ * Componente principal del portal de cuenta del cliente (`MiCuentaPanel`).
+ *
+ * Coordina la carga inicial autenticada contra `/api/clientes/perfil`, la sincronización
+ * optimista de listas/favoritos, la emisión de autofacturas CFDI 4.0, el reorden con
+ * detección de agotados y los formularios de perfil, dirección y contraseña.
+ *
+ * @param {Object} props
+ * @param {string} [props.seccion='inicio'] - Sección activa del portal (clave válida de `NOMBRES_SECCION`).
+ * @param {(destino: string) => void} [props.onCambiarSeccion] - Callback para cambiar la sección activa y sincronizar la ruta.
+ * @param {(codigo: string, nombre: string, cantidad: number) => void} [props.onAgregarCarrito] - Puente hacia el carrito global de `TiendaCandy`.
+ * @param {(clienteActualizado: Object) => void} [props.onActualizarUsuario] - Notifica a `TiendaCandy` cambios en nombre, saldo o estatus Candy Plus.
+ * @param {(silencioso?: boolean) => void} [props.onCerrarSesion] - Cierra sesión en Supabase Auth y limpia estado local del comprador.
+ * @param {(destinoHash?: string) => void} [props.onIrATienda] - Regresa al catálogo público o a un ancla específica (p. ej. `#pinata`).
+ * @returns {JSX.Element} Interfaz completa del portal Mi Cuenta con menú lateral y modales.
+ */
 export default function MiCuentaPanel({
   seccion = 'inicio',
   onCambiarSeccion,
@@ -240,6 +365,9 @@ export default function MiCuentaPanel({
   const supabase = useMemo(() => createClient(), []);
   const seccionActiva = NOMBRES_SECCION[seccion] ? seccion : 'inicio';
 
+  // Por qué: enlaces profundos externos (como `/mi-cuenta?tab=plus` desde CandyPlusLanding)
+  // llegan por query param `?tab=`; se normalizan hacia el estado del panel y se limpia la URL
+  // con `replaceState` para no dejar parámetros redundantes en el historial.
   useEffect(() => {
     if (typeof window === 'undefined' || !onCambiarSeccion) return;
     const qs = new URLSearchParams(window.location.search);
@@ -322,6 +450,15 @@ export default function MiCuentaPanel({
   const [guardandoFiscal, setGuardandoFiscal] = useState(false);
   const [guardandoClave, setGuardandoClave] = useState(false);
 
+  /* ─────────── AVISOS INTERNOS, SESIÓN Y SINCRONIZACIÓN CON SERVIDOR ─────────── */
+
+  /**
+   * Muestra una notificación flotante local dentro del portal Mi Cuenta con salida animada.
+   *
+   * @param {string} titulo - Encabezado breve del aviso.
+   * @param {string} [mensaje=''] - Detalle complementario opcional.
+   * @param {'exito'|'error'} [tipo='exito'] - Variante visual del aviso.
+   */
   function mostrarAviso(titulo, mensaje = '', tipo = 'exito') {
     const id = Date.now();
     setAviso({ id, titulo, mensaje, tipo, saliendo: false });
@@ -333,6 +470,10 @@ export default function MiCuentaPanel({
     }, 3650);
   }
 
+  /**
+   * Lee de `localStorage` el conteo de piezas guardadas en las herramientas locales
+   * "Llena tu piñata" (`candy_pinata_v2`) y "Arma tus aguinaldos" (`candy_aguinaldo_v1`).
+   */
   function leerListasLocales() {
     try {
       const pin = JSON.parse(localStorage.getItem(LLAVE_PINATA) || '{}');
@@ -343,6 +484,12 @@ export default function MiCuentaPanel({
     } catch (_) {}
   }
 
+  /**
+   * Obtiene el `access_token` vigente de Supabase Auth intentando refrescar la sesión
+   * automáticamente si el token local expiró antes de invocar endpoints protegidos.
+   *
+   * @returns {Promise<string|null>} JWT Bearer válido o `null` si no existe sesión activa.
+   */
   async function obtenerTokenActivo() {
     const { data: sessData } = await supabase.auth.getSession();
     if (sessData?.session?.access_token) return sessData.session.access_token;
@@ -350,6 +497,14 @@ export default function MiCuentaPanel({
     return refData?.session?.access_token || null;
   }
 
+  /**
+   * Envía una mutación de listas o favoritos mediante `PUT /api/clientes/perfil` y,
+   * cuando el servidor responde con la lista canónica actualizada, reconcilia estado
+   * local y `localStorage` (notificando también a `TiendaCandy` vía `EVENTO_LISTAS_ACTUALIZADAS`).
+   *
+   * @param {Object} bodyPayload - Cuerpo de acción (`accion`, `id_lista`, `nombre`, `producto`, `codigo_barras`, `cantidad`).
+   * @returns {Promise<{ ok: boolean, data?: Object, error?: string }>} Resultado de la operación remota.
+   */
   async function sincronizarListaServidor(bodyPayload) {
     if (!cliente?.id_cliente) return { ok: false, error: 'Sesión no disponible.' };
     try {
@@ -379,6 +534,9 @@ export default function MiCuentaPanel({
     }
   }
 
+  // Carga inicial completa del expediente del comprador (GET /api/clientes/perfil).
+  // Por qué: si no existe token válido o el endpoint responde 401/403 (p. ej. cuenta desactivada),
+  // se dispara cierre de sesión silencioso para impedir acceso al portal sin autenticación válida.
   useEffect(() => {
     leerListasLocales();
     let cancelado = false;
@@ -487,6 +645,8 @@ export default function MiCuentaPanel({
     };
   }, [cliente?.id_cliente]);
 
+  /* ─────────── REORDEN INTELIGENTE Y RECOMENDACIONES ANTE AGOTADOS ─────────── */
+
   // Mapa rápido de disponibilidad y buscador de recomendaciones similares
   const mapaCatalogo = useMemo(() => {
     const porCodigo = new Map();
@@ -498,6 +658,14 @@ export default function MiCuentaPanel({
     return { porCodigo, porNombre };
   }, [catalogoStock]);
 
+  /**
+   * Localiza un producto en el snapshot vigente de catálogo/stock usando primero
+   * código de barras exacto y, como respaldo, coincidencia normalizada por nombre.
+   *
+   * @param {string} codigo - Código de barras o identificador guardado en pedido/lista.
+   * @param {string} nombre - Nombre del dulce para respaldo si el código cambió.
+   * @returns {Object|null} Registro del catálogo con disponibilidad y `stock_web`, o `null`.
+   */
   function buscarProductoEnCatalogo(codigo, nombre) {
     if (codigo) {
       const hitCod = mapaCatalogo.porCodigo.get(String(codigo).trim().toLowerCase());
@@ -510,6 +678,15 @@ export default function MiCuentaPanel({
     return null;
   }
 
+  /**
+   * Sugiere hasta 3 productos disponibles como alternativa cuando un artículo está agotado (`RN_S08`).
+   * Prioridad de selección: (1) misma categoría, (2) coincidencia de palabras clave (>= 4 letras)
+   * en el nombre original, y (3) relleno con otros artículos disponibles del catálogo.
+   *
+   * @param {Object|null} prodCatalogo - Registro original en catálogo (si aún existe).
+   * @param {string} nombreOriginal - Nombre histórico del dulce agotado.
+   * @returns {Object[]} Arreglo de hasta 3 productos sustitutos con stock disponible.
+   */
   function recomendarAlternativas(prodCatalogo, nombreOriginal) {
     const disponibles = catalogoStock.filter(p => p.disponible);
     if (disponibles.length === 0) return [];
@@ -545,6 +722,13 @@ export default function MiCuentaPanel({
     return sugeridos.slice(0, 3);
   }
 
+  /**
+   * Vuelve a agregar al carrito todos los artículos disponibles de un pedido previo,
+   * respetando el `stock_web` vigente. Si alguno está agotado, abre el modal de
+   * reorden (`reordenModal`) con sugerencias sustitutas.
+   *
+   * @param {Object} pedidoObj - Registro del pedido (`tbl_pedidos`) seleccionado por el cliente.
+   */
   function volverAPedirCompleto(pedidoObj) {
     const items = detallesPorPedido[pedidoObj.id_pedido] || [];
     if (items.length === 0) {
@@ -622,6 +806,15 @@ export default function MiCuentaPanel({
       .slice(0, 20);
   }, [catalogoStock, busquedaCatalogoLista]);
 
+  /* ─────────── GESTIÓN DE LISTAS Y FAVORITOS (UI OPTIMISTA + SUPABASE) ─────────── */
+
+  /**
+   * Normaliza un producto proveniente de pedidos, catálogo o listas al contrato esperado
+   * por `@/lib/ecommerce/listasCliente` y `PUT /api/clientes/perfil`.
+   *
+   * @param {Object} prod - Objeto producto en formato de catálogo, pedido o ítem de lista.
+   * @returns {{ id_producto: number|null, codigo_barras: string, nombre_dulce: string, presentacion: string, precio_unitario: number, imagen_url: string|null, cantidad: number }}
+   */
   function construirPayloadProducto(prod) {
     return {
       id_producto: prod?.id_producto ?? null,
@@ -634,6 +827,12 @@ export default function MiCuentaPanel({
     };
   }
 
+  /**
+   * Agrega o quita un producto de la lista principal "Mis favoritos" aplicando actualización
+   * optimista local y persistiendo después en Supabase (`tbl_lista_items`).
+   *
+   * @param {Object} prod - Producto a alternar en favoritos.
+   */
   async function manejarToggleFavorito(prod) {
     if (!cliente?.id_cliente) return;
     const payloadProd = construirPayloadProducto(prod);
@@ -656,6 +855,12 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Crea una nueva lista personalizada en servidor (`tbl_listas_cliente`) y la selecciona
+   * automáticamente al completarse el guardado.
+   *
+   * @param {React.FormEvent} e - Evento submit del formulario del modal de creación.
+   */
   async function manejarCrearLista(e) {
     e.preventDefault();
     const nombreLimpio = nombreNuevaLista.trim();
@@ -683,6 +888,11 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Elimina una lista personalizada (nunca permite borrar la lista protegida `esFavoritos`).
+   *
+   * @param {{ id: string, nombre: string, esFavoritos?: boolean }} lista - Lista objetivo.
+   */
   async function manejarEliminarLista(lista) {
     if (!cliente?.id_cliente || lista.esFavoritos) return;
 
@@ -700,6 +910,13 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Agrega o retira un producto dentro de una lista específica (`favoritos` o personalizada).
+   *
+   * @param {string} idLista - Identificador de la lista destino.
+   * @param {Object} prod - Producto a alternar.
+   * @param {string} [nombreLista=''] - Nombre legible para el aviso al usuario.
+   */
   async function manejarToggleEnListaEspecifica(idLista, prod, nombreLista = '') {
     if (!cliente?.id_cliente) return;
     const payloadProd = construirPayloadProducto(prod);
@@ -721,6 +938,13 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Ajusta la cantidad deseada (`1..99`) de un artículo dentro de una lista y sincroniza el servidor.
+   *
+   * @param {string} idLista - Identificador de la lista.
+   * @param {Object} item - Ítem actual dentro de la lista.
+   * @param {number} delta - Incremento o decremento (`+1` o `-1`).
+   */
   async function manejarCambiarCantidadEnLista(idLista, item, delta) {
     if (!cliente?.id_cliente) return;
     const clave = String(item.codigo_barras || item.nombre_dulce || '').trim();
@@ -739,6 +963,13 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Quita definitivamente un artículo de una lista específica y refleja el cambio en servidor.
+   *
+   * @param {string} idLista - Identificador de la lista.
+   * @param {Object} item - Ítem a remover.
+   * @param {string} [nombreLista=''] - Nombre de la lista para retroalimentación visual.
+   */
   async function manejarQuitarItemDeLista(idLista, item, nombreLista = '') {
     if (!cliente?.id_cliente) return;
     const clave = String(item.codigo_barras || item.nombre_dulce || '').trim();
@@ -757,6 +988,12 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Transfiere todos los artículos disponibles de una lista al carrito principal;
+   * si alguno está agotado, despliega `reordenModal` con alternativas en stock.
+   *
+   * @param {{ nombre: string, items: Object[] }} lista - Lista seleccionada por el comprador.
+   */
   function manejarAgregarListaAlCarrito(lista) {
     if (!lista || !lista.items || lista.items.length === 0) {
       mostrarAviso('Lista vacía', 'Agrega dulces a esta lista primero.', 'error');
@@ -798,12 +1035,25 @@ export default function MiCuentaPanel({
     }
   }
 
+  /* ─────────── NAVEGACIÓN, PERFIL, DIRECCIONES, CFDI 4.0 Y SEGURIDAD ─────────── */
+
+  /**
+   * Cambia la sección activa del portal y desplaza suavemente al inicio de la pantalla.
+   *
+   * @param {string} dest - Clave de sección en `NOMBRES_SECCION`.
+   */
   function navegarSeccion(dest) {
     if (dest !== 'favoritos') setListaActivaId(null);
     if (onCambiarSeccion) onCambiarSeccion(dest);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  /**
+   * Replica en `localStorage` (`candy_entrega_v1`) los datos de contacto y domicilio del
+   * cliente para que el paso 1 del checkout en `TiendaCandy` los precargue automáticamente.
+   *
+   * @param {Object} cli - Registro actualizado de `tbl_clientes`.
+   */
   function guardarEntregaLocal(cli) {
     try {
       localStorage.setItem(
@@ -822,6 +1072,11 @@ export default function MiCuentaPanel({
     } catch (_) {}
   }
 
+  /**
+   * Persiste datos de contacto y consentimiento promocional por WhatsApp (`PATCH /api/clientes/perfil`).
+   *
+   * @param {React.FormEvent} e - Evento submit del formulario de perfil/comunicaciones.
+   */
   async function guardarPerfil(e) {
     e.preventDefault();
     if (!cliente) return;
@@ -850,6 +1105,11 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Persiste la dirección de envío en Puebla y sucursal Click & Collect preferida (`PATCH /api/clientes/perfil`).
+   *
+   * @param {React.FormEvent} e - Evento submit del formulario de direcciones.
+   */
   async function guardarDireccion(e) {
     e.preventDefault();
     if (!cliente) return;
@@ -878,6 +1138,12 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Persiste el perfil fiscal CFDI 4.0 (RFC, razón social, régimen SAT, uso de CFDI,
+   * código postal fiscal y correo de facturación) mediante `PATCH /api/clientes/perfil`.
+   *
+   * @param {React.FormEvent} e - Evento submit del formulario fiscal.
+   */
   async function guardarDatosFiscales(e) {
     e.preventDefault();
     if (!cliente) return;
@@ -904,6 +1170,13 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Emite una autofactura electrónica CFDI 4.0 contra `POST /api/clientes/perfil` usando
+   * el identificador o folio del pedido junto con los datos fiscales capturados, y abre
+   * de inmediato el comprobante recién generado.
+   *
+   * @param {{ id_pedido?: number|null, folio_pedido?: string }} params - Referencia del pedido a facturar.
+   */
   async function emitirAutofactura({ id_pedido = null, folio_pedido = '' }) {
     setFacturandoId(id_pedido || folio_pedido || 'manual');
     try {
@@ -934,6 +1207,12 @@ export default function MiCuentaPanel({
     }
   }
 
+  /**
+   * Actualiza la contraseña del comprador directamente en Supabase Auth tras validar
+   * longitud mínima (8 caracteres) y coincidencia de confirmación.
+   *
+   * @param {React.FormEvent} e - Evento submit del formulario de seguridad.
+   */
   async function cambiarContrasenaPerfil(e) {
     e.preventDefault();
     if (formClave.nueva.length < 8) {
@@ -957,6 +1236,9 @@ export default function MiCuentaPanel({
     mostrarAviso('Contraseña actualizada', 'Tu nueva clave ya está activa.');
   }
 
+  /**
+   * Cierra el modal del código QR Click & Collect respetando la duración de su animación de salida (200 ms).
+   */
   function cerrarModalQR() {
     if (cerrandoQR) return;
     setCerrandoQR(true);
@@ -970,6 +1252,10 @@ export default function MiCuentaPanel({
     ? String(cliente.nombre_completo || 'Cliente').trim().split(/\s+/)[0]
     : '';
 
+  /* ─────────── INDICADORES DERIVADOS Y HELPERS DE RENDERIZADO ─────────── */
+
+  // Por qué: el avance hacia Candy Plus suma tanto el monto pagado (`total`) como el
+  // `saldo_aplicado`, excluyendo únicamente pedidos cancelados o rechazados.
   const resumenCompras = useMemo(() => {
     const validos = pedidos.filter(p => {
       const est = String(p.estado_pedido || '').toLowerCase();
@@ -1162,6 +1448,12 @@ export default function MiCuentaPanel({
     formFiscal.rfc && formFiscal.razon_social && formFiscal.regimen_fiscal && soloDigitos(formFiscal.cp_fiscal).length === 5
   );
 
+  /**
+   * Renderiza la barra horizontal de pestañas compartida entre las vistas
+   * "Volver a pedir", "Listas y favoritos" y "Piñata y aguinaldos".
+   *
+   * @returns {JSX.Element} Barra `role="tablist"`.
+   */
   function renderTabsTusProductos() {
     const tabs = [
       { id: 'reordenar', label: 'Volver a pedir' },
@@ -1189,6 +1481,14 @@ export default function MiCuentaPanel({
     );
   }
 
+  /**
+   * Renderiza el indicador visual de progreso en 4 pasos para un pedido (`Recibido` →
+   * `En surtido` → `Listo en sucursal`/`En camino` → `Entregado`), o un banner informativo
+   * si el pedido fue cancelado/rechazado (`paso === 0`).
+   *
+   * @param {Object} p - Registro del pedido (`tbl_pedidos`).
+   * @returns {JSX.Element} Stepper horizontal de seguimiento.
+   */
   function renderStepperPedido(p) {
     const estKey = String(p.estado_pedido || 'recibido').toLowerCase();
     const info = ETIQUETA_ESTADO_PEDIDO[estKey] || { paso: 1 };

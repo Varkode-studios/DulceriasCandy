@@ -1,10 +1,37 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/modulo/[slug]/page.jsx
+ * @description Motor genérico de renderizado para módulos dinámicos creados desde el
+ * shell de SIGE Candy (`layout.jsx`). Permite operar departamentos personalizados sin
+ * necesidad de desplegar nuevas tablas SQL ni vistas estáticas.
+ *
+ * Cómo funciona:
+ * - Lee el parámetro dinámico `[slug]` de la URL y consulta su esquema en `tbl_modulos_erp`
+ *   (nombre, área, descripción y arreglo `campos_json`).
+ * - Genera dinámicamente el formulario de captura y la tabla filtrable a partir de `campos_json`.
+ * - Persiste cada captura como JSON estructurado en `tbl_registros_modulos` atribuyendo
+ *   al colaborador autenticado en `localStorage` (`candy_erp_sesion`).
+ *
+ * Tablas de Supabase:
+ * - `tbl_modulos_erp` (lectura de definición del módulo).
+ * - `tbl_registros_modulos` (lectura, alta y eliminación de registros).
+ *
+ * Control de acceso RBAC (`RN_S01`):
+ * - Definido por `roles_permitidos` de cada registro en `tbl_modulos_erp` y filtrado
+ *   en la navegación lateral del shell administrativo.
+ */
+
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import ErpIcon from '@/components/erp/ErpIcon';
 
+/**
+ * Vista dinámica de captura y consulta para áreas personalizadas de SIGE Candy.
+ *
+ * @returns {JSX.Element} Formulario autogenerado y tabla de registros del módulo activo.
+ */
 export default function ModuloDinamicoPage() {
   const { slug } = useParams();
   const supabase = createClient();
@@ -19,6 +46,15 @@ export default function ModuloDinamicoPage() {
     if (slug) cargarModulo();
   }, [slug]);
 
+  /* ─────────── CARGA DE ESQUEMA Y REGISTROS DEL MÓDULO ─────────── */
+
+  /**
+   * Consulta la definición del módulo por `slug` en `tbl_modulos_erp`, inicializa el
+   * estado vacío del formulario con base en `campos_json` y carga sus registros ordenados
+   * del más reciente al más antiguo desde `tbl_registros_modulos`.
+   *
+   * @returns {Promise<void>}
+   */
   async function cargarModulo() {
     setCargando(true);
     const { data: mod } = await supabase
@@ -44,6 +80,15 @@ export default function ModuloDinamicoPage() {
     setCargando(false);
   }
 
+  /* ─────────── OPERACIONES CRUD SOBRE REGISTROS DINÁMICOS ─────────── */
+
+  /**
+   * Inserta un nuevo registro JSON en `tbl_registros_modulos` asociando el nombre del
+   * colaborador tomado de `localStorage.candy_erp_sesion`, limpia el formulario y recarga la tabla.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario.
+   * @returns {Promise<void>}
+   */
   async function guardarRegistro(e) {
     e.preventDefault();
     const sesion = JSON.parse(localStorage.getItem('candy_erp_sesion') || '{}');
@@ -63,6 +108,12 @@ export default function ModuloDinamicoPage() {
     }
   }
 
+  /**
+   * Elimina un registro específico de `tbl_registros_modulos` y refresca la vista.
+   *
+   * @param {number|string} id Identificador `id_registro` a dar de baja.
+   * @returns {Promise<void>}
+   */
   async function eliminarRegistro(id) {
     await supabase.from('tbl_registros_modulos').delete().eq('id_registro', id);
     cargarModulo();
@@ -71,6 +122,8 @@ export default function ModuloDinamicoPage() {
   if (cargando) return <p style={{ padding: 30, fontSize: 13.5, color: 'var(--texto-2)' }}>Cargando módulo corporativo...</p>;
   if (!modulo) return <p style={{ padding: 30 }}>No se encontró el módulo solicitado.</p>;
 
+  // Por qué: se serializa `datos_json` completo para permitir búsqueda libre sobre
+  // cualquier columna dinámica sin conocer de antemano las claves definidas por el usuario.
   const campos = Array.isArray(modulo.campos_json) ? modulo.campos_json : [];
   const filtrados = registros.filter(r =>
     JSON.stringify(r.datos_json).toLowerCase().includes(busqueda.toLowerCase())

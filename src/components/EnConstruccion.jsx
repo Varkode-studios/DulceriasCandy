@@ -1,10 +1,28 @@
-// Ruta: src/components/EnConstruccion.jsx
 'use client';
+
+/**
+ * @module src/components/EnConstruccion
+ * @description Pantalla corporativa reutilizable de mantenimiento / sección en construcción
+ * compartida entre el Front-Office (Tienda en Línea) y el Back-Office (SIGE Candy).
+ *
+ * Se utiliza como reemplazo visual de la página 404 global (`src/app/not-found.jsx`) y como
+ * vista temporal para módulos operativos de SIGE Candy aún en desarrollo (por ejemplo,
+ * surtido/picking, entrega con QR o cotizaciones CRM).
+ *
+ * Detecta automáticamente el contexto del visitante (ruta de SIGE Candy, prop `integrado`
+ * o existencia de la llave `candy_erp_sesion` en `localStorage`) para ajustar los enlaces
+ * de salida hacia `/dashboard` o hacia la tienda pública `/`.
+ */
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 
+/**
+ * Prefijos de rutas pertenecientes al panel administrativo SIGE Candy.
+ * Se emplean para inferir si el aviso debe redirigir de vuelta al Back-Office.
+ * @type {string[]}
+ */
 const RUTAS_SIGE = [
   '/dashboard',
   '/catalogo-admin',
@@ -17,6 +35,17 @@ const RUTAS_SIGE = [
   '/login',
 ];
 
+/**
+ * Renderiza la tarjeta corporativa de sección en construcción con navegación contextual.
+ *
+ * @param {object} [props] - Propiedades de personalización del aviso.
+ * @param {string} [props.titulo='Sección en construcción'] - Encabezado principal del mensaje.
+ * @param {string} [props.subtitulo] - Texto descriptivo mostrado bajo el título.
+ * @param {string} [props.etiqueta='En mantenimiento'] - Texto de la insignia amarilla superior.
+ * @param {string|null} [props.modulo=null] - Nombre legible del módulo en construcción; si se omite, se muestra la ruta `pathname` solicitada.
+ * @param {boolean} [props.integrado=false] - Indica si se renderiza incrustado dentro del layout de SIGE Candy (`true`) o a pantalla completa (`false`).
+ * @returns {JSX.Element} Tarjeta centrada con logotipo corporativo, estado y botones de retorno.
+ */
 export default function EnConstruccion({
   titulo = 'Sección en construcción',
   subtitulo = 'Estamos preparando este apartado para ofrecerte la mejor experiencia en Dulcerías Candy. Muy pronto estará disponible.',
@@ -28,6 +57,8 @@ export default function EnConstruccion({
   const pathname = usePathname();
   const [tieneSesionSige, setTieneSesionSige] = useState(false);
 
+  // Por qué: `localStorage` solo existe en el navegador; leerlo dentro de `useEffect`
+  // evita discrepancias entre el renderizado inicial en servidor (SSR) y la hidratación.
   useEffect(() => {
     try {
       const sesion = localStorage.getItem('candy_erp_sesion');
@@ -37,6 +68,8 @@ export default function EnConstruccion({
     }
   }, []);
 
+  // Heurística contextual: prioriza volver a SIGE Candy si la vista está embebida,
+  // coincide con una ruta administrativa o el colaborador tiene sesión activa en el navegador.
   const esRutaSige =
     integrado ||
     RUTAS_SIGE.some((ruta) => pathname?.startsWith(ruta)) ||

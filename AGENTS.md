@@ -26,13 +26,15 @@
   - Mensajes de commit en español estilo Conventional Commits: `feat(modulo): descripcion`, `fix(modulo): descripcion`, `refactor(modulo): descripcion`.
 
 ## 3. Estructura Clave del Repositorio
-- `src/app/(erp)/layout.jsx` — Shell, sidebar RBAC, reloj de corte Puebla (16:30), módulos dinámicos (`tbl_modulos_erp`). Sesión en cliente lee `localStorage.getItem('candy_erp_sesion')`.
+- `src/app/(erp)/layout.jsx` — Shell, sidebar RBAC dividido en 5 secciones plegables (`Administración`, `Marketing y publicidad`, `Ventas`, `Almacén`, `Usuarios`), reloj de corte Puebla (16:30) y módulos dinámicos (`tbl_modulos_erp`). Sesión en cliente lee `localStorage.getItem('candy_erp_sesion')`.
 - `src/app/(erp)/login/page.jsx` — Login corporativo (valida contra `tbl_perfiles_usuarios` y bloquea cuentas inactivas/clientes), recuperación de contraseña (`?modo=recuperar`), activación por invitación (`?modo=activar`) y confirmación de cambio de correo (`?modo=correo_confirmado`).
-- `src/app/(erp)/usuarios-admin/page.jsx` — Gestión RBAC de personal (solo `admin`).
-- `src/app/(erp)/catalogo-admin/page.jsx` — Catálogo y precios (archivo muy grande: hacer cambios puntuales).
+- `src/app/(erp)/usuarios-admin/page.jsx` — Gestión RBAC de personal interno (solo `admin`).
+- `src/app/(erp)/clientes-admin/page.jsx` — Cartera de clientes web (`admin` y `asesor_crm`): expediente comercial, Candy Plus, Saldo a Favor auditable, CFDI 4.0 y exportación CSV.
+- `src/app/(erp)/catalogo-admin/page.jsx` — Catálogo, borradores, temporadas, banners promocionales y bitácora (archivo muy grande: hacer cambios puntuales).
 - `src/app/(erp)/almacen-peps/page.jsx` — Inventario y lotes PEPS.
 - `src/app/(erp)/surtido-picking/`, `entrega-qr/`, `crm-cotizaciones/` — Módulos operativos pendientes / en construcción.
 - `src/app/api/admin/usuarios/route.js` — `GET` / `POST` (invite) / `PATCH` (editar, cambio de correo con confirmación, baja lógica con `ban_duration`, reenvío de verificación) + registro en `tbl_bitacora_auditoria`.
+- `src/app/api/admin/clientes/route.js` — `GET` / `PATCH` para cartera de clientes, expediente CFDI 4.0, movimientos de saldo a favor (`tbl_movimientos_saldo`), suspensión segura y parámetros globales Candy Plus (`tbl_config_clientes`).
 - `src/app/api/clientes/perfil/route.js` — Expediente cliente, direcciones, facturación CFDI 4.0 y `PUT` de listas/favoritos.
 - `src/app/not-found.jsx` y `src/components/EnConstruccion.jsx` — Pantalla corporativa de mantenimiento/construcción (reemplaza 404).
 - `src/components/erp/` — Componentes reutilizables obligatorios: `ErpIcon.jsx`, `ErpSelect.jsx`, `ErpDatePicker.jsx`, `ErpImageUpload.jsx`.
@@ -83,3 +85,20 @@
 - **Archivos grandes:** En `catalogo-admin/page.jsx`, `TiendaCandy.jsx`, `MiCuentaPanel.jsx` y `globals.css`, hacer ediciones mínimas y quirúrgicas; evitar reescribir archivos completos innecesariamente.
 - **Cambios en BD:** Antes de ejecutar `DROP`, `DELETE` o `ALTER` destructivos vía MCP o SQL, mostrar el script y pedir confirmación explícita.
 - **Idioma:** Responder siempre en español y mantener todos los textos de UI y mensajes de error en español de México.
+
+## 8. Estándar Obligatorio de Documentación Profesional de Código
+**REGLA PERMANENTE PARA TODOS LOS AGENTES:** Todo archivo nuevo o modificado (tanto en la Tienda en Línea como en SIGE Candy, API Routes y librerías) **DEBE** incluir documentación clara y profesional en español de México para que el equipo pueda comprender fácilmente **qué hace el código, cómo funciona y por qué está diseñado así**.
+
+1. **Encabezado JSDoc por archivo:**
+   - Si el archivo usa `'use client';`, mantener `'use client';` en la primera línea y colocar el bloque JSDoc inmediatamente debajo.
+   - Incluir `@module` (ruta relativa), `@description` (propósito, alcance y relación con otros módulos), tablas de Supabase o endpoints que consume/modifica y reglas de negocio relevantes cuando aplique.
+2. **Documentación JSDoc en componentes, endpoints y funciones clave:**
+   - Documentar todo componente React exportado, manejador HTTP (`GET`, `POST`, `PATCH`, `PUT`, `DELETE`) y función utilitaria/de negocio con descripción clara, `@param` (tipo y significado) y `@returns`.
+3. **Comentarios de intención y arquitectura (no ruido obvio):**
+   - Explicar el *por qué* de decisiones importantes (ej. separación `tbl_clientes` vs. `tbl_perfiles_usuarios`, protección de `ban_duration` para personal interno, sincronización optimista de favoritos, lógica PEPS, corte 16:30, manejo de zona horaria, prevención de conflictos React/DOM).
+   - Evitar comentarios redundantes que solo repitan literalmente una línea trivial (ej. no escribir `// incrementar contador`).
+   - En archivos extensos (`TiendaCandy.jsx`, `MiCuentaPanel.jsx`, `catalogo-admin/page.jsx`, `metricas/page.jsx`, `globals.css`), mantener separadores claros de sección para facilitar la navegación.
+4. **Actualización continua:**
+   - Al modificar una función, flujo o endpoint existente, actualizar su JSDoc y comentarios asociados en el mismo cambio para evitar documentación desactualizada.
+   - Si se agrega un nuevo módulo, ruta API o tabla relevante, reflejarlo también en `README.md` y en la sección 3 de este archivo (`AGENTS.md`).
+   - **Nunca** escribir contraseñas, llaves API, tokens ni datos sensibles reales dentro de comentarios o documentación.

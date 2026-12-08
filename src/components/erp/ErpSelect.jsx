@@ -1,8 +1,36 @@
 'use client';
 
+/**
+ * @module src/components/erp/ErpSelect
+ * @description Selector desplegable corporativo obligatorio para SIGE Candy (reemplaza `<select>` nativos).
+ *
+ * Características clave:
+ * - Acepta opciones simples (`string`) o estructuradas (`{ value, label, badge }`).
+ * - Activa buscador integrado automáticamente cuando hay 8 o más opciones (o según la prop `searchable`).
+ * - Renderiza el menú desplegable mediante `createPortal` en `document.body` para escapar de contenedores
+ *   con `overflow: hidden` y calcula dinámicamente si conviene abrir hacia arriba o hacia abajo.
+ * - Soporta navegación completa por teclado (`Enter`, `Espacio`, `ArrowUp`, `ArrowDown`, `Escape`).
+ */
+
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 
+/**
+ * Combobox / selector desplegable estilizado de SIGE Candy con búsqueda opcional y soporte ARIA `listbox`.
+ *
+ * @param {object} props - Propiedades del selector.
+ * @param {string|number|null|undefined} props.value - Valor actualmente seleccionado (se compara como cadena).
+ * @param {(nuevoValor: string) => void} [props.onChange] - Callback invocado con el `value` en formato string de la opción elegida.
+ * @param {Array<string|{ value: string|number, label: string, badge?: string|number|null }>} [props.options=[]] - Lista de opciones disponibles.
+ * @param {string} [props.placeholder='Seleccionar...'] - Texto mostrado cuando ningún valor coincide con las opciones.
+ * @param {boolean} [props.searchable] - Fuerza mostrar/ocultar el buscador interno; si se omite, se muestra automáticamente con `>= 8` opciones.
+ * @param {string} [props.searchPlaceholder='Buscar opción...'] - Placeholder del campo de filtrado interno.
+ * @param {boolean} [props.compact=false] - Aplica la variante compacta `.erp-cselect--compact` (ej. filtros en tabla).
+ * @param {boolean} [props.disabled=false] - Deshabilita interacción por clic y teclado.
+ * @param {object} [props.style={}] - Estilos en línea aplicados al botón disparador.
+ * @param {string} [props.className=''] - Clases CSS adicionales para el botón disparador.
+ * @returns {JSX.Element} Botón disparador y menú flotante renderizado vía portal en `document.body`.
+ */
 export default function ErpSelect({
   value,
   onChange,
@@ -46,6 +74,13 @@ export default function ErpSelect({
     return opcionesNormalizadas.filter(o => o.label.toLowerCase().includes(q));
   }, [opcionesNormalizadas, busqueda]);
 
+  /**
+   * Calcula posición `fixed` y ancho mínimo del menú desplegable respecto al disparador.
+   * Por qué: evalúa el espacio disponible abajo vs. arriba para invertir la apertura (`abreArriba`)
+   * y restringe `left` y `width` al ancho del viewport evitando desbordamientos horizontales.
+   *
+   * @returns {void}
+   */
   function calcularPosicion() {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
@@ -66,6 +101,11 @@ export default function ErpSelect({
     });
   }
 
+  /**
+   * Abre o cierra el desplegable; al abrir recalcula posición, limpia el filtro y resalta la opción actual.
+   *
+   * @returns {void}
+   */
   function alternarMenu() {
     if (disabled) return;
     if (!abierto) {
@@ -79,6 +119,12 @@ export default function ErpSelect({
     }
   }
 
+  /**
+   * Confirma una opción, cierra el menú, dispara `onChange` y regresa el foco al disparador.
+   *
+   * @param {{ value: string, label: string, badge: * }} opt - Opción normalizada seleccionada.
+   * @returns {void}
+   */
   function seleccionarOpcion(opt) {
     setAbierto(false);
     setBusqueda('');
@@ -86,7 +132,10 @@ export default function ErpSelect({
     triggerRef.current?.focus();
   }
 
-  // Cierre al hacer clic fuera y recolocación si hay scroll o resize
+  // Cierre al hacer clic fuera y recolocación en scroll/resize.
+  // Por qué: `scroll` en fase de captura (`true`) detecta desplazamientos de contenedores padres,
+  // ignorando el scroll interno del propio `menuRef`, y `requestAnimationFrame` enfoca el buscador
+  // una vez montado el portal en el DOM.
   useEffect(() => {
     if (!abierto) return;
 
@@ -121,6 +170,12 @@ export default function ErpSelect({
     };
   }, [abierto, mostrarBuscador, opcionesNormalizadas.length]);
 
+  /**
+   * Gestiona la accesibilidad por teclado tanto sobre el botón disparador como dentro del menú abierto.
+   *
+   * @param {React.KeyboardEvent} e - Evento de teclado (`Enter`, ` `, `ArrowDown`, `ArrowUp`, `Escape`).
+   * @returns {void}
+   */
   function manejarTeclado(e) {
     if (disabled) return;
 

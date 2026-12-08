@@ -1,5 +1,33 @@
-// Ruta: src/app/(erp)/clientes-admin/page.jsx
 'use client';
+
+/**
+ * @module src/app/(erp)/clientes-admin/page.jsx
+ * @description Módulo de Cartera de Clientes de la Tienda en Línea en SIGE Candy.
+ * Centraliza el expediente comercial, el cumplimiento de registro verificado, el programa
+ * de lealtad **Candy Plus**, los movimientos de **Saldo a Favor** bajo política cero efectivo
+ * y los datos de facturación electrónica **CFDI 4.0**.
+ *
+ * Separación de cuentas y RBAC (`RN_S01`):
+ * - Administra exclusivamente compradores registrados en `tbl_clientes` (completamente
+ *   separados del personal interno de `tbl_perfiles_usuarios`).
+ * - Accesible para los roles `admin` y `asesor_crm` (redirige a `/dashboard` a otros roles).
+ *   La configuración de parámetros globales de Candy Plus (`tbl_config_clientes`) está
+ *   habilitada únicamente para `admin`.
+ *
+ * Reglas de negocio implementadas:
+ * - Cumplimiento de cuenta verificada (`RN_03_02` / `RN_S02`): validación de nombre,
+ *   teléfono y correo confirmado, con opción de reenvío de verificación.
+ * - Política cero efectivo (`RN_03_03` / `RN_06_02`): abonos y cargos auditables de
+ *   saldo a favor (`tbl_movimientos_saldo`) por garantías 24h, notas de crédito o paquetes
+ *   Click & Collect no reclamados tras 10 días.
+ * - Programa Candy Plus (`tbl_config_clientes`): metas configurables de pedidos y monto
+ *   acumulado (base: 10 pedidos y $5,000 MXN), envío gratis y descuento preferencial.
+ * - Datos fiscales CFDI 4.0: RFC, razón social, régimen fiscal SAT, uso CFDI y CP fiscal.
+ *
+ * API Route consumida:
+ * - `/api/admin/clientes` (`GET` y `PATCH` con acciones `editar_expediente`, `ajustar_saldo`,
+ *   `cambiar_estatus`, `reenviar_verificacion` y `guardar_config_plus`).
+ */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -7,6 +35,9 @@ import { createClient } from '@/lib/supabase/client';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 
+/* ─────────── CATÁLOGOS SAT (CFDI 4.0), MOTIVOS DE SALDO Y CONSTANTES ─────────── */
+
+/** Catálogo de regímenes fiscales del SAT admitidos en expedientes CFDI 4.0. */
 const REGIMENES_SAT = [
   { value: '', label: 'Sin régimen registrado' },
   { value: '601', label: '601 — General de Ley Personas Morales' },
@@ -80,6 +111,14 @@ const FORM_EXPEDIENTE_INICIAL = {
   notas_erp: '',
 };
 
+/* ─────────── HELPERS DE FORMATO ─────────── */
+
+/**
+ * Formatea un importe numérico como moneda mexicana (`MXN`) con dos decimales.
+ *
+ * @param {number|string} valor Monto a formatear.
+ * @returns {string} Cadena formateada (ej. `$1,250.00`).
+ */
 function formatoMoneda(valor) {
   return new Intl.NumberFormat('es-MX', {
     style: 'currency',
@@ -88,6 +127,13 @@ function formatoMoneda(valor) {
   }).format(Number(valor || 0));
 }
 
+/**
+ * Formatea una marca de tiempo ISO en español de México, opcionalmente incluyendo hora.
+ *
+ * @param {string|null|undefined} iso Fecha en formato ISO 8601.
+ * @param {boolean} [incluirHora=false] Indica si se incluyen horas y minutos.
+ * @returns {string} Fecha formateada o `'—'` cuando es nula o inválida.
+ */
 function formatearFecha(iso, incluirHora = false) {
   if (!iso) return '—';
   try {
@@ -102,6 +148,12 @@ function formatearFecha(iso, incluirHora = false) {
   }
 }
 
+/**
+ * Formatea un número telefónico nacional de 10 dígitos en bloques `XXX XXX XXXX`.
+ *
+ * @param {string|null|undefined} tel Teléfono crudo del cliente.
+ * @returns {string} Teléfono legible o `'Sin teléfono'`.
+ */
 function formatearTelefono(tel) {
   const dig = String(tel || '').replace(/\D/g, '');
   if (dig.length === 10) {
@@ -110,6 +162,16 @@ function formatearTelefono(tel) {
   return tel || 'Sin teléfono';
 }
 
+/* ─────────── COMPONENTE PRINCIPAL: CARTERA DE CLIENTES ─────────── */
+
+/**
+ * Vista administrativa de la cartera de compradores web en SIGE Candy (`admin` y `asesor_crm`).
+ * Ofrece KPIs comerciales, segmentación rápida, expediente completo con pestañas
+ * (perfil, direcciones, CFDI 4.0 e historial de saldo), ajuste auditable de saldo a favor,
+ * suspensión segura, configuración de Candy Plus y exportación CSV.
+ *
+ * @returns {JSX.Element} Pantalla completa de gestión de clientes web.
+ */
 export default function ClientesAdminPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -178,6 +240,14 @@ export default function ClientesAdminPage() {
   });
   const [guardandoConfigPlus, setGuardandoConfigPlus] = useState(false);
 
+  /* ─────────── AUTENTICACIÓN Y CARGA DE CARTERA ─────────── */
+
+  /**
+   * Obtiene los encabezados de autorización (`Bearer` de Supabase Auth o `x-erp-demo-admin`
+   * en sesiones de demostración local) requeridos por `/api/admin/clientes`.
+   *
+   * @returns {Promise<Record<string, string>|null>} Encabezados HTTP o `null`.
+   */
   const obtenerHeadersAuth = useCallback(async () => {
     const {
       data: { session },
@@ -199,7 +269,15 @@ export default function ClientesAdminPage() {
     return null;
   }, [supabase]);
 
+  /**
+   * Descarga desde `GET /api/admin/clientes` la cartera completa enriquecida con
+   * estadísticas de pedidos, historial de movimientos de saldo, sucursales y reglas Candy Plus.
+   *
+   * @returns {Promise<void>}
+   */
   const cargarCartera = useCallback(async () => {
+    // Por qué: ceder un microtask evita advertencias de actualización síncrona de estado
+    // cuando la función se invoca desde efectos de inicialización.
     await Promise.resolve();
     setCargando(true);
     setErrorGeneral('');
@@ -262,6 +340,8 @@ export default function ClientesAdminPage() {
     }, 0);
     return () => clearTimeout(timer);
   }, [cargarCartera, router]);
+
+  /* ─────────── MÉTRICAS KPI, OPCIONES DE FILTRO Y BÚSQUEDA ─────────── */
 
   const metricas = useMemo(() => {
     const total = clientes.length;
@@ -406,6 +486,16 @@ export default function ClientesAdminPage() {
     });
   }, [clientes, busqueda, filtroSegmento, filtroEstatus]);
 
+  /* ─────────── MANEJADORES DE MODALES Y OPERACIONES PATCH ─────────── */
+
+  /**
+   * Abre el modal de expediente completo precargando datos comerciales, dirección,
+   * membresía Candy Plus, datos fiscales CFDI 4.0 y notas internas del cliente.
+   *
+   * @param {object} c Registro enriquecido del cliente.
+   * @param {'perfil'|'fiscal'|'saldo'} [tabInicial='perfil'] Pestaña inicial a mostrar.
+   * @returns {void}
+   */
   function abrirExpediente(c, tabInicial = 'perfil') {
     setClienteExpediente(c);
     setTabExpediente(tabInicial);
@@ -435,6 +525,12 @@ export default function ClientesAdminPage() {
     });
   }
 
+  /**
+   * Abre el modal de abono/cargo de Saldo a Favor bajo la política cero efectivo (`RN_03_03`).
+   *
+   * @param {object} c Cliente objetivo del movimiento de saldo.
+   * @returns {void}
+   */
   function abrirModalSaldo(c) {
     setClienteSaldo(c);
     setErrorSaldo('');
@@ -447,6 +543,13 @@ export default function ClientesAdminPage() {
     });
   }
 
+  /**
+   * Persiste los cambios del expediente del cliente (perfil comercial, domicilio, Candy Plus
+   * y datos CFDI 4.0) mediante `PATCH /api/admin/clientes` (`accion: 'editar_expediente'`).
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario del expediente.
+   * @returns {Promise<void>}
+   */
   async function guardarExpediente(e) {
     e.preventDefault();
     setGuardandoExpediente(true);
@@ -482,6 +585,13 @@ export default function ClientesAdminPage() {
     }
   }
 
+  /**
+   * Registra un abono o cargo auditable en el monedero de Saldo a Favor (`tbl_movimientos_saldo`)
+   * vía `PATCH /api/admin/clientes` (`accion: 'ajustar_saldo'`), cumpliendo la política cero efectivo.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de saldo.
+   * @returns {Promise<void>}
+   */
   async function aplicarMovimientoSaldo(e) {
     e.preventDefault();
     if (!clienteSaldo) return;
@@ -519,6 +629,12 @@ export default function ClientesAdminPage() {
     }
   }
 
+  /**
+   * Suspende (exigiendo motivo obligatorio) o reactiva una cuenta de cliente en `tbl_clientes`
+   * y Supabase Auth mediante `PATCH /api/admin/clientes` (`accion: 'cambiar_estatus'`).
+   *
+   * @returns {Promise<void>}
+   */
   async function confirmarCambioEstatus() {
     if (!clienteBaja) return;
     const activar = !clienteBaja.activo;
@@ -564,6 +680,13 @@ export default function ClientesAdminPage() {
     }
   }
 
+  /**
+   * Reenvía el correo de verificación a un cliente con cuenta pendiente de confirmar
+   * mediante `PATCH /api/admin/clientes` (`accion: 'reenviar_verificacion'`).
+   *
+   * @param {object} c Cliente al que se le reenviará el enlace de confirmación.
+   * @returns {Promise<void>}
+   */
   async function reenviarCorreoConfirmacion(c) {
     setReenviandoId(c.id_cliente);
     setErrorGeneral('');
@@ -596,6 +719,13 @@ export default function ClientesAdminPage() {
     }
   }
 
+  /**
+   * Actualiza los parámetros globales del programa Candy Plus en `tbl_config_clientes`
+   * (exclusivo para `admin`) mediante `PATCH /api/admin/clientes` (`accion: 'guardar_config_plus'`).
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del modal de reglas Candy Plus.
+   * @returns {Promise<void>}
+   */
   async function guardarReglasCandyPlus(e) {
     e.preventDefault();
     setGuardandoConfigPlus(true);
@@ -631,6 +761,14 @@ export default function ClientesAdminPage() {
     }
   }
 
+  /* ─────────── EXPORTACIÓN DE CARTERA A CSV ─────────── */
+
+  /**
+   * Exporta la vista filtrada actual de la cartera de clientes a un archivo `.csv`
+   * con prefijo BOM UTF-8 (`\uFEFF`) para garantizar compatibilidad de acentos y eñes en Excel.
+   *
+   * @returns {void}
+   */
   function exportarCarteraCSV() {
     if (clientesFiltrados.length === 0) return;
 

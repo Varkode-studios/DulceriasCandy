@@ -1,9 +1,42 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/almacen-peps/page.jsx
+ * @description Módulo de Control de Inventario y Rotación PEPS (Primeras Entradas,
+ * Primeras Salidas) del Almacén Nodo Central Sucursal 2 Norte en SIGE Candy (`CUS_03`).
+ *
+ * Cómo funciona y reglas de negocio (`RN_01_01`, `RN_S06`, `RN_S07`, `RN_S08`):
+ * - Consulta `tbl_lotes_peps` ordenados ascendentemente por `fecha_caducidad` junto con
+ *   su producto asociado en `tbl_productos`.
+ * - Asigna automáticamente la cola de prioridad de salida (`_turnoProducto`: `#1 EN SALIR`,
+ *   `#2`, etc.) entre lotes activos con existencia positiva del mismo dulce para guiar el picking.
+ * - Registra nuevas entradas de lotes exigiendo producto con código de barras, número de lote,
+ *   fecha de caducidad (regla operativa de negocio: vida útil mínima de 90 días en recepción;
+ *   el semáforo interno alerta con prioridad los lotes a ≤ 45 días y marca los caducados),
+ *   cantidad inicial > 0 y ubicación física en pasillo/anaquel.
+ * - Permite ajustar cantidades disponibles (cambiando automáticamente a `Agotado` al llegar a 0)
+ *   o bloquear lotes completos como `Bloqueado_por_Merma_Dano`. Un trigger SQL en BD sincroniza
+ *   estos movimientos con `tbl_productos.stock_web` (stock 0 bloquea venta web).
+ *
+ * Control de acceso RBAC (`RN_S01`):
+ * - Roles autorizados en navegación: `admin` y `almacen_2norte`.
+ *
+ * Tablas de Supabase:
+ * - `tbl_lotes_peps` (lectura, alta, ajuste de `cantidad_disponible` y baja por merma).
+ * - `tbl_productos` (lectura de catálogo, códigos de barras y `stock_web`).
+ */
+
 import { useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import ErpIcon from '@/components/erp/ErpIcon';
 
+/**
+ * Pantalla de administración de lotes PEPS en la Sucursal 2 Norte.
+ * Ofrece KPIs de almacén, filtros por estatus/pasillo/texto, vista en tarjetas PEPS o tabla
+ * compacta y formulario plegable para recepción de mercancía.
+ *
+ * @returns {JSX.Element} Interfaz operativa del Almacén Nodo Central 2 Norte.
+ */
 export default function AlmacenPepsPage() {
   const supabase = createClient();
 
@@ -29,6 +62,14 @@ export default function AlmacenPepsPage() {
     cargarInventarioPeps();
   }, []);
 
+  /* ─────────── CARGA DE DATOS Y UTILIDADES PEPS ─────────── */
+
+  /**
+   * Consulta en paralelo los lotes ordenados por fecha de caducidad más próxima (`tbl_lotes_peps`)
+   * y el catálogo de productos (`tbl_productos`) para el selector de recepción de mercancía.
+   *
+   * @returns {Promise<void>}
+   */
   async function cargarInventarioPeps() {
     setCargando(true);
     const [{ data: lotesDB }, { data: prodsDB }] = await Promise.all([
@@ -52,6 +93,13 @@ export default function AlmacenPepsPage() {
     setCargando(false);
   }
 
+  /**
+   * Muestra una notificación flotante temporal en la esquina inferior con animación de salida.
+   *
+   * @param {string} texto Mensaje descriptivo de la operación.
+   * @param {'exito'|'error'} [tipo='exito'] Variante visual del aviso.
+   * @returns {void}
+   */
   function notificar(texto, tipo = 'exito') {
     setMensaje({ texto, tipo, saliendo: false });
     setTimeout(() => {
@@ -62,12 +110,28 @@ export default function AlmacenPepsPage() {
     }, 3200);
   }
 
+  /**
+   * Normaliza la ruta de imagen de un producto soportando URLs absolutas, Data URLs,
+   * rutas relativas del directorio `public/` y respaldo corporativo `/img/ICONO.png`.
+   *
+   * @param {string|null|undefined} url Ruta o URL guardada en `tbl_productos.imagen_url`.
+   * @returns {string} URL lista para renderizar en `<img>`.
+   */
   const resolverImagen = url => {
     if (!url) return '/img/ICONO.png';
     if (url.startsWith('http') || url.startsWith('data:') || url.startsWith('blob:')) return url;
     return `/${url.replace(/^\//, '')}`;
   };
 
+  /**
+   * Evalúa los días restantes hasta la caducidad de un lote y devuelve su semáforo visual:
+   * - `<= 0` días: Caducado (rojo/naranja).
+   * - `<= 45` días: Prioridad de salida en picking (amarillo/ámbar).
+   * - `> 45` días: Vigente (verde).
+   *
+   * @param {string} fechaCad Fecha en formato `YYYY-MM-DD`.
+   * @returns {{ dias: number, pctVida: number, color: string, etiqueta: string, clase: string }} Metadatos de semáforo PEPS.
+   */
   function evaluarCaducidad(fechaCad) {
     const hoy = new Date();
     const cad = new Date(fechaCad + 'T00:00:00');
@@ -93,6 +157,16 @@ export default function AlmacenPepsPage() {
       l._turnoProducto = mapaOrdenPorProducto[pid];
     });
 
+  /* ─────────── OPERACIONES DE ENTRADA, AJUSTE Y MERMA PEPS ─────────── */
+
+  /**
+   * Da de alta un nuevo lote activo en rotación PEPS (`tbl_lotes_peps`) vinculando
+   * automáticamente el `codigo_barras` del producto seleccionado. El trigger en PostgreSQL
+   * recalcula `tbl_productos.stock_web` de manera inmediata.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de recepción.
+   * @returns {Promise<void>}
+   */
   async function registrarEntradaLote(e) {
     e.preventDefault();
     const prodSeleccionado = productos.find(p => String(p.id_producto) === String(nuevoLote.id_producto));
@@ -130,6 +204,15 @@ export default function AlmacenPepsPage() {
     }
   }
 
+  /**
+   * Persiste el ajuste manual de `cantidad_disponible` de un lote en `tbl_lotes_peps`.
+   * Si la cantidad llega a `0`, cambia automáticamente el estado a `Agotado`; si es mayor a `0`,
+   * lo mantiene en `Activo_en_Rotacion_PEPS`.
+   *
+   * @param {object} lote Registro del lote seleccionado.
+   * @param {number|string} nuevaCant Nueva cantidad física disponible.
+   * @returns {Promise<void>}
+   */
   async function actualizarCantidadLote(lote, nuevaCant) {
     const cantNum = Math.max(0, Number(nuevaCant));
     const nuevoEstado = cantNum === 0 ? 'Agotado' : 'Activo_en_Rotacion_PEPS';
@@ -150,6 +233,13 @@ export default function AlmacenPepsPage() {
     }
   }
 
+  /**
+   * Da de baja un lote físico por daño o merma estableciendo `estado = 'Bloqueado_por_Merma_Dano'`
+   * y `cantidad_disponible = 0` para retirarlo de inmediato del stock disponible en la tienda web.
+   *
+   * @param {object} lote Registro del lote afectado.
+   * @returns {Promise<void>}
+   */
   async function bloquearPorMerma(lote) {
     const { error } = await supabase
       .from('tbl_lotes_peps')

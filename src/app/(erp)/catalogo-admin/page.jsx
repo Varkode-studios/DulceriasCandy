@@ -1,5 +1,40 @@
 'use client';
 
+/**
+ * @module src/app/(erp)/catalogo-admin/page.jsx
+ * @description Centro Maestro de Gestión de Catálogo, Borradores, Descuentos Masivos,
+ * Banners Promocionales y Bitácora de SIGE Candy (`CUS_02`).
+ *
+ * Control de acceso RBAC (`RN_S01`):
+ * - Módulo operativo exclusivo para el rol `admin`.
+ *
+ * Arquitectura de pestañas (sincronizadas con URL `?tab=banners` y evento `sige-catalogo-tab`):
+ * 1. `productos` (En Tienda Web): administración de SKUs publicados (`activo !== false && publicado_web !== false`)
+ *    con 3 vistas (Directorio por Categorías, Cuadrícula y Tabla), panel de descuentos masivos
+ *    programables, alta individual e importación masiva desde Excel (`<ErpImportarExcel>`).
+ * 2. `borradores`: bandeja de preparación (`publicado_web === false`) para completar fotografías
+ *    (carga directa o drag & drop), validar stock PEPS, previsualizar ficha web y publicar o eliminar en lote.
+ * 3. `bajas`: productos archivados mediante baja lógica (`activo === false`) con motivo,
+ *    responsable y opción de reactivación inmediata conservando trazabilidad.
+ * 4. `banners`: gestor de banners de portada (`tbl_promociones_banners`) con simulador visual en vivo,
+ *    destinos dinámicos (`#oferta`, `#catalogo`, `#pinata`, `#aguinaldos`, `#temporada:*`, `#cat:*`, `#marca:*`),
+ *    carga de imágenes a Supabase Storage (`multimedia-candy`) y expiración exacta a las 23:59:59.
+ * 5. `auditoria`: historial filtrable de movimientos del catálogo (`tbl_bitacora_auditoria`).
+ *
+ * Reglas de negocio implementadas:
+ * - Separación **Borradores vs. Publicados** (`publicado_web`) para evitar exponer productos sin foto o incompletos.
+ * - Catálogo transaccional (`RN_02_01` / `RN_S03` / `RN_S05`): control de `es_transaccional`
+ *   (checkout vs. cotización WhatsApp), `tope_maximo_compra` configurable (base 20 pzas) y
+ *   cálculo automático de precio de mayoreo −5% (`precio_mayoreo_5_mas`).
+ * - Promociones y banners (`RN_02_02` / `RN_02_03` / `RN_S04`): vigencia programada en hora de
+ *   Puebla (`-06:00`) que expira automáticamente a las `23:59:59`.
+ * - Protección operativa del SKU del sistema `fie-06` (bolsa de celofán para el armador de Aguinaldos).
+ *
+ * Tablas de Supabase y Storage:
+ * - `tbl_productos`, `tbl_categorias`, `tbl_temporadas`, `tbl_promociones_banners`,
+ *   `tbl_bitacora_auditoria`, `tbl_perfiles_usuarios` y bucket Storage `multimedia-candy`.
+ */
+
 import { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
@@ -9,6 +44,8 @@ import ErpDatePicker from '@/components/erp/ErpDatePicker';
 import ErpImageUpload from '@/components/erp/ErpImageUpload';
 import ErpImportarExcel from '@/components/erp/ErpImportarExcel';
 import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
+
+/* ─────────── CONSTANTES DE CATÁLOGO, MARCAS Y ETIQUETAS ─────────── */
 
 const FONDOS_ORIGINALES = [
   'linear-gradient(125deg, #EC008C 0%, #C6007E 55%, #7A1E86 100%)',
@@ -79,6 +116,15 @@ const ETIQUETA_TIPO_ACCION = {
 
 const PORCENTAJES_RAPIDOS = [0, 5, 10, 15, 20, 25, 30, 50];
 
+/* ─────────── HELPERS DE NORMALIZACIÓN, BANNERS Y VIGENCIAS (23:59:59) ─────────── */
+
+/**
+ * Normaliza la marca comercial de un producto devolviendo la etiqueta genérica `SIN_MARCA`
+ * cuando el campo viene vacío o nulo.
+ *
+ * @param {string|null|undefined} valor Marca almacenada o capturada.
+ * @returns {string} Marca limpia o `SIN_MARCA`.
+ */
 function normalizarMarca(valor) {
   const m = String(valor || '').trim();
   if (!m || m === SIN_MARCA) {
@@ -87,11 +133,24 @@ function normalizarMarca(valor) {
   return m;
 }
 
+/**
+ * Convierte la marca seleccionada en UI al valor persistible en `tbl_productos.marca`
+ * (`null` cuando corresponde a `Sin marca / Genérico`).
+ *
+ * @param {string|null|undefined} valor Marca seleccionada en el formulario.
+ * @returns {string|null} Marca lista para guardar en PostgreSQL.
+ */
 function marcaParaDB(valor) {
   const m = normalizarMarca(valor);
   return m === SIN_MARCA ? null : m;
 }
 
+/**
+ * Limpia, convierte a minúsculas y deduplica el arreglo de claves de temporada asignadas a un producto.
+ *
+ * @param {unknown} valor Arreglo crudo de `tbl_productos.temporadas`.
+ * @returns {string[]} Lista única y normalizada de claves de temporada.
+ */
 function normalizarTemporadasArray(valor) {
   if (!Array.isArray(valor)) return [];
   return Array.from(
@@ -103,6 +162,12 @@ function normalizarTemporadasArray(valor) {
   );
 }
 
+/**
+ * Indica si un producto tiene una fotografía real cargada y no el ícono genérico de respaldo.
+ *
+ * @param {object} prod Registro de `tbl_productos`.
+ * @returns {boolean} `true` si cuenta con imagen propia lista para publicación web.
+ */
 function tieneFotoReal(prod) {
   const url = String(prod?.imagen_url || '').trim();
   if (!url) return false;
@@ -111,6 +176,15 @@ function tieneFotoReal(prod) {
   return true;
 }
 
+/**
+ * Descompone el campo estructurado `leyenda_exclusividad` (`tag | descripción | destino`)
+ * de `tbl_promociones_banners` para editar y previsualizar el banner de forma independiente.
+ *
+ * @param {string} [leyenda=''] Cadena compuesta almacenada en BD.
+ * @param {string} [urlImg=''] URL de fondo o destino legado del banner.
+ * @param {string} [claveTemporada=''] Clave de temporada vinculada si aplica.
+ * @returns {{ tag: string, desc: string, destino: string }} Partes editables del banner.
+ */
 function descomponerLeyendaBanner(leyenda = '', urlImg = '', claveTemporada = '') {
   const partes = String(leyenda || '').split('|').map(s => s.trim());
   const tag = partes[0] || 'Promoción';
@@ -123,10 +197,26 @@ function descomponerLeyendaBanner(leyenda = '', urlImg = '', claveTemporada = ''
   return { tag, desc, destino };
 }
 
+/**
+ * Empaqueta el badge corto, texto descriptivo y destino de clic de un banner en el formato
+ * `tag | descripción | destino` consumido por el carrusel de la Tienda en Línea.
+ *
+ * @param {string} tag Etiqueta corta promocional.
+ * @param {string} desc Descripción visible del banner.
+ * @param {string} destino Ancla/filtro destino (ej. `#oferta`, `#temporada:navidad`, `#catalogo`).
+ * @returns {string} Cadena compuesta para guardar en `leyenda_exclusividad`.
+ */
 function componerLeyendaBanner(tag, desc, destino) {
   return `${(tag || '').trim()} | ${(desc || '').trim()} | ${(destino || '#catalogo').trim()}`;
 }
 
+/**
+ * Convierte una fecha ISO a formato `YYYY-MM-DD` en zona horaria `America/Mexico_City`
+ * para inicializar selectores `<ErpDatePicker>`.
+ *
+ * @param {string|null|undefined} isoStr Marca de tiempo ISO.
+ * @returns {string} Fecha `YYYY-MM-DD` o cadena vacía.
+ */
 function isoAFechaInput(isoStr) {
   if (!isoStr) return '';
   try {
@@ -143,6 +233,14 @@ function isoAFechaInput(isoStr) {
   }
 }
 
+/**
+ * Convierte una fecha de calendario (`YYYY-MM-DD`) a marca ISO con huso horario `-06:00` (Puebla),
+ * fijando inicio a `00:00:00` o expiración exacta a `23:59:59` (`RN_02_02` / `RN_S04`).
+ *
+ * @param {string} fechaStr Fecha `YYYY-MM-DD`.
+ * @param {boolean} [esFinDeDia=false] Si es `true`, asigna `23:59:59-06:00`.
+ * @returns {string|null} Cadena ISO con zona horaria o `null` si no hay fecha.
+ */
 function fechaInputAIso(fechaStr, esFinDeDia = false) {
   if (!fechaStr) return null;
   return esFinDeDia
@@ -150,6 +248,13 @@ function fechaInputAIso(fechaStr, esFinDeDia = false) {
     : `${fechaStr}T00:00:00-06:00`;
 }
 
+/**
+ * Evalúa el estado efectivo del descuento de un producto comparando la hora actual contra
+ * `descuento_inicio` y `descuento_fin` (`sin_descuento`, `programado`, `vencido`, `vigente_temporal` o `permanente`).
+ *
+ * @param {object} prod Registro de `tbl_productos`.
+ * @returns {{ activoEnTienda: boolean, pctEfectivo: number, estado: string, etiqueta: string }} Estado comercial del descuento.
+ */
 function evaluarVigenciaDescuento(prod) {
   const pct = Number(prod?.porcentaje_descuento || 0);
   if (pct <= 0) {
@@ -186,6 +291,13 @@ function evaluarVigenciaDescuento(prod) {
   };
 }
 
+/**
+ * Evalúa si un banner promocional está visible actualmente en portada verificando su estado
+ * manual (`Activo`) y la ventana temporal `fecha_inicio`..`fecha_expiracion` (`RN_S04`).
+ *
+ * @param {object} ban Registro de `tbl_promociones_banners`.
+ * @returns {{ visibleEnWeb: boolean, etiqueta: string, clase: string }} Resultado de vigencia y badge visual.
+ */
 function evaluarVigenciaBanner(ban) {
   if (ban.estado !== 'Activo') {
     return { visibleEnWeb: false, etiqueta: 'Inhabilitado manualmente', clase: 'erp-badge--naranja' };
@@ -218,6 +330,14 @@ function evaluarVigenciaBanner(ban) {
   };
 }
 
+/* ─────────── COMPONENTE PRINCIPAL DE ADMINISTRACIÓN DE CATÁLOGO ─────────── */
+
+/**
+ * Pantalla maestra de gestión del catálogo, borradores, bajas lógicas, promociones/banners
+ * y bitácora de auditoría en SIGE Candy (`admin`).
+ *
+ * @returns {JSX.Element} Interfaz administrativa multi-pestaña con inspector lateral y modales.
+ */
 export default function CatalogoAdminPage() {
   const supabase = useMemo(() => createClient(), []);
 
@@ -232,6 +352,13 @@ export default function CatalogoAdminPage() {
 
   const [tab, setTab] = useState('productos'); // 'productos' | 'borradores' | 'bajas' | 'banners' | 'auditoria'
 
+  /**
+   * Cambia la pestaña activa del módulo, sincroniza la URL (`/catalogo-admin?tab=banners`
+   * cuando corresponde) y emite el evento `sige-catalogo-tab` para actualizar el resaltado del sidebar.
+   *
+   * @param {'productos'|'borradores'|'bajas'|'banners'|'auditoria'} nuevoTab Pestaña destino.
+   * @returns {void}
+   */
   function cambiarTabCatalogo(nuevoTab) {
     setTab(nuevoTab);
     if (typeof window !== 'undefined') {
@@ -402,6 +529,14 @@ export default function CatalogoAdminPage() {
     };
   }, [prodSeleccionado, prodPreviewWeb]);
 
+  /* ─────────── SESIÓN, BITÁCORA, INSPECTOR Y CARGA DE CATÁLOGO ─────────── */
+
+  /**
+   * Selecciona un banner en el simulador de portada y desplaza suavemente la vista hacia él.
+   *
+   * @param {number|string} idBanner Identificador `id_promocion` o `'nuevo'` para el borrador en edición.
+   * @returns {void}
+   */
   function previsualizarBannerArriba(idBanner) {
     setBannerEnSimulador(idBanner);
     const contenedorSimulador = document.getElementById('simulador-banner-vivo');
@@ -412,6 +547,12 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Identifica al colaborador en sesión combinando `localStorage.candy_erp_sesion` con
+   * `tbl_perfiles_usuarios` para atribuir responsablemente cada alta, edición, baja y registro en bitácora.
+   *
+   * @returns {Promise<void>}
+   */
   async function identificarUsuarioSesion() {
     let perfilFinal = {
       id_usuario: null,
@@ -457,6 +598,13 @@ export default function CatalogoAdminPage() {
     setUsuarioActual(perfilFinal);
   }
 
+  /**
+   * Inserta un evento inmutable en `tbl_bitacora_auditoria` bajo el módulo `'Catálogo y Precios'`
+   * registrando referencia, descripción del cambio y valores anterior/nuevo.
+   *
+   * @param {object} entrada Datos del evento a auditar.
+   * @returns {Promise<void>}
+   */
   async function registrarEnBitacora({
     tipo_accion,
     id_referencia = '',
@@ -480,6 +628,13 @@ export default function CatalogoAdminPage() {
     }]);
   }
 
+  /**
+   * Abre el panel inspector lateral de un producto precargando sus campos normalizados,
+   * fechas de vigencia convertidas a `YYYY-MM-DD` y datos de baja previos.
+   *
+   * @param {object} prod Registro de `tbl_productos` a inspeccionar o editar.
+   * @returns {void}
+   */
   function abrirInspectorProducto(prod) {
     setCerrandoInspector(false);
     setMostrarConfirmarBaja(false);
@@ -499,6 +654,11 @@ export default function CatalogoAdminPage() {
     });
   }
 
+  /**
+   * Cierra el panel inspector lateral respetando la animación CSS de salida (250 ms).
+   *
+   * @returns {void}
+   */
   function cerrarInspector() {
     setCerrandoInspector(true);
     setTimeout(() => {
@@ -508,6 +668,12 @@ export default function CatalogoAdminPage() {
     }, 250);
   }
 
+  /**
+   * Carga en paralelo categorías, productos, banners, últimos 250 eventos de bitácora y temporadas
+   * desde Supabase, depurando automáticamente la selección de borradores ya publicados o eliminados.
+   *
+   * @returns {Promise<void>}
+   */
   async function cargarDatos() {
     setCargando(true);
     const [{ data: cats }, { data: prods }, { data: bans }, { data: logs }, { data: temps }] = await Promise.all([
@@ -733,6 +899,11 @@ export default function CatalogoAdminPage() {
     filtroStock !== 'todos' ||
     filtroOferta !== 'todos';
 
+  /**
+   * Restablece todos los filtros, ordenamiento y paginación de la pestaña de productos publicados.
+   *
+   * @returns {void}
+   */
   function limpiarFiltros() {
     setBusqueda('');
     setFiltroCat('todas');
@@ -795,12 +966,25 @@ export default function CatalogoAdminPage() {
   const inicioBorradores = (pagBorrSegura - 1) * porPaginaBorradores;
   const borradoresPaginados = borradoresFiltrados.slice(inicioBorradores, inicioBorradores + porPaginaBorradores);
 
+  /**
+   * Alterna la selección individual de un borrador para acciones masivas (publicar o eliminar).
+   *
+   * @param {number} idProducto Identificador `id_producto` del borrador.
+   * @returns {void}
+   */
   function toggleSeleccionBorrador(idProducto) {
     setSeleccionBorradores(prev =>
       prev.includes(idProducto) ? prev.filter(x => x !== idProducto) : [...prev, idProducto]
     );
   }
 
+  /**
+   * Selecciona en lote un subconjunto rápido de borradores filtrados (`ninguno`, `todos_filtrados`,
+   * `con_foto` o `listos` con fotografía y stock PEPS mayor a 0).
+   *
+   * @param {'ninguno'|'todos_filtrados'|'con_foto'|'listos'} tipo Criterio de selección masiva.
+   * @returns {void}
+   */
   function seleccionarGrupoBorradores(tipo) {
     if (tipo === 'ninguno') {
       setSeleccionBorradores([]);
@@ -825,6 +1009,13 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Publica uno o varios productos desde la bandeja de Borradores hacia la Tienda en Línea
+   * cambiando `publicado_web = true` en `tbl_productos` y registrando el evento `VISIBILIDAD_WEB`.
+   *
+   * @param {Array<object>} listaProductos Productos a publicar.
+   * @returns {Promise<void>}
+   */
   async function publicarBorradores(listaProductos) {
     if (!listaProductos || listaProductos.length === 0) return;
 
@@ -874,6 +1065,12 @@ export default function CatalogoAdminPage() {
     cargarDatos();
   }
 
+  /**
+   * Elimina físicamente de `tbl_productos` los borradores seleccionados (`publicado_web = false`)
+   * que aún no poseen historial referenciado en almacén o pedidos, auditando la eliminación.
+   *
+   * @returns {Promise<void>}
+   */
   async function eliminarBorradoresSeleccionados() {
     if (seleccionBorradores.length === 0) return;
 
@@ -915,6 +1112,14 @@ export default function CatalogoAdminPage() {
     cargarDatos();
   }
 
+  /**
+   * Sube una fotografía rápida directamente sobre una tarjeta de borrador (clic o drag & drop),
+   * actualiza `imagen_url` en `tbl_productos` y refleja el cambio de manera optimista en el estado local.
+   *
+   * @param {File} archivo Archivo de imagen seleccionado o soltado.
+   * @param {object} prod Borrador objetivo.
+   * @returns {Promise<void>}
+   */
   async function subirFotoRapidaBorrador(archivo, prod) {
     if (!archivo || !prod) return;
     setSubiendoFotoId(prod.id_producto);
@@ -984,6 +1189,14 @@ export default function CatalogoAdminPage() {
 
   const productosObjetivo = obtenerProductosObjetivoDescuento();
 
+  /**
+   * Aplica o revierte (`porcentajeExplicito = 0`) un descuento masivo sobre los productos
+   * publicados objetivo (por categoría, marca, temporada, filtro actual o catálogo completo),
+   * programando expiración automática a las `23:59:59` (Puebla) y registrando auditoría.
+   *
+   * @param {number|null} [porcentajeExplicito=null] Porcentaje forzado (ej. `0` para restaurar) o `null` para usar el formulario.
+   * @returns {Promise<void>}
+   */
   async function ejecutarDescuentoMasivo(porcentajeExplicito = null) {
     const pct = porcentajeExplicito !== null
       ? Number(porcentajeExplicito)
@@ -1063,6 +1276,12 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Preconfigura el panel de descuentos masivos apuntando a una categoría específica y lo despliega.
+   *
+   * @param {number|string} idCat Identificador de la categoría objetivo.
+   * @returns {void}
+   */
   function abrirDescuentoParaCategoria(idCat) {
     setDescMasivo(prev => ({
       ...prev,
@@ -1075,6 +1294,14 @@ export default function CatalogoAdminPage() {
   }
 
   /* ─────────── GUARDAR / BAJA / REACTIVAR / CREAR PRODUCTO ─────────── */
+  /**
+   * Persiste las ediciones de un producto desde el inspector lateral, calcula automáticamente
+   * `precio_mayoreo_5_mas` (−5%), detecta campo por campo las diferencias contra el estado original
+   * y registra un diff auditable en `tbl_bitacora_auditoria`.
+   *
+   * @param {object} prod Estado editado del producto en el inspector.
+   * @returns {Promise<void>}
+   */
   async function guardarCambiosProducto(prod) {
     setGuardandoDetalle(true);
     const original = productos.find(item => item.id_producto === prod.id_producto) || {};
@@ -1218,6 +1445,13 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Ejecuta la baja lógica de un producto (`activo = false`) guardando motivo, comentario,
+   * fecha y responsable para ocultarlo de la tienda sin destruir su historial comercial o PEPS.
+   *
+   * @param {object} prod Producto a archivar.
+   * @returns {Promise<void>}
+   */
   async function confirmarBajaProducto(prod) {
     if (!datosBaja.motivo) {
       notificarError('Motivo requerido', 'Selecciona un motivo para dar de baja el producto.');
@@ -1260,6 +1494,14 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Reactiva un producto dado de baja (`activo = true`), limpiando los metadatos de archivo
+   * y devolviéndolo a Tienda Web o Borradores según su bandera `publicado_web`.
+   *
+   * @param {object} prod Producto archivado a reactivar.
+   * @param {boolean} [desdeDrawer=false] Si es `true`, cierra el inspector lateral al terminar.
+   * @returns {Promise<void>}
+   */
   async function reactivarProducto(prod, desdeDrawer = false) {
     const ahoraIso = new Date().toISOString();
 
@@ -1307,6 +1549,14 @@ export default function CatalogoAdminPage() {
       reader.readAsDataURL(file);
     });
 
+  /**
+   * Sube una imagen al bucket público `multimedia-candy` de Supabase Storage; si el upload falla
+   * (por permisos o conectividad), utiliza Data URL como respaldo para no interrumpir la captura.
+   *
+   * @param {File} archivo Archivo de imagen a almacenar.
+   * @param {string} [carpeta='productos'] Subcarpeta destino dentro del bucket (`productos` o `banners`).
+   * @returns {Promise<string>} URL pública en Storage o Data URL de respaldo.
+   */
   async function subirArchivoStorageConRespaldo(archivo, carpeta = 'productos') {
     const ext = archivo.name.split('.').pop();
     const nombreArchivo = `${carpeta}/media_${Date.now()}.${ext}`;
@@ -1322,6 +1572,14 @@ export default function CatalogoAdminPage() {
     return await archivoADataUrl(archivo);
   }
 
+  /**
+   * Procesa y asigna la fotografía recién cargada ya sea al producto abierto en el inspector
+   * o al formulario de alta de nuevo producto.
+   *
+   * @param {File} archivo Imagen seleccionada.
+   * @param {boolean} [esInspector=false] `true` si se invoca desde el inspector lateral.
+   * @returns {Promise<void>}
+   */
   async function subirFotoProducto(archivo, esInspector = false) {
     if (!archivo) return;
 
@@ -1339,6 +1597,13 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Registra un nuevo SKU en `tbl_productos` (por defecto en Borradores o publicado en web),
+   * calcula su precio de mayoreo (−5%), programa vigencia de descuento si aplica y audita `ALTA_PRODUCTO`.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de alta.
+   * @returns {Promise<void>}
+   */
   async function crearProducto(e) {
     e.preventDefault();
     const precioUnit = Number(nuevoProd.precio_unitario);
@@ -1417,6 +1682,14 @@ export default function CatalogoAdminPage() {
   }
 
   /* ─────────── BANNERS ─────────── */
+  /**
+   * Crea una vista previa local inmediata (`URL.createObjectURL`) al seleccionar una imagen de fondo
+   * para un banner nuevo o existente y enfoca el simulador superior de portada.
+   *
+   * @param {File} archivo Imagen de fondo seleccionada.
+   * @param {number|null} [idPromocion=null] ID del banner en edición o `null` si es un banner nuevo.
+   * @returns {void}
+   */
   function seleccionarFondoBannerLocal(archivo, idPromocion = null) {
     if (!archivo) return;
 
@@ -1435,6 +1708,13 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Publica un nuevo banner promocional en `tbl_promociones_banners`, sube su imagen de fondo
+   * (si se adjuntó), fija expiración a las `23:59:59` (`RN_S04`) y registra `EDICION_BANNER` en bitácora.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de nuevo banner.
+   * @returns {Promise<void>}
+   */
   async function crearBanner(e) {
     e.preventDefault();
     setSubiendoBanner(true);
@@ -1508,6 +1788,13 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Actualiza los datos, imagen de fondo, destino, temporada y vigencia de un banner existente
+   * en `tbl_promociones_banners` y registra el cambio en `tbl_bitacora_auditoria`.
+   *
+   * @param {object} ban Registro editado del banner.
+   * @returns {Promise<void>}
+   */
   async function actualizarBanner(ban) {
     setSubiendoBanner(true);
     try {
@@ -1567,6 +1854,12 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Elimina permanentemente un banner de `tbl_promociones_banners` y deja registro `ELIMINACION_BANNER`.
+   *
+   * @param {object} ban Registro del banner a eliminar.
+   * @returns {Promise<void>}
+   */
   async function eliminarBanner(ban) {
     setEliminandoBannerId(ban.id_promocion);
     try {
@@ -1598,6 +1891,13 @@ export default function CatalogoAdminPage() {
     }
   }
 
+  /**
+   * Quita la imagen personalizada de un banner y restablece su degradado corporativo original
+   * conservando su destino de navegación.
+   *
+   * @param {object} ban Registro del banner a restaurar.
+   * @returns {Promise<void>}
+   */
   async function restaurarColorOriginalBanner(ban) {
     setPreviewsBannersEdit(prev => {
       const copia = { ...prev };
@@ -1673,6 +1973,12 @@ export default function CatalogoAdminPage() {
     }
   ];
 
+  /**
+   * Renderiza los badges de temporadas vinculadas a un producto si pertenece a alguna campaña.
+   *
+   * @param {object} prod Registro de `tbl_productos`.
+   * @returns {JSX.Element|null} Fragmento con insignias de temporada o `null`.
+   */
   function renderBadgesTemporadas(prod) {
     const temps = normalizarTemporadasArray(prod.temporadas);
     if (!temps.length) return null;
@@ -1692,6 +1998,12 @@ export default function CatalogoAdminPage() {
   }
 
   /* ─────────── RENDER DE TARJETAS DE PRODUCTOS PUBLICADOS ─────────── */
+  /**
+   * Renderiza una fila-tarjeta compacta de producto para el modo Directorio por Categorías.
+   *
+   * @param {object} p Registro de `tbl_productos`.
+   * @returns {JSX.Element} Tarjeta clicable que abre el inspector lateral.
+   */
   function renderTarjetaProductoCompacta(p) {
     const vig = evaluarVigenciaDescuento(p);
     const precioBase = Number(p.precio_unitario || 0);
@@ -1774,6 +2086,12 @@ export default function CatalogoAdminPage() {
     );
   }
 
+  /**
+   * Renderiza una tarjeta detallada de SKU para el modo de vista en Cuadrícula.
+   *
+   * @param {object} p Registro de `tbl_productos`.
+   * @returns {JSX.Element} Tarjeta completa con precios base/mayoreo, oferta y stock.
+   */
   function renderTarjetaCuadricula(p) {
     const vig = evaluarVigenciaDescuento(p);
     const precioBase = Number(p.precio_unitario || 0);
@@ -1874,6 +2192,18 @@ export default function CatalogoAdminPage() {
     );
   }
 
+  /**
+   * Renderiza el control reutilizable de paginación (selector 24/48/96 y navegación de páginas)
+   * compartido entre las pestañas de Productos Publicados y Borradores.
+   *
+   * @param {number} totalItems Total de elementos filtrados.
+   * @param {number} pagActual Página activa (base 1).
+   * @param {number} totalPags Cantidad total de páginas.
+   * @param {number} itemsPorPag Elementos mostrados por página.
+   * @param {Function} setPag Setter de página actual.
+   * @param {Function} setItemsPorPag Setter de tamaño de página.
+   * @returns {JSX.Element|null} Barra de paginación o `null` si todo cabe en una página.
+   */
   function renderPaginacionGenerica(totalItems, pagActual, totalPags, itemsPorPag, setPag, setItemsPorPag) {
     if (totalItems <= itemsPorPag) return null;
     const inicio = (pagActual - 1) * itemsPorPag;

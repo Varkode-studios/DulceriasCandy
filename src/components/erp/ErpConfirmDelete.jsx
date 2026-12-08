@@ -1,7 +1,32 @@
 'use client';
 
+/**
+ * @module src/components/erp/ErpConfirmDelete
+ * @description Control inline de confirmación en dos pasos para acciones destructivas en SIGE Candy.
+ *
+ * Sustituye los cuadros nativos `window.confirm()` por una píldora animada con temporizador
+ * visual, cierre automático tras inactividad, cancelación con tecla `Escape` o clic externo
+ * y nota flotante opcional para advertencias contextuales (ej. eliminación en cascada o baja lógica).
+ *
+ * No consume tablas de Supabase directamente; delega la ejecución al callback `onConfirm`.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 
+/**
+ * Botón destructivo con confirmación inline desplegable y cuenta regresiva visual.
+ *
+ * @param {object} props - Propiedades de configuración del control.
+ * @param {string} [props.etiqueta='Eliminar'] - Texto del botón disparador inicial.
+ * @param {string} [props.textoConfirmar='Sí, eliminar'] - Texto del botón de confirmación definitiva.
+ * @param {string} [props.pregunta='¿Eliminar?'] - Pregunta corta mostrada dentro de la píldora de confirmación.
+ * @param {string} [props.nota=''] - Nota informativa opcional mostrada en un globo inferior al abrir la confirmación.
+ * @param {number} [props.duracionMs=6000] - Tiempo en milisegundos antes del cierre automático (`<= 0` lo desactiva).
+ * @param {boolean} [props.cargando=false] - Bloquea controles, pausa el cierre automático y muestra estado "Eliminando...".
+ * @param {boolean} [props.disabled=false] - Deshabilita el botón disparador inicial.
+ * @param {() => (void|Promise<void>)} [props.onConfirm] - Callback síncrono o asíncrono ejecutado al confirmar.
+ * @returns {JSX.Element} Contenedor inline con botón disparador o píldora de confirmación activa.
+ */
 export default function ErpConfirmDelete({
   etiqueta = 'Eliminar',
   textoConfirmar = 'Sí, eliminar',
@@ -17,6 +42,13 @@ export default function ErpConfirmDelete({
   const timerAutoRef = useRef(null);
   const timerCloseRef = useRef(null);
 
+  /**
+   * Inicia la transición de salida (`closing`) y vuelve a `idle` tras 190 ms.
+   * Por qué: mantiene montada la píldora el tiempo exacto que dura la animación CSS `erpDelOut`
+   * para evitar un corte brusco al desaparecer.
+   *
+   * @returns {void}
+   */
   function cerrarConAnimacion() {
     clearTimeout(timerAutoRef.current);
     setEstado(prev => {
@@ -29,13 +61,19 @@ export default function ErpConfirmDelete({
     });
   }
 
+  /**
+   * Expande la píldora de confirmación si el control está habilitado e inactivo.
+   *
+   * @returns {void}
+   */
   function abrirConfirmacion() {
     if (disabled || cargando) return;
     clearTimeout(timerCloseRef.current);
     setEstado('open');
   }
 
-  // Cierre automático si pasan los segundos sin confirmar, clic fuera o tecla Escape
+  // Cierre automático si pasan los segundos sin confirmar, clic fuera o tecla Escape.
+  // Por qué: mientras `cargando` es true se omiten los cierres para no interrumpir la petición en curso.
   useEffect(() => {
     if (estado !== 'open') return;
 
@@ -65,6 +103,7 @@ export default function ErpConfirmDelete({
     };
   }, [estado, cargando, duracionMs]);
 
+  // Limpia ambos temporizadores si el componente se desmonta durante una animación o cuenta regresiva.
   useEffect(() => {
     return () => {
       clearTimeout(timerAutoRef.current);
@@ -72,6 +111,11 @@ export default function ErpConfirmDelete({
     };
   }, []);
 
+  /**
+   * Ejecuta el callback `onConfirm` deteniendo el autocierre y restablece el control a `idle` al terminar.
+   *
+   * @returns {Promise<void>}
+   */
   async function manejarConfirmar() {
     if (cargando) return;
     clearTimeout(timerAutoRef.current);

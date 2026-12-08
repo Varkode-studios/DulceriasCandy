@@ -1,5 +1,27 @@
-// Ruta: src/app/(erp)/usuarios-admin/page.jsx
 'use client';
+
+/**
+ * @module src/app/(erp)/usuarios-admin/page.jsx
+ * @description Módulo de administración de usuarios internos y control de acceso por roles
+ * (RBAC) de SIGE Candy (`RN_S01`).
+ *
+ * Separación estricta de cuentas y seguridad:
+ * - Gestiona **únicamente** al personal interno almacenado en `tbl_perfiles_usuarios`
+ *   con los 4 roles válidos (`admin`, `almacen_2norte`, `asesor_crm`, `cajero_sucursal`).
+ *   Los compradores de la tienda en línea se administran por separado en `/clientes-admin` (`tbl_clientes`).
+ * - Acceso exclusivo para el rol `admin`: en cliente redirige a `/dashboard` a otros roles y
+ *   todas las operaciones sensibles pasan por el API Route privilegiado `/api/admin/usuarios`.
+ *
+ * Operaciones soportadas vía `/api/admin/usuarios`:
+ * - `GET`: listado enriquecido con estado de verificación de correo (`auth.users`), sucursales
+ *   (`tbl_sucursales_pickup`) e ID del administrador en sesión.
+ * - `POST`: alta de colaborador con envío automático de correo de invitación/activación.
+ * - `PATCH` (`accion: 'editar'`): actualización de datos, rol, sucursal y cambio seguro de
+ *   correo con confirmación por enlace (sincronizado mediante trigger `trg_sync_email_perfil_usuario`).
+ * - `PATCH` (`accion: 'cambiar_estatus'`): baja lógica con motivo y bloqueo `ban_duration` en
+ *   Supabase Auth o reactivación conservando historial de auditoría.
+ * - `PATCH` (`accion: 'reenviar_verificacion'`): reenvío de activación o confirmación de correo.
+ */
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -7,6 +29,12 @@ import { createClient } from '@/lib/supabase/client';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 
+/* ─────────── CATÁLOGO DE ROLES RBAC Y CONSTANTES ─────────── */
+
+/**
+ * Definición oficial de los 4 roles internos autorizados en SIGE Candy (`RN_S01`)
+ * junto con su código corto y estilos de insignia.
+ */
 const ROLES_SIGE = [
   {
     value: 'admin',
@@ -55,6 +83,15 @@ const FORM_INICIAL = {
   sucursal_asignada: '',
 };
 
+/* ─────────── COMPONENTE PRINCIPAL DE GESTIÓN DE USUARIOS ─────────── */
+
+/**
+ * Pantalla de gestión RBAC de personal interno de SIGE Candy (exclusiva para `admin`).
+ * Incluye KPIs de personal, filtros por búsqueda/rol/estatus, directorio con estado de
+ * verificación de correo y modales de alta/edición y baja lógica/reactivación.
+ *
+ * @returns {JSX.Element} Interfaz administrativa de usuarios internos.
+ */
 export default function UsuariosAdminPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
@@ -84,6 +121,15 @@ export default function UsuariosAdminPage() {
   const [procesandoEstatus, setProcesandoEstatus] = useState(false);
   const [reenviandoId, setReenviandoId] = useState(null);
 
+  /* ─────────── AUTENTICACIÓN DE PETICIONES Y CARGA DE DATOS ─────────── */
+
+  /**
+   * Construye los encabezados de autorización para consumir `/api/admin/usuarios`.
+   * Prioriza el token Bearer de Supabase Auth y, en sesiones de demostración local
+   * sin JWT de Auth, envía el encabezado `x-erp-demo-admin`.
+   *
+   * @returns {Promise<Record<string, string>|null>} Encabezados de autenticación o `null` si no hay sesión.
+   */
   async function obtenerHeadersAuth() {
     const {
       data: { session },
@@ -105,6 +151,12 @@ export default function UsuariosAdminPage() {
     return null;
   }
 
+  /**
+   * Obtiene el directorio de colaboradores internos, sucursales activas y el identificador
+   * del administrador actual desde `GET /api/admin/usuarios`.
+   *
+   * @returns {Promise<void>}
+   */
   async function cargarDatos() {
     setCargando(true);
     setErrorGeneral('');
@@ -155,6 +207,8 @@ export default function UsuariosAdminPage() {
 
     cargarDatos();
   }, []);
+
+  /* ─────────── OPCIONES DE SELECTORES, FILTRADO Y KPIs ─────────── */
 
   // Opciones para ErpSelect
   const opcionesFiltroRol = useMemo(() => {
@@ -255,6 +309,13 @@ export default function UsuariosAdminPage() {
     return { total, activos, pendientes, inactivos };
   }, [usuarios]);
 
+  /* ─────────── MANEJADORES DE MODALES Y OPERACIONES CRUD ─────────── */
+
+  /**
+   * Abre el modal en modo creación reiniciando el formulario a sus valores predeterminados.
+   *
+   * @returns {void}
+   */
   function abrirModalCrear() {
     setModoEdicion(false);
     setForm(FORM_INICIAL);
@@ -262,6 +323,13 @@ export default function UsuariosAdminPage() {
     setModalAbierto(true);
   }
 
+  /**
+   * Abre el modal en modo edición precargando los datos actuales del colaborador seleccionado.
+   * Conserva `email_original` para alertar si el administrador cambia el correo electrónico.
+   *
+   * @param {object} u Registro del colaborador proveniente de `/api/admin/usuarios`.
+   * @returns {void}
+   */
   function abrirModalEditar(u) {
     setModoEdicion(true);
     setForm({
@@ -277,6 +345,13 @@ export default function UsuariosAdminPage() {
     setModalAbierto(true);
   }
 
+  /**
+   * Actualiza el rol seleccionado en el modal y preasigna automáticamente `Sucursal 2 Norte`
+   * cuando se elige `almacen_2norte` sin una sucursal previa.
+   *
+   * @param {string} nuevoRol Clave del rol RBAC elegido.
+   * @returns {void}
+   */
   function manejarCambioRol(nuevoRol) {
     const sucursal2Norte =
       nombresSucursales.find(s => s.toLowerCase().includes('2 norte')) ||
@@ -292,6 +367,13 @@ export default function UsuariosAdminPage() {
     }));
   }
 
+  /**
+   * Envía el formulario del modal hacia `/api/admin/usuarios` usando `POST` (alta con invitación)
+   * o `PATCH` (`accion: 'editar'`), recarga el directorio al concluir y muestra retroalimentación.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario.
+   * @returns {Promise<void>}
+   */
   async function manejarSubmit(e) {
     e.preventDefault();
     setErrorForm('');
@@ -358,6 +440,13 @@ export default function UsuariosAdminPage() {
     }
   }
 
+  /**
+   * Ejecuta la baja lógica (con bloqueo en Supabase Auth y motivo opcional) o la reactivación
+   * del colaborador seleccionado vía `PATCH /api/admin/usuarios` (`accion: 'cambiar_estatus'`).
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de confirmación del modal.
+   * @returns {Promise<void>}
+   */
   async function confirmarCambioEstatus(e) {
     e.preventDefault();
     if (!usuarioBaja) return;
@@ -402,6 +491,13 @@ export default function UsuariosAdminPage() {
     }
   }
 
+  /**
+   * Solicita el reenvío del correo de activación o confirmación de cambio de correo
+   * mediante `PATCH /api/admin/usuarios` (`accion: 'reenviar_verificacion'`).
+   *
+   * @param {object} u Colaborador al que se le reenviará el enlace de verificación.
+   * @returns {Promise<void>}
+   */
   async function reenviarVerificacion(u) {
     setReenviandoId(u.id_usuario);
     setErrorGeneral('');
@@ -436,6 +532,12 @@ export default function UsuariosAdminPage() {
     }
   }
 
+  /**
+   * Devuelve los metadatos visuales (etiqueta y colores) asociados a un rol RBAC.
+   *
+   * @param {string} rol Clave del rol (`admin`, `almacen_2norte`, `asesor_crm`, `cajero_sucursal`).
+   * @returns {{ label: string, bg: string, color: string }} Configuración de estilo del rol.
+   */
   function obtenerInfoRol(rol) {
     return (
       ROLES_SIGE.find(r => r.value === rol) || {
@@ -446,6 +548,12 @@ export default function UsuariosAdminPage() {
     );
   }
 
+  /**
+   * Formatea una fecha ISO al formato legible en español de México (`DD mmm AAAA`).
+   *
+   * @param {string|null|undefined} fechaIso Fecha en formato ISO 8601.
+   * @returns {string} Fecha formateada o guion largo si está vacía.
+   */
   function formatearFecha(fechaIso) {
     if (!fechaIso) return '—';
     return new Date(fechaIso).toLocaleDateString('es-MX', {

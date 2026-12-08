@@ -1,5 +1,29 @@
-// Ruta: src/lib/erp/exportarMetricasPdf.js
+/**
+ * @module src/lib/erp/exportarMetricasPdf
+ * @description Generador de informes ejecutivos imprimibles a PDF para el tablero de Métricas
+ * de **SIGE Candy**.
+ *
+ * Cómo funciona:
+ * - Construye un documento HTML autocontenido optimizado para `@page` tamaño carta vertical,
+ *   con estilos inline exactos (`print-color-adjust: exact`), tablas ejecutivas, embudo de
+ *   conversión y gráficas vectoriales SVG nativas de distribución horaria (tráfico web y operación
+ *   interna con corte de las 16:30 resaltado).
+ * - Inyecta el HTML en un `<iframe>` oculto dentro del DOM actual y dispara `contentWindow.print()`,
+ *   evitando bloqueadores de ventanas emergentes (`window.open`) y dependencias pesadas de PDF.
+ * - Retira automáticamente el `<iframe>` 60 segundos después de abrir el diálogo de impresión.
+ */
 
+/* ============================================================================
+ * 1. UTILIDADES DE ESCAPE, MONEDA Y GRÁFICA SVG
+ * ========================================================================== */
+
+/**
+ * Escapa caracteres HTML reservados para prevenir XSS al interpolar nombres de productos,
+ * clientes, temporadas o términos buscados dentro del documento imprimible.
+ *
+ * @param {unknown} t - Valor a sanear.
+ * @returns {string} Cadena segura para HTML.
+ */
 function esc(t) {
   return String(t ?? '').replace(/[&<>"']/g, c => ({
     '&': '&amp;',
@@ -10,6 +34,12 @@ function esc(t) {
   })[c]);
 }
 
+/**
+ * Formatea una cifra numérica en pesos mexicanos (`$1,234.56`).
+ *
+ * @param {number|string|null|undefined} n - Monto en MXN.
+ * @returns {string} Cadena formateada en moneda mexicana.
+ */
 function dineroMX(n) {
   return '$' + Number(n || 0).toLocaleString('es-MX', {
     minimumFractionDigits: 2,
@@ -17,6 +47,15 @@ function dineroMX(n) {
   });
 }
 
+/**
+ * Genera una gráfica de barras SVG ligera para mostrar actividad por hora del día.
+ * Resalta en Rosa Candy (`#EC008C`) las barras marcadas con `destacada: true`
+ * (hora pico en tienda web o franja del corte operativo 16:30 en SIGE Candy).
+ *
+ * @param {Array<{ etiqueta: string, total: number, destacada?: boolean }>} [horasLista=[]] - Serie de franjas horarias.
+ * @param {number} [maxHora=1] - Valor máximo de la serie para normalizar la altura de barras.
+ * @returns {string} Marcado `<svg>` embebible directamente en el informe HTML.
+ */
 function construirSvgHorarios(horasLista = [], maxHora = 1) {
   const ancho = 540;
   const alto = 132;
@@ -56,6 +95,25 @@ function construirSvgHorarios(horasLista = [], maxHora = 1) {
   `;
 }
 
+/* ============================================================================
+ * 2. GENERADOR E IMPRESOR DEL INFORME EJECUTIVO PDF
+ * ========================================================================== */
+
+/**
+ * Arma el informe ejecutivo de 2 páginas (desempeño comercial/web + clientes/operación SIGE Candy)
+ * y abre el diálogo de impresión/guardado a PDF del navegador mediante un `<iframe>` oculto.
+ *
+ * @param {Object} opciones - Datos consolidados del tablero de métricas.
+ * @param {string} [opciones.periodoTexto=''] - Descripción legible del periodo analizado.
+ * @param {string} [opciones.responsable='Administrador'] - Colaborador que emite el reporte.
+ * @param {Object|null} [opciones.temporadaActiva=null] - Temporada seleccionada, si aplica.
+ * @param {Object|null} [opciones.metricasTemporada=null] - Indicadores específicos de la temporada activa.
+ * @param {Object} opciones.metricasWeb - Agregados de tráfico, embudo, catálogo, búsquedas y sucursales.
+ * @param {Object} opciones.analiticaClientes - Base de clientes y ranking de mayores compradores.
+ * @param {Object} opciones.analiticaErp - Cumplimiento de entregas, actividad por colaborador y horarios operativos.
+ * @param {Object} [opciones.variaciones={}] - Variaciones porcentuales comparativas (ej. `variaciones.ventas`).
+ * @returns {void}
+ */
 export function exportarMetricasPdf({
   periodoTexto = '',
   responsable = 'Administrador',
@@ -713,6 +771,8 @@ export function exportarMetricasPdf({
 </body>
 </html>`;
 
+  // Por qué: un iframe oculto evita que el navegador bloquee ventanas emergentes (popups)
+  // y mantiene el estado de la vista de Métricas intacto mientras el usuario guarda el PDF.
   const idIframe = 'sige-pdf-print-frame';
   const previo = document.getElementById(idIframe);
   if (previo) previo.remove();
@@ -733,6 +793,8 @@ export function exportarMetricasPdf({
   doc.write(html);
   doc.close();
 
+  // Por qué: espera breve (450 ms) para que cargue el logotipo y se apliquen estilos antes de imprimir;
+  // la remoción diferida (60 s) evita desmontar el iframe mientras el diálogo de impresión sigue abierto.
   setTimeout(() => {
     try {
       iframe.contentWindow.focus();

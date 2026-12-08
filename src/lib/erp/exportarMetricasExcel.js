@@ -1,5 +1,23 @@
-// Ruta: src/lib/erp/exportarMetricasExcel.js
+/**
+ * @module src/lib/erp/exportarMetricasExcel
+ * @description Generador de reportes ejecutivos en formato Excel (`.xlsx`) para el tablero
+ * de Métricas y Analítica de **SIGE Candy**.
+ *
+ * Cómo funciona:
+ * - Importa `exceljs` de forma dinámica (`await import('exceljs')`) solo al pulsar "Exportar",
+ *   evitando penalizar el bundle inicial del panel administrativo.
+ * - Soporta 5 modos de exportación (`'completo'`, `'temporada'`, `'web'`, `'clientes'`, `'erp'`),
+ *   construyendo hasta 5 hojas con identidad visual corporativa (paleta Uva/Rosa/Amarillo/Verde),
+ *   tarjetas de KPIs, tablas con autofiltro, encabezados congelados, fórmulas nativas `SUM(...)`
+ *   y alertas condicionales para productos agotados (`stock <= 0`).
+ * - Descarga el archivo directamente en el navegador mediante `Blob` y `URL.createObjectURL`.
+ */
 
+/* ============================================================================
+ * 1. PALETA CORPORATIVA Y UTILIDADES DE HOJA EXCEL
+ * ========================================================================== */
+
+/** Paleta corporativa de Dulcerías Candy en formato ARGB requerido por ExcelJS. */
 const COLORES = {
   uva: 'FF3C1053',
   uvaOscuro: 'FF260936',
@@ -16,6 +34,12 @@ const COLORES = {
   alertaTexto: 'FFC8320A'
 };
 
+/**
+ * Convierte un índice numérico de columna (1-based) en su letra de referencia de Excel (ej. `1 -> 'A'`, `27 -> 'AA'`).
+ *
+ * @param {number} n - Número de columna comenzando en 1.
+ * @returns {string} Letra(s) de columna estilo A1.
+ */
 function letraCol(n) {
   let s = '';
   let num = n;
@@ -27,6 +51,12 @@ function letraCol(n) {
   return s;
 }
 
+/**
+ * Sanitiza un nombre de pestaña para cumplir las restricciones de Excel (sin `: \ / ? * [ ]` y máx. 31 caracteres).
+ *
+ * @param {string} texto - Nombre propuesto para la hoja.
+ * @returns {string} Nombre de hoja válido para ExcelJS.
+ */
 function nombreHojaSeguro(texto) {
   return String(texto || 'Reporte')
     .replace(/[:\\/?*[\]]/g, '')
@@ -34,6 +64,13 @@ function nombreHojaSeguro(texto) {
     .slice(0, 31);
 }
 
+/**
+ * Dispara la descarga local del buffer `.xlsx` en el navegador y libera la Object URL tras 1.5 s.
+ *
+ * @param {ArrayBuffer|Uint8Array} buffer - Contenido binario generado por `wb.xlsx.writeBuffer()`.
+ * @param {string} nombreArchivo - Nombre sugerido del archivo con extensión `.xlsx`.
+ * @returns {void}
+ */
 function descargarBlob(buffer, nombreArchivo) {
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -48,6 +85,22 @@ function descargarBlob(buffer, nombreArchivo) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+/* ============================================================================
+ * 2. CONSTRUCTORES VISUALES (ENCABEZADO, KPIS Y TABLAS)
+ * ========================================================================== */
+
+/**
+ * Dibuja el cintillo superior corporativo de 3 filas (marca, título del reporte y metadatos de periodo)
+ * combinado a lo ancho de todas las columnas de la hoja.
+ *
+ * @param {import('exceljs').Worksheet} ws - Hoja de trabajo destino.
+ * @param {Object} opciones - Textos y ancho de encabezado.
+ * @param {string} opciones.titulo - Título principal del informe.
+ * @param {string} opciones.subtitulo - Periodo o vigencia de temporada.
+ * @param {string} opciones.metaLinea - Fecha de emisión y responsable.
+ * @param {number} opciones.totalCols - Número de columnas a combinar (mínimo 4).
+ * @returns {number} Número de la siguiente fila libre disponible (`5`).
+ */
 function pintarEncabezadoCorporativo(ws, { titulo, subtitulo, metaLinea, totalCols }) {
   const ultCol = letraCol(Math.max(totalCols, 4));
 
@@ -80,6 +133,14 @@ function pintarEncabezadoCorporativo(ws, { titulo, subtitulo, metaLinea, totalCo
   return 5;
 }
 
+/**
+ * Pinta una tira horizontal de tarjetas KPI (fila de etiqueta + fila de valor destacado) en la hoja.
+ *
+ * @param {import('exceljs').Worksheet} ws - Hoja de trabajo destino.
+ * @param {number} filaInicio - Fila donde inicia el bloque de KPIs.
+ * @param {Array<{ etiqueta: string, valor: number|string, numFmt?: string, color?: string, acento?: string }>} [kpis=[]] - Indicadores a renderizar.
+ * @returns {number} Número de la siguiente fila disponible tras dejar un renglón separador.
+ */
 function pintarBloqueKpis(ws, filaInicio, kpis = []) {
   if (!kpis.length) return filaInicio;
 
@@ -118,6 +179,18 @@ function pintarBloqueKpis(ws, filaInicio, kpis = []) {
   return filaInicio + 3;
 }
 
+/**
+ * Renderiza una tabla profesional con zebra striping, formato numérico, alerta visual de ceros,
+ * fila opcional de totales con fórmulas `SUM(...)`, autofiltro, ajuste de anchos y congelamiento del encabezado.
+ *
+ * @param {import('exceljs').Worksheet} ws - Hoja de trabajo destino.
+ * @param {Object} opciones - Definición de la tabla.
+ * @param {number} opciones.filaHeader - Índice de fila para los encabezados de columna.
+ * @param {Array<Object>} opciones.columnas - Descriptores de columna (`header`, `key`, `align`, `numFmt`, `total`, `alertaCero`, `bold`, `minWidth`, `maxWidth`).
+ * @param {Array<Object>} opciones.filas - Registros tabulares a pintar.
+ * @param {boolean} [opciones.incluirTotales=true] - Si es `true` y alguna columna tiene `total: 'sum'`, agrega fila de totales con fórmula nativa.
+ * @returns {number} Índice de la siguiente fila libre tras terminar la tabla.
+ */
 function pintarTablaProfesional(ws, { filaHeader, columnas, filas, incluirTotales = true }) {
   const rowHead = ws.getRow(filaHeader);
   rowHead.height = 26;
@@ -239,6 +312,26 @@ function pintarTablaProfesional(ws, { filaHeader, columnas, filas, incluirTotale
   return filaCursor;
 }
 
+/* ============================================================================
+ * 3. EXPORTADOR PRINCIPAL DE MÉTRICAS A EXCEL (.XLSX)
+ * ========================================================================== */
+
+/**
+ * Genera y descarga el libro Excel de métricas de SIGE Candy según el modo seleccionado
+ * (`'web'`, `'clientes'`, `'erp'`, `'temporada'` o `'completo'`).
+ *
+ * @param {Object} opciones - Conjuntos de analítica ya calculados por el tablero de métricas.
+ * @param {'web'|'clientes'|'erp'|'temporada'|'completo'} [opciones.modo='completo'] - Alcance de hojas a incluir en el libro.
+ * @param {string} [opciones.periodoTexto=''] - Etiqueta legible del rango de fechas filtrado.
+ * @param {string} [opciones.responsable='Administrador'] - Nombre del colaborador que genera el archivo.
+ * @param {Object|null} [opciones.temporadaActiva=null] - Datos de temporada de `tbl_temporadas` si el análisis es estacional.
+ * @param {Object} opciones.metricasWeb - Agregados de tráfico, embudo, productos y búsquedas sin resultado.
+ * @param {Object} opciones.analiticaClientes - Indicadores y directorio de compradores web.
+ * @param {Array<Object>} [opciones.clientesFiltrados=[]] - Subconjunto filtrado cuando `modo === 'clientes'`.
+ * @param {Object} opciones.analiticaErp - Indicadores operativos y productividad del equipo interno en SIGE Candy.
+ * @param {Object|null} [opciones.metricasTemporada=null] - Sell-through, participación y avance contra meta de la temporada activa.
+ * @returns {Promise<void>} Se resuelve al disparar la descarga del archivo `.xlsx`.
+ */
 export async function exportarMetricasExcel({
   modo = 'completo', // 'web' | 'clientes' | 'erp' | 'temporada' | 'completo'
   periodoTexto = '',

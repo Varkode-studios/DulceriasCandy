@@ -1,9 +1,26 @@
 'use client';
 
+/**
+ * @module src/components/erp/ErpToastHost
+ * @description Anfitrión global de notificaciones flotantes (toasts) para el panel SIGE Candy.
+ *
+ * Se monta una sola vez en el layout del Back-Office (`src/app/(erp)/layout.jsx`) y escucha el
+ * `CustomEvent` global `EVENTO_TOAST_ERP` (`'sige-candy:toast'`) emitido desde
+ * `src/lib/erp/notificaciones.js` (`notificarErp`, `notificarExito`, `notificarInfo`,
+ * `notificarAlerta`, `notificarError`).
+ *
+ * Se renderiza en `document.body` vía `createPortal` con un máximo de 3 notificaciones simultáneas,
+ * barra de progreso animada y nota descriptiva secundaria opcional.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { EVENTO_TOAST_ERP } from '@/lib/erp/notificaciones';
 
+/**
+ * Paleta de variables CSS por severidad (`exito`, `info`, `alerta`, `error`) para cada píldora toast.
+ * @type {Record<'exito'|'info'|'alerta'|'error', { pillBg: string, pillBorde: string, pillSombra: string, textoColor: string, icoColor: string, progreso: string }>}
+ */
 const ESTILOS_TIPO = {
   exito: {
     pillBg: '#FFFFFF',
@@ -39,6 +56,13 @@ const ESTILOS_TIPO = {
   }
 };
 
+/**
+ * Selecciona el ícono SVG acorde al tipo de notificación (con animación de trazo en `exito`).
+ *
+ * @param {object} props - Propiedades del ícono de estado.
+ * @param {'exito'|'info'|'alerta'|'error'|string} props.tipo - Severidad del aviso.
+ * @returns {JSX.Element} Ícono vectorial correspondiente al estado.
+ */
 function IconoEstado({ tipo }) {
   if (tipo === 'exito') {
     return (
@@ -74,15 +98,29 @@ function IconoEstado({ tipo }) {
   );
 }
 
+/**
+ * Contenedor flotante global que recibe, apila y expira las notificaciones de SIGE Candy.
+ *
+ * @returns {React.ReactPortal|null} Portal montado sobre `document.body` cuando hay avisos activos, o `null`.
+ */
 export default function ErpToastHost() {
   const [montado, setMontado] = useState(false);
   const [toasts, setToasts] = useState([]);
   const timersRef = useRef(new Map());
 
+  // Por qué: diferir el montaje del portal al efecto de cliente garantiza que `document.body`
+  // exista y evita discrepancias de hidratación con el renderizado inicial en servidor (SSR).
   useEffect(() => {
     setMontado(true);
   }, []);
 
+  /**
+   * Cancela el temporizador activo del toast, marca `saliendo: true` para ejecutar la animación CSS
+   * de salida y lo elimina de la cola 200 ms después.
+   *
+   * @param {string} id - Identificador único del toast a descartar.
+   * @returns {void}
+   */
   function cerrarToast(id) {
     const tExistente = timersRef.current.get(id);
     if (tExistente) {
@@ -96,6 +134,8 @@ export default function ErpToastHost() {
     }, 200);
   }
 
+  // Suscripción global al bus de eventos de notificaciones de SIGE Candy; conserva como máximo
+  // los 2 avisos previos más el entrante (3 visibles) para no saturar la esquina superior derecha.
   useEffect(() => {
     const alRecibir = e => {
       const item = e.detail;

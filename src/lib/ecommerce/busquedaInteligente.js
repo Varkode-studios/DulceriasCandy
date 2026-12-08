@@ -1,5 +1,23 @@
-// Ruta: src/lib/ecommerce/busquedaInteligente.js
-// Motor de búsqueda inteligente 100% cliente para Dulcerías Candy (sin librerías externas)
+/**
+ * @module src/lib/ecommerce/busquedaInteligente
+ * @description Motor de búsqueda inteligente 100% en cliente (cero dependencias externas)
+ * para el catálogo de la Tienda en Línea de Dulcerías Candy (`TiendaCandy.jsx`).
+ *
+ * Capacidades principales:
+ * - Normalización Unicode (minúsculas, remoción de acentos/diacríticos NFD y signos).
+ * - Singularización heurística del español (ej. `gomitas` -> `gomita`, `dulces` -> `dulce`, `nueces` -> `nuez`).
+ * - Expansión bidireccional de sinónimos de dulcería mexicana (`SINONIMOS_DULCERIA`).
+ * - Detección de intenciones comerciales (`oferta`/`descuento` y `nuevo`/`novedad`).
+ * - Tolerancia a errores tipográficos mediante distancia de Levenshtein acotada con corte temprano.
+ * - Ranking ponderado por jerarquía de campos (nombre > marca > categoría > presentación > descripción)
+ *   con bonificación por disponibilidad de stock y relevancia comercial.
+ * - Sugerencias de facetas (categorías y marcas), corrector "¿Quisiste decir...?" y resaltado
+ *   seguro en segmentos para React sin recurrir a `dangerouslySetInnerHTML`.
+ */
+
+/* ============================================================================
+ * 1. DICCIONARIOS DE SINÓNIMOS, INTENCIONES Y PALABRAS VACÍAS
+ * ========================================================================== */
 
 /**
  * Diccionario editable de sinónimos de dulcería.
@@ -35,9 +53,16 @@ const PALABRAS_VACIAS = new Set([
   'con', 'sin', 'para', 'por', 'en', 'y', 'o', 'a'
 ]);
 
+/* ============================================================================
+ * 2. NORMALIZACIÓN, SINGULARIZACIÓN Y DISTANCIA FUZZY
+ * ========================================================================== */
+
 /**
  * Normaliza texto a minúsculas, sin acentos/diacríticos (NFD), ñ -> n,
  * sin signos innecesarios y con espacios colapsados.
+ *
+ * @param {string|null|undefined} str - Texto de entrada a normalizar.
+ * @returns {string} Cadena alfanumérica en minúsculas y sin diacríticos.
  */
 export function normalizarTexto(str) {
   return String(str || '')
@@ -51,6 +76,10 @@ export function normalizarTexto(str) {
 
 /**
  * Normaliza singular/plural básico en español (sobre texto ya normalizado).
+ * Maneja terminaciones comunes (`-ces` -> `-z`, `-nes/-res/-les/-des/-ses` y `-s` simple).
+ *
+ * @param {string} palabra - Palabra individual a singularizar.
+ * @returns {string} Forma base aproximada en singular.
  */
 export function singularizarPalabra(palabra) {
   const w = normalizarTexto(palabra);
@@ -67,7 +96,8 @@ export function singularizarPalabra(palabra) {
   return w;
 }
 
-// Mapa precomputado de sinónimos normalizados y singularizados
+// Por qué: se precomputa una sola vez al cargar el módulo en un `Map<string, Set<string>>`
+// para que cada búsqueda resuelva sinónimos en O(1) en lugar de recorrer la matriz en cada tecla.
 const MAPA_SINONIMOS = (() => {
   const mapa = new Map();
   SINONIMOS_DULCERIA.forEach(grupo => {
@@ -90,6 +120,12 @@ const MAPA_SINONIMOS = (() => {
   return mapa;
 })();
 
+/**
+ * Expande un token normalizado hacia sus sinónimos de dulcería (tanto en forma original como singularizada).
+ *
+ * @param {string} token - Token ya normalizado.
+ * @returns {string[]} Lista de sinónimos equivalentes excluyendo el propio token.
+ */
 function expandirSinonimos(token) {
   const base = singularizarPalabra(token);
   const res = new Set();
@@ -102,6 +138,13 @@ function expandirSinonimos(token) {
   return [...res];
 }
 
+/**
+ * Define cuántos errores de dedo (ediciones Levenshtein) se toleran según la longitud de la palabra.
+ * Palabras muy cortas (<=3) no admiten fuzzy para evitar falsos positivos ruidosos.
+ *
+ * @param {string} w - Palabra normalizada.
+ * @returns {number} Distancia máxima permitida (`0`, `1` o `2`).
+ */
 function toleranciaParaPalabra(w) {
   if (w.length <= 3) return 0;
   if (w.length <= 6) return 1;
@@ -109,8 +152,13 @@ function toleranciaParaPalabra(w) {
 }
 
 /**
- * Distancia de Levenshtein acotada con corte temprano.
- * Devuelve `maxDist + 1` si la distancia excede el límite.
+ * Calcula la distancia de Levenshtein acotada con corte temprano y memoria O(min(n, m)).
+ * Devuelve `maxDist + 1` en cuanto detecta que la distancia inevitablemente excede el límite.
+ *
+ * @param {string} a - Primera cadena normalizada.
+ * @param {string} b - Segunda cadena normalizada.
+ * @param {number} maxDist - Umbral máximo de ediciones aceptables.
+ * @returns {number} Distancia real si es `<= maxDist`, o `maxDist + 1` si supera el umbral.
  */
 export function distanciaLevenshteinAcotada(a, b, maxDist) {
   if (a === b) return 0;
@@ -146,11 +194,28 @@ export function distanciaLevenshteinAcotada(a, b, maxDist) {
   return prev[lb];
 }
 
+/**
+ * Divide un texto previamente normalizado en tokens no vacíos separados por espacio.
+ *
+ * @param {string} textoNorm - Cadena normalizada.
+ * @returns {string[]} Arreglo de palabras.
+ */
 function palabrasDe(textoNorm) {
   if (!textoNorm) return [];
   return textoNorm.split(' ').filter(Boolean);
 }
 
+/**
+ * Evalúa la mejor coincidencia de un token dentro de un campo específico del producto
+ * siguiendo el orden de precisión: palabra exacta > prefijo > subcadena > fuzzy Levenshtein.
+ *
+ * @param {string} token - Token de consulta normalizado.
+ * @param {string} tokenSing - Forma singularizada del token.
+ * @param {string} campoNorm - Texto completo normalizado del campo evaluado.
+ * @param {string[]} campoPalabras - Arreglo de palabras del campo.
+ * @param {{ exacta: number, prefijo: number, subcadena: number, fuzzy: number }} pesos - Tabla de puntajes del campo.
+ * @returns {{ puntos: number, tipo: 'directo'|'fuzzy' }|null} Mejor puntaje hallado o `null` si no coincide.
+ */
 function evaluarTokenEnCampo(token, tokenSing, campoNorm, campoPalabras, pesos) {
   if (!campoNorm) return null;
 
@@ -202,9 +267,19 @@ function evaluarTokenEnCampo(token, tokenSing, campoNorm, campoPalabras, pesos) 
   return null;
 }
 
+/* ============================================================================
+ * 3. BÚSQUEDA PRINCIPAL, FACETAS, CORRECCIÓN Y RESALTADO SEGURO
+ * ========================================================================== */
+
 /**
- * Busca productos con soporte multi-palabra, sinónimos, plural/singular,
- * intenciones (oferta/nuevo) y tolerancia a errores de dedo.
+ * Busca productos con soporte multi-palabra (lógica AND sobre tokens significativos),
+ * sinónimos de dulcería, plural/singular, intenciones (`oferta`/`nuevo`) y tolerancia a errores de dedo.
+ *
+ * @param {Array<Object>} productos - Catálogo de productos en memoria de la tienda.
+ * @param {string} query - Texto ingresado por el cliente en el buscador.
+ * @param {Object} [opciones={}] - Configuración opcional de resolución de campos.
+ * @param {function(string): string} [opciones.obtenerNombreCategoria] - Resuelve el nombre legible de una categoría a partir de su `id`.
+ * @returns {{ resultados: Array<Object>, total: number, esSoloFuzzy: boolean, hayResultadosDirectos: boolean }} Lista ordenada por relevancia y metadatos de coincidencia.
  */
 export function buscarProductosInteligente(productos, query, opciones = {}) {
   const { obtenerNombreCategoria = c => String(c || '') } = opciones;
@@ -366,7 +441,13 @@ export function buscarProductosInteligente(productos, query, opciones = {}) {
 }
 
 /**
- * Devuelve hasta 4 categorías o marcas coincidentes con la consulta.
+ * Devuelve hasta 4 facetas (categorías o marcas reales con productos existentes)
+ * coincidentes con la consulta para mostrar accesos rápidos en el desplegable del buscador.
+ *
+ * @param {Array<Object>} productos - Catálogo actual de productos.
+ * @param {string} query - Texto buscado por el usuario.
+ * @param {Array<{ id: string, nombre: string, color?: string }>} [categoriasDisponibles=[]] - Catálogo de categorías activas.
+ * @returns {Array<{ tipo: 'categoria'|'marca', id: string, nombre: string, color: string, total: number, score: number }>} Top 4 facetas ordenadas por puntaje y volumen de productos.
  */
 export function obtenerCoincidenciasFaceta(productos, query, categoriasDisponibles = []) {
   const qNorm = normalizarTexto(query);
@@ -447,7 +528,13 @@ export function obtenerCoincidenciasFaceta(productos, query, categoriasDisponibl
 }
 
 /**
- * Sugiere el término real más cercano del catálogo para "¿Quisiste decir «...»?"
+ * Sugiere el término real más cercano del catálogo (categorías, marcas o palabras de nombres)
+ * para mostrar la leyenda "¿Quisiste decir «...»?" cuando una búsqueda no obtiene coincidencias directas.
+ *
+ * @param {Array<Object>} productos - Catálogo actual de productos.
+ * @param {string} query - Consulta original escrita por el cliente.
+ * @param {Array<{ id: string, nombre: string }>} [categoriasDisponibles=[]] - Categorías vigentes.
+ * @returns {string|null} Término sugerido con capitalización/acentos reales o `null` si ningún candidato cumple el umbral de similitud.
  */
 export function obtenerSugerenciaCorreccion(productos, query, categoriasDisponibles = []) {
   const qNorm = normalizarTexto(query);
@@ -504,7 +591,11 @@ export function obtenerSugerenciaCorreccion(productos, query, categoriasDisponib
 
 /**
  * Segmenta un texto en partes seguras para React (`[{ texto, resaltado }]`)
- * sin usar dangerouslySetInnerHTML, preservando acentos y ñ originales.
+ * sin usar `dangerouslySetInnerHTML`, preservando acentos, diéresis y `ñ` originales.
+ *
+ * @param {string} texto - Texto original a mostrar (ej. nombre del producto).
+ * @param {string} query - Consulta del usuario cuyos términos se resaltarán.
+ * @returns {Array<{ texto: string, resaltado: boolean }>} Fragmentos consecutivos listos para renderizar con `<mark>` o `<span>`.
  */
 export function segmentarResaltado(texto, query) {
   const original = String(texto || '');

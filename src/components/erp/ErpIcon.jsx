@@ -1,6 +1,27 @@
 'use client';
 
+/**
+ * @module src/components/erp/ErpIcon
+ * @description Biblioteca centralizada de íconos SVG vectoriales para SIGE Candy.
+ *
+ * Unifica el lenguaje visual del panel administrativo (sidebar RBAC, encabezados,
+ * botones de acción, tarjetas KPI y tablas) con trazos limpios (`viewBox="0 0 24 24"`,
+ * `strokeWidth="1.85"`, herencia vía `currentColor`) sin depender de librerías externas.
+ */
+
+/**
+ * Renderiza un ícono SVG por nombre simbólico; si el nombre no coincide, devuelve un círculo neutro.
+ *
+ * @param {object} props - Propiedades de renderizado del ícono.
+ * @param {'dashboard'|'tag'|'box'|'clipboard'|'qrcode'|'users'|'truck'|'folder'|'building'|'shield'|'plus'|'store'|'logout'|'clock'|'alert'|'check'|'search'|'trash'|'lock'|'mail'|'eye'|'eye-off'|'arrow-right'|'arrow-left'|'refresh'|'external'|'chart'|'megaphone'|'briefcase'|'chevron-down'|'star'|'wallet'|'download'|string} props.name - Clave del ícono a dibujar.
+ * @param {number} [props.size=18] - Ancho y alto en píxeles del SVG.
+ * @param {string} [props.className=''] - Clases CSS opcionales aplicadas al elemento `<svg>`.
+ * @param {object} [props.style={}] - Estilos en línea adicionales (se mezclan sobre `fill: 'none'` y `flexShrink: 0`).
+ * @returns {JSX.Element} Elemento `<svg>` correspondiente al nombre solicitado.
+ */
 export default function ErpIcon({ name, size = 18, className = '', style = {} }) {
+  // Por qué: se refuerza `fill: 'none'` también en `style` para evitar que reglas globales de CSS
+  // rellenen involuntariamente los trazos dentro de botones o enlaces del panel.
   const props = {
     width: size,
     height: size,

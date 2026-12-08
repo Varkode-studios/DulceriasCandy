@@ -1,5 +1,33 @@
-// Ruta: src/app/(erp)/login/page.jsx
 'use client';
+
+/**
+ * @module src/app/(erp)/login/page.jsx
+ * @description Portal de autenticación corporativa y gestión de credenciales para
+ * colaboradores internos de SIGE Candy.
+ *
+ * Seguridad y separación estricta de cuentas (`RN_S01`):
+ * - Valida credenciales contra Supabase Auth y consulta obligatoriamente el perfil en
+ *   `tbl_perfiles_usuarios` (nunca en `tbl_clientes`).
+ * - Rechaza cuentas inexistentes en `tbl_perfiles_usuarios`, perfiles cuyo rol no esté en
+ *   `ROLES_ERP_PERMITIDOS` (`admin`, `almacen_2norte`, `cajero_sucursal`, `asesor_crm`) y
+ *   cuentas con `activo === false`, cerrando la sesión de Auth de inmediato y sin asignar
+ *   nunca `'admin'` como rol de respaldo.
+ * - Registra en `tbl_bitacora_auditoria` los eventos `INICIO_SESION`, `INTENTO_FALLIDO`
+ *   y `GESTION_USUARIO` (activación de cuenta o restablecimiento de contraseña).
+ *
+ * Flujos soportados en la misma pantalla (estado `vista`):
+ * - `login`: inicio de sesión corporativo + accesos directos demo por perfil RBAC.
+ * - `recuperar` / `recuperar_exito`: solicitud de correo de restablecimiento (`?modo=recuperar`).
+ * - `validando_enlace` / `nueva_password` / `password_actualizada`: validación de enlaces
+ *   PKCE (`?code=...`) o tokens en hash (`#access_token=...`) para recuperación o activación
+ *   por invitación (`?modo=activar`).
+ * - `correo_confirmado`: confirmación de actualización de correo (`?modo=correo_confirmado`).
+ *
+ * Tablas de Supabase y almacenamiento:
+ * - `tbl_perfiles_usuarios` (lectura de rol, sucursal y estatus `activo`).
+ * - `tbl_bitacora_auditoria` (registro de eventos de acceso vía `@/lib/erp/auditoria`).
+ * - `localStorage['candy_erp_sesion']` (persistencia de sesión del shell SIGE Candy).
+ */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -12,6 +40,12 @@ import {
 } from '@/lib/erp/auditoria';
 import ErpIcon from '@/components/erp/ErpIcon';
 
+/* ─────────── CONFIGURACIÓN DE ROLES RBAC Y PERFILES DEMO ─────────── */
+
+/**
+ * Lista blanca estricta de los 4 roles internos autorizados para ingresar a SIGE Candy (`RN_S01`).
+ * Cualquier otro rol (incluyendo `cliente`) es bloqueado aunque posea sesión válida en Supabase Auth.
+ */
 const ROLES_ERP_PERMITIDOS = [
   'admin',
   'almacen_2norte',
@@ -19,6 +53,9 @@ const ROLES_ERP_PERMITIDOS = [
   'asesor_crm'
 ];
 
+/**
+ * Perfiles de demostración rápida para pruebas operativas de cada rol RBAC en el Nodo Central 2 Norte.
+ */
 const CUENTAS_ROLES = [
   {
     rol: 'admin',
@@ -58,9 +95,19 @@ const CUENTAS_ROLES = [
   }
 ];
 
+/* ─────────── COMPONENTE PRINCIPAL DE AUTENTICACIÓN SIGE CANDY ─────────── */
+
+/**
+ * Pantalla de inicio de sesión, activación por invitación, recuperación de contraseña
+ * y confirmación de cambio de correo para el personal interno de SIGE Candy.
+ *
+ * @returns {JSX.Element} Interfaz dividida de identidad corporativa y formularios de acceso.
+ */
 export default function LoginErpPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  // Por qué: evita ejecutar dos veces el intercambio del código PKCE (`exchangeCodeForSession`)
+  // en React StrictMode, ya que los códigos de un solo uso fallan al segundo intento.
   const enlaceProcesadoRef = useRef(false);
 
   // Vistas:
@@ -82,7 +129,11 @@ export default function LoginErpPage() {
   const [error, setError] = useState('');
   const [cargando, setCargando] = useState(false);
 
+  /* ─────────── INTERCEPCIÓN DE ENLACES DE CORREO (PKCE Y HASH) ─────────── */
+
   // Intercepta enlaces de recuperación, activación de cuenta y cambio de correo
+  // Por qué: Supabase puede devolver el resultado tanto en query (`?code=...&modo=...`)
+  // como en fragmento hash (`#access_token=...&type=...`) según el tipo de plantilla y flujo.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -182,6 +233,8 @@ export default function LoginErpPage() {
         return;
       }
 
+      // Por qué: algunos clientes de Supabase hidratan la sesión PKCE de forma asíncrona
+      // al montar el SDK; se espera brevemente antes de invocar `exchangeCodeForSession`.
       // 3. Flujo PKCE (?code=...)
       let {
         data: { session }
@@ -236,6 +289,18 @@ export default function LoginErpPage() {
     };
   }, [supabase]);
 
+  /* ─────────── MANEJADORES DE AUTENTICACIÓN Y CREDENCIALES ─────────── */
+
+  /**
+   * Procesa el formulario de inicio de sesión corporativo:
+   * - Permite ingreso rápido si el correo coincide con un perfil demo y contraseña >= 4 caracteres.
+   * - En modo real autentica con `supabase.auth.signInWithPassword`, valida pertenencia a
+   *   `tbl_perfiles_usuarios`, verifica que el rol esté en `ROLES_ERP_PERMITIDOS` y que la
+   *   cuenta esté activa; en caso contrario audita el intento fallido y revoca la sesión.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de login.
+   * @returns {Promise<void>}
+   */
   async function iniciarConFormulario(e) {
     e.preventDefault();
     setError('');
@@ -315,6 +380,13 @@ export default function LoginErpPage() {
     });
   }
 
+  /**
+   * Envía un enlace seguro de restablecimiento de contraseña mediante Supabase Auth
+   * redirigiendo de vuelta a `/login?modo=recuperar`, con manejo de límite de envíos (HTTP 429).
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de recuperación.
+   * @returns {Promise<void>}
+   */
   async function enviarRecuperacionPassword(e) {
     e.preventDefault();
     setError('');
@@ -342,6 +414,14 @@ export default function LoginErpPage() {
     setVista('recuperar_exito');
   }
 
+  /**
+   * Guarda la nueva contraseña personal (tanto en activación por invitación como en recuperación),
+   * registra el cambio en `tbl_bitacora_auditoria` y cierra la sesión temporal para exigir
+   * un inicio de sesión explícito con las nuevas credenciales.
+   *
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de nueva contraseña.
+   * @returns {Promise<void>}
+   */
   async function guardarNuevaPassword(e) {
     e.preventDefault();
     setError('');
@@ -402,6 +482,13 @@ export default function LoginErpPage() {
     setVista('password_actualizada');
   }
 
+  /**
+   * Guarda el perfil operativo autorizado en `localStorage.candy_erp_sesion`, registra el
+   * evento `INICIO_SESION` en `tbl_bitacora_auditoria` y redirige al Panel Ejecutivo (`/dashboard`).
+   *
+   * @param {object} perfil Datos validados del colaborador (id_usuario, rol, nombre, correo, sucursal_asignada, modo).
+   * @returns {Promise<void>}
+   */
   async function entrarConPerfil(perfil) {
     setCargando(true);
     localStorage.setItem('candy_erp_sesion', JSON.stringify(perfil));
