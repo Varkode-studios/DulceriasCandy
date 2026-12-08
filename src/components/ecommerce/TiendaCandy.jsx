@@ -163,6 +163,8 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
   const [usuarioPlusEstado, setUsuarioPlusEstado] = useState(null);
   const [configPlusEstado, setConfigPlusEstado] = useState(() => ({ ...CONFIG_PLUS_BASE }));
   const [redirigiendoPlus, setRedirigiendoPlus] = useState(false);
+  const [aceptoTerminosCrear, setAceptoTerminosCrear] = useState(false);
+  const [enviandoCrear, setEnviandoCrear] = useState(false);
   const accionesCuentaRef = useRef({
     agregarAlCarrito: null,
     actualizarUsuario: null,
@@ -3403,10 +3405,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const soloDigitos  = v => String(v).replace(/\D/g, '');
 
     const REGLAS = {
-      nombre: v => v.trim().length >= 2                           || 'Escribe tu nombre.',
-      correo: v => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim()) || 'Revisa tu correo, parece incompleto.',
-      tel:    v => /^\d{10}$/.test(soloDigitos(v))                || 'Escribe los 10 dígitos de tu celular.',
-      clave:  v => v.length >= 8                                  || 'La contraseña necesita al menos 8 caracteres.'
+      nombre: v => (v.trim().length >= 2 && /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ'.\s]+$/.test(v.trim())) || 'Escribe tu nombre completo (solo letras, mínimo 2 caracteres).',
+      correo: v => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim()) || 'Revisa tu correo, parece incompleto (ej. nombre@correo.com).',
+      tel:    v => /^\d{10}$/.test(soloDigitos(v))                || 'Escribe exactamente los 10 dígitos de tu celular (solo números).',
+      clave:  v => (v.length >= 8 && v.trim().length >= 8)        || 'La contraseña necesita al menos 8 caracteres.'
     };
     const revisar = inp => { const r = REGLAS[inp.dataset.regla](inp.value); return r === true ? '' : r; };
 
@@ -3441,8 +3443,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const btn = $('button[type="submit"]', form);
       const txt = btn.innerHTML;
       const aviso = $('.cuenta__aviso', form);
-      btn.disabled = true;
-      btn.innerHTML = `<span class="giro" aria-hidden="true"></span>${btn.dataset.cargando || 'Un momento…'}`;
+      const esCrear = form.id === 'form-crear';
+      if (esCrear) {
+        setEnviandoCrear(true);
+      } else {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="giro" aria-hidden="true"></span>${btn.dataset.cargando || 'Un momento…'}`;
+      }
       aviso.hidden = true;
       try{
         return { ok:true, valor: await tarea() };
@@ -3451,8 +3458,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         aviso.hidden = false;
         return { ok:false };
       }finally{
-        btn.disabled = false;
-        btn.innerHTML = txt;
+        if (esCrear) {
+          setEnviandoCrear(false);
+        } else {
+          btn.disabled = false;
+          btn.innerHTML = txt;
+        }
       }
     }
 
@@ -3624,6 +3635,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }
 
     async function ejecutarCerrarSesion(silencioso = false) {
+      const nombreSalida = usuario?.nombre ? primerNombre(usuario.nombre) : '';
       cerrarMenuCuenta();
       await API.salir();
       usuario = null;
@@ -3634,12 +3646,21 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       actualizarCorazonesEnDOM();
       pintarCuenta();
       if (dlg.open) dlg.close();
+      if (!silencioso) {
+        notificarTienda({
+          titulo: nombreSalida ? `¡Hasta pronto, ${nombreSalida}!` : 'Sesión cerrada correctamente',
+          mensaje: 'Cerraste tu sesión de forma segura. ¡Vuelve cuando quieras!',
+          tipo: 'neutro',
+          icono: 'logout',
+          duracion: 3200,
+          persistirNavegacion: Boolean(esVistaCuenta)
+        });
+      }
       if (esVistaCuenta) {
         nextRouterRef.current.push('/');
       } else if (location.hash.startsWith('#/cuenta')) {
         location.hash = '#/';
       }
-      if (!silencioso) avisar('Cerraste sesión. ¡Vuelve pronto!', '👋');
     }
 
     accionesCuentaRef.current = {
@@ -3733,7 +3754,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         : `${svgUsuarioCarrito}<span class="carrito__cuenta-txt">Para finalizar tu compra te pediremos <button type="button" class="link" data-abrir-cuenta>iniciar sesión o crear una cuenta</button>.</span>`;
     }
 
-    function entrar(u, saludo){
+    function entrar(u, saludo, subtitulo = ''){
       usuario = mapearClienteSesion(u);
       setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
       guardarJSON(LLAVE_SESION, usuario);
@@ -3747,7 +3768,21 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       pendienteIrAPago = false;
       pendienteIrAPlus = false;
       dlg.close();
-      avisar(saludo, '👋');
+
+      const mensajeDetalle =
+        subtitulo ||
+        (usuario.es_miembro_plus
+          ? 'Sesión Candy Plus activa · Tus beneficios y favoritos están listos.'
+          : 'Sesión iniciada · Tus favoritos y tu carrito están listos.');
+
+      notificarTienda({
+        titulo: saludo,
+        mensaje: mensajeDetalle,
+        tipo: 'marca',
+        icono: 'cuenta',
+        duracion: 3400,
+        persistirNavegacion: Boolean(continuarPlus)
+      });
 
       if (continuarPlus) {
         redirigirATarjetaPlus();
@@ -3850,10 +3885,6 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (v) vistaCuenta(v.dataset.vista);
     }, { signal });
 
-    $('#c-terminos')?.addEventListener('change', (e) => {
-      if (e.currentTarget.checked) limpiarErrorTerminos();
-    }, { signal });
-
     $('#cuenta-tabs').addEventListener('keydown', e => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       const v = $('#tab-entrar').getAttribute('aria-selected') === 'true' ? 'crear' : 'entrar';
@@ -3875,7 +3906,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const f = e.currentTarget;
       const d = validar(f); if (!d) return;
       const r = await conEspera(f, () => API.iniciar({ correo: d.correo.trim(), clave: d.clave }));
-      if (r.ok){ f.reset(); entrar(r.valor, `¡Hola de nuevo, ${primerNombre(r.valor.nombre)}!`); }
+      if (r.ok){
+        f.reset();
+        entrar(r.valor, `¡Bienvenido de vuelta, ${primerNombre(r.valor.nombre)}!`);
+      }
     }, { signal });
 
     $('#form-crear').addEventListener('submit', async e => {
@@ -3906,6 +3940,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }));
       if (r.ok){
         f.reset();
+        setAceptoTerminosCrear(false);
         if (r.valor?.requiere_confirmacion) {
           pendienteIrAPlus = false;
           pendienteIrAPago = false;
@@ -3918,10 +3953,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           });
           return;
         }
-        const textoBienvenida = r.valor.correo_enviado
-          ? `¡Bienvenido a la Familia Candy, ${primerNombre(r.valor.nombre)}! Revisa tu correo`
-          : `¡Bienvenido a la Familia Candy, ${primerNombre(r.valor.nombre)}!`;
-        entrar(r.valor, textoBienvenida);
+        const subtituloBienvenida = r.valor.correo_enviado
+          ? 'Tu cuenta ya está activa. Te enviamos un correo de bienvenida.'
+          : 'Tu cuenta ya está activa para guardar favoritos y hacer tus pedidos.';
+        entrar(
+          r.valor,
+          `¡Bienvenido a Dulcerías Candy, ${primerNombre(r.valor.nombre)}!`,
+          subtituloBienvenida
+        );
       }
     }, { signal });
 
@@ -6798,53 +6837,120 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               <p className="cuenta__aviso" role="alert" hidden></p>
 
               <div className="campo">
-                <label htmlFor="c-nombre">Nombre completo</label>
+                <label htmlFor="c-nombre">Nombre completo <span className="campo__req" aria-hidden="true">*</span></label>
                 <div className="campo__in">
                   <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                     <circle cx="12" cy="7" r="4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <input id="c-nombre" name="nombre" type="text" autoComplete="name"
-                         placeholder="¿Cómo te llamas?" data-regla="nombre" aria-describedby="c-nombre-err" />
+                  <input
+                    id="c-nombre"
+                    name="nombre"
+                    type="text"
+                    autoComplete="name"
+                    maxLength={80}
+                    required
+                    aria-required="true"
+                    placeholder="¿Cómo te llamas?"
+                    data-regla="nombre"
+                    aria-describedby="c-nombre-err"
+                    onInput={e => {
+                      const limpio = e.currentTarget.value
+                        .replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ'.\s]/g, '')
+                        .replace(/^\s+/, '')
+                        .replace(/\s{2,}/g, ' ');
+                      if (e.currentTarget.value !== limpio) e.currentTarget.value = limpio;
+                    }}
+                  />
                 </div>
                 <p className="campo__err" id="c-nombre-err"></p>
               </div>
 
               <div className="campo">
-                <label htmlFor="c-correo">Correo electrónico</label>
+                <label htmlFor="c-correo">Correo electrónico <span className="campo__req" aria-hidden="true">*</span></label>
                 <div className="campo__in">
                   <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
                     <rect x="3" y="5" width="18" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                     <polyline points="3 7 12 13 21 7" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <input id="c-correo" name="correo" type="email" autoComplete="email" inputMode="email"
-                         placeholder="tucorreo@ejemplo.com" data-regla="correo" aria-describedby="c-correo-err" />
+                  <input
+                    id="c-correo"
+                    name="correo"
+                    type="email"
+                    autoComplete="email"
+                    inputMode="email"
+                    maxLength={120}
+                    required
+                    aria-required="true"
+                    placeholder="tucorreo@ejemplo.com"
+                    data-regla="correo"
+                    aria-describedby="c-correo-err"
+                    onInput={e => {
+                      const limpio = e.currentTarget.value.replace(/\s+/g, '');
+                      if (e.currentTarget.value !== limpio) e.currentTarget.value = limpio;
+                    }}
+                  />
                 </div>
                 <p className="campo__err" id="c-correo-err"></p>
               </div>
 
               <div className="campo">
-                <label htmlFor="c-tel">Celular</label>
+                <label htmlFor="c-tel">Celular <span className="campo__req" aria-hidden="true">*</span></label>
                 <div className="campo__in">
                   <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <input id="c-tel" name="tel" type="tel" autoComplete="tel-national" inputMode="numeric"
-                         placeholder="10 dígitos" maxLength={14} data-regla="tel" aria-describedby="c-tel-ayuda c-tel-err" />
+                  <input
+                    id="c-tel"
+                    name="tel"
+                    type="tel"
+                    autoComplete="tel-national"
+                    inputMode="numeric"
+                    pattern="[0-9]{10}"
+                    maxLength={10}
+                    required
+                    aria-required="true"
+                    placeholder="10 dígitos (solo números)"
+                    data-regla="tel"
+                    aria-describedby="c-tel-ayuda c-tel-err"
+                    onKeyDown={e => {
+                      if (e.ctrlKey || e.metaKey || e.altKey) return;
+                      const permitidas = ['Backspace', 'Delete', 'Tab', 'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
+                      if (permitidas.includes(e.key)) return;
+                      if (!/^[0-9]$/.test(e.key)) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onInput={e => {
+                      const soloNum = e.currentTarget.value.replace(/\D/g, '').slice(0, 10);
+                      if (e.currentTarget.value !== soloNum) e.currentTarget.value = soloNum;
+                    }}
+                  />
                 </div>
                 <p className="campo__ayuda" id="c-tel-ayuda">Por si necesitamos avisarte algo de tu entrega.</p>
                 <p className="campo__err" id="c-tel-err"></p>
               </div>
 
               <div className="campo">
-                <label htmlFor="c-clave">Contraseña</label>
+                <label htmlFor="c-clave">Contraseña <span className="campo__req" aria-hidden="true">*</span></label>
                 <div className="campo__in campo__clave">
                   <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
                     <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                     <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
-                  <input id="c-clave" name="clave" type="password" autoComplete="new-password"
-                         placeholder="Mínimo 8 caracteres" data-regla="clave" aria-describedby="c-clave-ayuda c-clave-err" />
+                  <input
+                    id="c-clave"
+                    name="clave"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    maxLength={72}
+                    required
+                    aria-required="true"
+                    placeholder="Mínimo 8 caracteres"
+                    data-regla="clave"
+                    aria-describedby="c-clave-ayuda c-clave-err"
+                  />
                   <button type="button" className="ver-clave" aria-label="Ver contraseña" aria-pressed="false">
                     <svg className="ver-clave__ico ver-clave__ico--ver" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
@@ -6880,6 +6986,19 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                       className="chk-candy__inp"
                       id="c-terminos"
                       name="terminos"
+                      checked={aceptoTerminosCrear}
+                      onChange={e => {
+                        const marcado = e.target.checked;
+                        setAceptoTerminosCrear(marcado);
+                        if (marcado) {
+                          document.getElementById('c-terminos-wrap')?.classList.remove('chk-candy--err');
+                          const errEl = document.getElementById('c-terminos-err');
+                          if (errEl) errEl.textContent = '';
+                          e.target.removeAttribute('aria-invalid');
+                        }
+                      }}
+                      required
+                      aria-required="true"
                       aria-describedby="c-terminos-err"
                     />
                     <span className="chk-candy__box" aria-hidden="true">
@@ -6891,14 +7010,33 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                       Acepto los{' '}
                       <button type="button" className="chk-candy__link" data-abrir-legal="terminos">Términos y Condiciones</button>
                       {' '}y el{' '}
-                      <button type="button" className="chk-candy__link" data-abrir-legal="privacidad">Aviso de Privacidad</button>
+                      <span className="chk-candy__nowrap">
+                        <button type="button" className="chk-candy__link" data-abrir-legal="privacidad">Aviso de Privacidad</button>
+                        <span className="campo__req" aria-hidden="true">*</span>
+                      </span>
                     </span>
                   </label>
                   <p className="campo__err" id="c-terminos-err" role="alert"></p>
                 </div>
               </div>
 
-              <button type="submit" className="btn btn--primario btn--bloque cuenta__cta" data-cargando="Creando tu cuenta…">Crear mi cuenta</button>
+              <button
+                type="submit"
+                id="btn-crear-cuenta"
+                disabled={!aceptoTerminosCrear || enviandoCrear}
+                aria-disabled={!aceptoTerminosCrear || enviandoCrear}
+                className="btn btn--primario btn--bloque cuenta__cta"
+                data-cargando="Creando tu cuenta…"
+              >
+                {enviandoCrear ? (
+                  <>
+                    <span className="giro" aria-hidden="true" />
+                    Creando tu cuenta…
+                  </>
+                ) : (
+                  'Crear mi cuenta'
+                )}
+              </button>
             </form>
 
             <form className="cuenta__form" id="form-recuperar" noValidate hidden>

@@ -2,7 +2,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { EVENTO_AVISO_TIENDA } from '@/lib/ecommerce/notificacionesTienda';
+import { EVENTO_AVISO_TIENDA, LLAVE_AVISO_PENDIENTE } from '@/lib/ecommerce/notificacionesTienda';
 
 const DURACION_SALIDA_MS = 240;
 const MAX_AVISOS_ACTIVOS = 2;
@@ -56,6 +56,22 @@ function IconoAviso({ tipo }) {
         <svg {...base} className="ct-svg">
           <rect x="3" y="11" width="18" height="11" rx="2" />
           <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+      );
+    case 'cuenta':
+      return (
+        <svg {...base} className="ct-svg">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <polyline points="16 11 18 13 22 9" />
+        </svg>
+      );
+    case 'logout':
+      return (
+        <svg {...base} className="ct-svg">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+          <polyline points="16 17 21 12 16 7" />
+          <line x1="21" y1="12" x2="9" y2="12" />
         </svg>
       );
     case 'error':
@@ -136,6 +152,18 @@ export default function TiendaToastHost() {
     const exitTimers = exitTimersRef.current;
 
     window.addEventListener(EVENTO_AVISO_TIENDA, manejarEvento);
+
+    try {
+      const pendienteRaw = sessionStorage.getItem(LLAVE_AVISO_PENDIENTE);
+      if (pendienteRaw) {
+        sessionStorage.removeItem(LLAVE_AVISO_PENDIENTE);
+        const pendiente = JSON.parse(pendienteRaw);
+        if (pendiente?.titulo && Date.now() - Number(pendiente.ts || 0) < 6000) {
+          manejarEvento({ detail: pendiente });
+        }
+      }
+    } catch (_) {}
+
     return () => {
       window.removeEventListener(EVENTO_AVISO_TIENDA, manejarEvento);
       autoTimers.forEach(t => clearTimeout(t));
@@ -169,6 +197,21 @@ export default function TiendaToastHost() {
                 <b className="ct-title">{a.titulo}</b>
                 {a.mensaje && <span className="ct-msg">{a.mensaje}</span>}
               </div>
+
+              <button
+                type="button"
+                className="ct-close"
+                aria-label="Cerrar aviso"
+                onClick={e => {
+                  e.stopPropagation();
+                  cerrarAviso(a.id);
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
             </div>
           );
         })}
@@ -177,14 +220,14 @@ export default function TiendaToastHost() {
       <style>{`
         .ct-host {
           position: fixed;
-          bottom: 20px;
+          bottom: 22px;
           left: 50%;
           transform: translateX(-50%);
           z-index: 320;
           display: flex;
           flex-direction: column;
           align-items: center;
-          gap: 8px;
+          gap: 10px;
           max-width: calc(100vw - 28px);
           pointer-events: none;
         }
@@ -198,27 +241,39 @@ export default function TiendaToastHost() {
           pointer-events: auto;
           cursor: pointer;
           width: fit-content;
-          max-width: min(420px, calc(100vw - 28px));
+          min-width: min(290px, calc(100vw - 28px));
+          max-width: min(430px, calc(100vw - 28px));
           box-sizing: border-box;
           display: inline-flex;
           align-items: center;
-          gap: 11px;
-          padding: 9px 18px 9px 10px;
-          border-radius: 999px;
-          background: rgba(255, 255, 255, 0.90);
-          backdrop-filter: blur(12px);
-          -webkit-backdrop-filter: blur(12px);
+          gap: 12px;
+          padding: 11px 12px 11px 14px;
+          border-radius: 14px;
+          background: rgba(255, 255, 255, 0.97);
+          backdrop-filter: blur(14px);
+          -webkit-backdrop-filter: blur(14px);
           color: #22182C;
-          border: 1px solid rgba(60, 16, 83, 0.08);
+          border: 1px solid rgba(60, 16, 83, 0.10);
+          border-left: 4px solid #EC008C;
           box-shadow:
-            0 12px 30px rgba(60, 16, 83, 0.12),
-            0 2px 8px rgba(236, 0, 140, 0.06);
+            0 14px 34px rgba(45, 11, 66, 0.15),
+            0 3px 10px rgba(45, 11, 66, 0.06);
           will-change: transform, opacity;
           animation: ctEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
+        .ct-card--exito {
+          border-left-color: #00A650;
+        }
+        .ct-card--neutro {
+          border-left-color: #3B0D54;
+        }
+        .ct-card--alerta {
+          border-left-color: #F7941D;
+        }
         .ct-card--error {
-          background: rgba(255, 249, 248, 0.94);
-          border-color: rgba(200, 50, 10, 0.14);
+          background: rgba(255, 249, 248, 0.98);
+          border-color: rgba(200, 50, 10, 0.16);
+          border-left-color: #C8320A;
         }
         .ct-card.saliendo {
           pointer-events: none;
@@ -226,16 +281,26 @@ export default function TiendaToastHost() {
         }
 
         .ct-ico {
-          width: 32px;
-          height: 32px;
-          border-radius: 50%;
+          width: 36px;
+          height: 36px;
+          border-radius: 11px;
           display: grid;
           place-items: center;
           flex-shrink: 0;
           background: #FFF0F7;
           color: #EC008C;
-          border: 1px solid rgba(236, 0, 140, 0.12);
+          border: 1px solid rgba(236, 0, 140, 0.15);
           animation: ctIcoBounce 0.42s cubic-bezier(0.22, 1.35, 0.36, 1) both;
+        }
+        .ct-ico--cuenta {
+          background: linear-gradient(135deg, #FFF0F7 0%, #FCE7F3 100%);
+          color: #EC008C;
+          border-color: rgba(236, 0, 140, 0.20);
+        }
+        .ct-ico--logout {
+          background: #F4EFFA;
+          color: #3B0D54;
+          border-color: rgba(59, 13, 84, 0.15);
         }
         .ct-ico--favorito-off {
           background: #F6F0FB;
@@ -253,12 +318,12 @@ export default function TiendaToastHost() {
         .ct-ico--check {
           background: #EBF9F1;
           color: #007A3B;
-          border-color: rgba(0, 166, 80, 0.16);
+          border-color: rgba(0, 166, 80, 0.18);
         }
         .ct-ico--alerta {
           background: #FEF5E0;
           color: #B45309;
-          border-color: rgba(247, 148, 29, 0.20);
+          border-color: rgba(247, 148, 29, 0.22);
         }
         .ct-ico--error {
           background: #FDECE8;
@@ -282,30 +347,50 @@ export default function TiendaToastHost() {
 
         .ct-body {
           min-width: 0;
+          flex: 1;
           text-align: left;
         }
         .ct-title {
           display: block;
           font-size: 13.5px;
-          font-weight: 700;
-          color: #3C1053;
+          font-weight: 800;
+          color: #2D1142;
           line-height: 1.28;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
         }
         .ct-card--error .ct-title {
           color: #B42318;
         }
         .ct-msg {
-          display: block;
-          font-size: 12px;
-          color: #5A5068;
-          margin-top: 1px;
-          line-height: 1.32;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
           overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
+          font-size: 12px;
+          font-weight: 500;
+          color: #635773;
+          margin-top: 2px;
+          line-height: 1.36;
+          white-space: normal;
+        }
+
+        .ct-close {
+          width: 24px;
+          height: 24px;
+          border-radius: 7px;
+          border: none;
+          background: transparent;
+          color: #8E809E;
+          display: grid;
+          place-items: center;
+          flex-shrink: 0;
+          cursor: pointer;
+          padding: 0;
+          margin-left: 2px;
+          transition: background 0.15s ease, color 0.15s ease;
+        }
+        .ct-close:hover {
+          background: #F4EFFA;
+          color: #3B0D54;
         }
 
         @keyframes ctEnter {

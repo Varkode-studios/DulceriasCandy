@@ -7,24 +7,165 @@ import { createClient } from '@/lib/supabase/client';
 import { registrarCierreSesion } from '@/lib/erp/auditoria';
 import { notificarError, notificarExito } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
+import ErpSelect from '@/components/erp/ErpSelect';
 import ErpToastHost from '@/components/erp/ErpToastHost';
 
-const MODULOS_OPERACION = [
-  { href: '/dashboard', nombre: 'Panel Ejecutivo', icono: 'dashboard', roles: ['admin', 'almacen_2norte', 'cajero_sucursal', 'asesor_crm'] },
-  { href: '/catalogo-admin', nombre: 'Catálogo y Precios', icono: 'tag', roles: ['admin'] },
-  { href: '/almacen-peps', nombre: 'Almacén 2 Norte', icono: 'box', roles: ['admin', 'almacen_2norte'] },
-  { href: '/surtido-picking', nombre: 'Surtido y Corte 4:30', icono: 'clipboard', roles: ['admin', 'almacen_2norte'] },
-  { href: '/entrega-qr', nombre: 'Recepción y Entrega QR', icono: 'qrcode', roles: ['admin', 'cajero_sucursal'] },
-  { href: '/crm-cotizaciones', nombre: 'CRM y Garantías 24h', icono: 'users', roles: ['admin', 'asesor_crm'] }
+const SECCIONES_SIDEBAR = [
+  {
+    id: 'administracion',
+    titulo: 'Administración',
+    modulos: [
+      {
+        id: 'dashboard',
+        href: '/dashboard',
+        pathnameBase: '/dashboard',
+        nombre: 'Panel Ejecutivo',
+        icono: 'dashboard',
+        roles: ['admin', 'almacen_2norte', 'cajero_sucursal', 'asesor_crm']
+      },
+      {
+        id: 'metricas',
+        href: '/metricas',
+        pathnameBase: '/metricas',
+        nombre: 'Métricas',
+        icono: 'chart',
+        roles: ['admin']
+      }
+    ]
+  },
+  {
+    id: 'marketing',
+    titulo: 'Marketing y publicidad',
+    modulos: [
+      {
+        id: 'catalogo-admin',
+        href: '/catalogo-admin',
+        pathnameBase: '/catalogo-admin',
+        tabCatalogo: 'productos',
+        nombre: 'Catálogo y Precios',
+        icono: 'tag',
+        roles: ['admin']
+      },
+      {
+        id: 'promociones-banners',
+        href: '/catalogo-admin?tab=banners',
+        pathnameBase: '/catalogo-admin',
+        tabCatalogo: 'banners',
+        nombre: 'Promociones y Banners',
+        icono: 'megaphone',
+        roles: ['admin']
+      }
+    ]
+  },
+  {
+    id: 'ventas',
+    titulo: 'Ventas',
+    modulos: [
+      {
+        id: 'crm-cotizaciones',
+        href: '/crm-cotizaciones',
+        pathnameBase: '/crm-cotizaciones',
+        nombre: 'CRM y Garantías 24h',
+        icono: 'briefcase',
+        roles: ['admin', 'asesor_crm']
+      },
+      {
+        id: 'entrega-qr',
+        href: '/entrega-qr',
+        pathnameBase: '/entrega-qr',
+        nombre: 'Recepción y Entrega QR',
+        icono: 'qrcode',
+        roles: ['admin', 'cajero_sucursal']
+      }
+    ]
+  },
+  {
+    id: 'almacen',
+    titulo: 'Almacén',
+    modulos: [
+      {
+        id: 'almacen-peps',
+        href: '/almacen-peps',
+        pathnameBase: '/almacen-peps',
+        nombre: 'Almacén 2 Norte',
+        icono: 'box',
+        roles: ['admin', 'almacen_2norte']
+      },
+      {
+        id: 'surtido-picking',
+        href: '/surtido-picking',
+        pathnameBase: '/surtido-picking',
+        nombre: 'Surtido y Corte 4:30',
+        icono: 'clipboard',
+        roles: ['admin', 'almacen_2norte']
+      }
+    ]
+  },
+  {
+    id: 'usuarios',
+    titulo: 'Usuarios',
+    modulos: [
+      {
+        id: 'usuarios-admin',
+        href: '/usuarios-admin',
+        pathnameBase: '/usuarios-admin',
+        nombre: 'Usuarios y Accesos',
+        icono: 'users',
+        roles: ['admin']
+      },
+      {
+        id: 'clientes-admin',
+        href: '/clientes-admin',
+        pathnameBase: '/clientes-admin',
+        nombre: 'Cartera de Clientes',
+        icono: 'star',
+        roles: ['admin', 'asesor_crm']
+      },
+      {
+        id: 'auditoria',
+        href: '/auditoria',
+        pathnameBase: '/auditoria',
+        nombre: 'Bitácora y Accesos',
+        icono: 'shield',
+        roles: ['admin']
+      }
+    ]
+  }
 ];
 
-const MODULOS_ADMIN = [
-  { href: '/metricas', nombre: 'Métricas', icono: 'dashboard', roles: ['admin'] },
-  { href: '/auditoria', nombre: 'Bitácora y Accesos', icono: 'lock', roles: ['admin'] },
-  { href: '/usuarios-admin', nombre: 'Usuarios y Accesos', icono: 'shield', roles: ['admin'] }
+const OPCIONES_SECCION_MODULO = [
+  { value: 'Administración', label: 'Administración' },
+  { value: 'Marketing y publicidad', label: 'Marketing y publicidad' },
+  { value: 'Ventas', label: 'Ventas' },
+  { value: 'Almacén', label: 'Almacén' },
+  { value: 'Usuarios', label: 'Usuarios' },
+  { value: 'Áreas Personalizadas', label: 'Áreas Personalizadas' }
 ];
 
-const TODOS_MODULOS_FIJOS = [...MODULOS_OPERACION, ...MODULOS_ADMIN];
+function resolverSeccionDinamica(area = '') {
+  const norm = String(area || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  if (norm.includes('administracion') || norm.includes('direccion') || norm.includes('operacion')) {
+    return 'administracion';
+  }
+  if (norm.includes('marketing') || norm.includes('publicidad') || norm.includes('catalogo')) {
+    return 'marketing';
+  }
+  if (norm.includes('venta') || norm.includes('comercial') || norm.includes('crm') || norm.includes('sucursal')) {
+    return 'ventas';
+  }
+  if (norm.includes('almacen') || norm.includes('inventario') || norm.includes('compra') || norm.includes('abasto') || norm.includes('logistica')) {
+    return 'almacen';
+  }
+  if (norm.includes('usuario') || norm.includes('personal') || norm.includes('rh') || norm.includes('recurso')) {
+    return 'usuarios';
+  }
+  return 'personalizadas';
+}
 
 const ETIQUETA_ROL = {
   admin: 'Dirección / Administrador',
@@ -33,13 +174,17 @@ const ETIQUETA_ROL = {
   asesor_crm: 'Ejecutivo Comercial CRM'
 };
 
+const ICONOS_VALIDOS_MODULO = ['truck', 'building', 'folder', 'shield', 'box', 'users', 'tag', 'megaphone', 'briefcase', 'chart'];
+
 const ICONOS_DISPONIBLES = [
-  { id: 'truck', label: 'Logística / Proveedores' },
-  { id: 'building', label: 'Sucursales / Corporativo' },
-  { id: 'folder', label: 'Archivo / Documentación' },
-  { id: 'shield', label: 'Auditoría / Calidad' },
-  { id: 'box', label: 'Inventario / Insumos' },
-  { id: 'users', label: 'Personal / Recursos Humanos' }
+  { value: 'truck', label: 'Logística / Proveedores' },
+  { value: 'building', label: 'Sucursales / Corporativo' },
+  { value: 'folder', label: 'Archivo / Documentación' },
+  { value: 'shield', label: 'Auditoría / Calidad' },
+  { value: 'box', label: 'Inventario / Insumos' },
+  { value: 'users', label: 'Personal / Recursos Humanos' },
+  { value: 'megaphone', label: 'Campañas / Publicidad' },
+  { value: 'briefcase', label: 'Comercial / Ventas' }
 ];
 
 export default function ErpLayout({ children }) {
@@ -54,14 +199,38 @@ export default function ErpLayout({ children }) {
   const [modalAbierto, setModalAbierto] = useState(false);
   const [cerrandoModal, setCerrandoModal] = useState(false);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
+  const [tabCatalogoActivo, setTabCatalogoActivo] = useState('productos');
+  const [seccionesPlegadas, setSeccionesPlegadas] = useState({});
 
   const [nuevoModulo, setNuevoModulo] = useState({
     nombre_modulo: '',
-    area_departamento: 'Operaciones',
+    area_departamento: 'Almacén',
     icono: 'truck',
     descripcion: '',
     campos_texto: 'Empresa, Responsable, Teléfono, Estatus'
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const leerQueryCatalogo = () => {
+      if (window.location.pathname !== '/catalogo-admin') {
+        setTabCatalogoActivo('productos');
+        return;
+      }
+      const params = new URLSearchParams(window.location.search);
+      setTabCatalogoActivo(params.get('tab') === 'banners' ? 'banners' : 'productos');
+    };
+    const escucharCambioTab = e => {
+      setTabCatalogoActivo(e.detail === 'banners' ? 'banners' : 'productos');
+    };
+    leerQueryCatalogo();
+    window.addEventListener('popstate', leerQueryCatalogo);
+    window.addEventListener('sige-catalogo-tab', escucharCambioTab);
+    return () => {
+      window.removeEventListener('popstate', leerQueryCatalogo);
+      window.removeEventListener('sige-catalogo-tab', escucharCambioTab);
+    };
+  }, [pathname]);
 
   useEffect(() => {
     const actualizarReloj = () => {
@@ -169,7 +338,7 @@ export default function ErpLayout({ children }) {
       cerrarModalModulo();
       setNuevoModulo({
         nombre_modulo: '',
-        area_departamento: 'Operaciones',
+        area_departamento: 'Almacén',
         icono: 'truck',
         descripcion: '',
         campos_texto: 'Empresa, Responsable, Teléfono, Estatus'
@@ -210,15 +379,120 @@ export default function ErpLayout({ children }) {
     );
   }
 
-  const modulosOperacionPermitidos = MODULOS_OPERACION.filter(m => m.roles.includes(usuario.rol));
-  const modulosAdminPermitidos = MODULOS_ADMIN.filter(m => m.roles.includes(usuario.rol));
-  const moduloFijoActual = TODOS_MODULOS_FIJOS.find(m => m.href === pathname);
-  const moduloDinamicoActual = modulosDinamicos.find(m => `/modulo/${m.slug}` === pathname);
-  const tituloActual = moduloFijoActual?.nombre || moduloDinamicoActual?.nombre_modulo || 'Módulo Operativo';
+  const esModuloActivo = m => {
+    if (m.pathnameBase === '/catalogo-admin') {
+      if (pathname !== '/catalogo-admin') return false;
+      return m.tabCatalogo === 'banners'
+        ? tabCatalogoActivo === 'banners'
+        : tabCatalogoActivo !== 'banners';
+    }
+    return pathname === m.pathnameBase;
+  };
+
+  const seccionesVisibles = SECCIONES_SIDEBAR.map(sec => {
+    const fijosPermitidos = sec.modulos.filter(m => m.roles.includes(usuario.rol));
+    const dinamicosEnSeccion = modulosDinamicos
+      .filter(mod => {
+        const permitidos = Array.isArray(mod.roles_permitidos) ? mod.roles_permitidos : ['admin'];
+        return permitidos.includes(usuario.rol) && resolverSeccionDinamica(mod.area_departamento) === sec.id;
+      })
+      .map(mod => ({
+        id: `din-${mod.id_modulo}`,
+        href: `/modulo/${mod.slug}`,
+        pathnameBase: `/modulo/${mod.slug}`,
+        nombre: mod.nombre_modulo,
+        icono: ICONOS_VALIDOS_MODULO.includes(mod.icono) ? mod.icono : 'folder',
+        esDinamico: true
+      }));
+
+    return {
+      ...sec,
+      items: [...fijosPermitidos, ...dinamicosEnSeccion]
+    };
+  }).filter(sec => sec.items.length > 0);
+
+  const dinamicosPersonalizados = modulosDinamicos.filter(mod => {
+    const permitidos = Array.isArray(mod.roles_permitidos) ? mod.roles_permitidos : ['admin'];
+    return permitidos.includes(usuario.rol) && resolverSeccionDinamica(mod.area_departamento) === 'personalizadas';
+  });
+
+  let seccionActivaNombre = '';
+  let moduloActivoObj = null;
+  for (const sec of seccionesVisibles) {
+    const hit = sec.items.find(it => esModuloActivo(it));
+    if (hit) {
+      seccionActivaNombre = sec.titulo;
+      moduloActivoObj = hit;
+      break;
+    }
+  }
+  const moduloDinamicoExtra = dinamicosPersonalizados.find(m => `/modulo/${m.slug}` === pathname);
+  if (!moduloActivoObj && moduloDinamicoExtra) {
+    seccionActivaNombre = moduloDinamicoExtra.area_departamento || 'Áreas Personalizadas';
+  }
+  const tituloActual = moduloActivoObj?.nombre || moduloDinamicoExtra?.nombre_modulo || 'Módulo Operativo';
+
+  function alternarSeccion(idSec) {
+    setSeccionesPlegadas(prev => ({ ...prev, [idSec]: !prev[idSec] }));
+  }
 
   return (
     <div className="erp-shell">
       <style>{`
+        .erp-sidebar__scroll {
+          flex: 1;
+          min-height: 0;
+          overflow-y: auto;
+          padding-right: 2px;
+          margin-right: -2px;
+        }
+        .erp-sidebar__scroll::-webkit-scrollbar {
+          width: 4px;
+        }
+        .erp-sidebar__scroll::-webkit-scrollbar-thumb {
+          background: rgba(255, 255, 255, 0.14);
+          border-radius: 4px;
+        }
+        .erp-nav__seccion {
+          padding-top: 8px;
+          margin-top: 8px;
+          border-top: 1px solid rgba(255, 255, 255, 0.07);
+        }
+        .erp-nav__seccion:first-child {
+          padding-top: 0;
+          margin-top: 0;
+          border-top: none;
+        }
+        .erp-nav__grupo-btn {
+          width: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          background: none;
+          border: none;
+          cursor: pointer;
+          padding: 5px 10px;
+          margin: 0 0 3px;
+          border-radius: 6px;
+          font-size: 10.5px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.07em;
+          color: rgba(237, 231, 242, 0.52);
+          transition: color 0.16s ease, background 0.16s ease;
+        }
+        .erp-nav__grupo-btn:hover {
+          color: rgba(255, 255, 255, 0.88);
+          background: rgba(255, 255, 255, 0.04);
+        }
+        .erp-nav__chevron {
+          transition: transform 0.18s ease;
+          opacity: 0.7;
+        }
+        .erp-nav__chevron--plegado {
+          transform: rotate(-90deg);
+        }
         .erp-layout-overlay {
           position: fixed;
           inset: 0;
@@ -254,7 +528,7 @@ export default function ErpLayout({ children }) {
       `}</style>
 
       <aside className="erp-sidebar">
-        <div className="erp-sidebar__brand">
+        <div className="erp-sidebar__brand" style={{ flexShrink: 0 }}>
           <img src="/img/LOGO CANDY.png" alt="Dulcerías Candy" onError={e => { e.currentTarget.src = '/img/ICONO.png'; }} />
           <div>
             <span className="erp-sidebar__tag">SIGE Candy</span>
@@ -264,98 +538,133 @@ export default function ErpLayout({ children }) {
           </div>
         </div>
 
-        <p className="erp-nav__grupo">Operación Principal</p>
-        <nav>
-          {modulosOperacionPermitidos.map(m => {
-            const activo = pathname === m.href;
+        <div className="erp-sidebar__scroll">
+          {seccionesVisibles.map(sec => {
+            const plegada = Boolean(seccionesPlegadas[sec.id]);
             return (
-              <Link
-                key={m.href}
-                href={m.href}
-                className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
-              >
-                <ErpIcon name={m.icono} size={17} />
-                <span style={{ flex: 1 }}>{m.nombre}</span>
-              </Link>
+              <div key={sec.id} className="erp-nav__seccion">
+                <button
+                  type="button"
+                  onClick={() => alternarSeccion(sec.id)}
+                  className="erp-nav__grupo-btn"
+                  aria-expanded={!plegada}
+                >
+                  <span>{sec.titulo}</span>
+                  <ErpIcon
+                    name="chevron-down"
+                    size={13}
+                    className={`erp-nav__chevron ${plegada ? 'erp-nav__chevron--plegado' : ''}`}
+                  />
+                </button>
+
+                {!plegada && (
+                  <nav>
+                    {sec.items.map(m => {
+                      const activo = esModuloActivo(m);
+                      return (
+                        <Link
+                          key={m.id}
+                          href={m.href}
+                          onClick={() => {
+                            if (m.pathnameBase === '/catalogo-admin') {
+                              const destTab = m.tabCatalogo === 'banners' ? 'banners' : 'productos';
+                              setTabCatalogoActivo(destTab);
+                              if (typeof window !== 'undefined') {
+                                window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: destTab }));
+                              }
+                            }
+                          }}
+                          className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
+                          style={{ padding: '8px 11px' }}
+                        >
+                          <ErpIcon name={m.icono} size={16} />
+                          <span style={{ flex: 1 }}>{m.nombre}</span>
+                        </Link>
+                      );
+                    })}
+                  </nav>
+                )}
+              </div>
             );
           })}
-        </nav>
 
-        {modulosAdminPermitidos.length > 0 && (
-          <>
-            <p className="erp-nav__grupo">Administración</p>
-            <nav>
-              {modulosAdminPermitidos.map(m => {
-                const activo = pathname === m.href;
-                return (
-                  <Link
-                    key={m.href}
-                    href={m.href}
-                    className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
-                  >
-                    <ErpIcon name={m.icono} size={17} />
-                    <span style={{ flex: 1 }}>{m.nombre}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-          </>
-        )}
-
-        <p className="erp-nav__grupo">Áreas Personalizadas</p>
-        <nav style={{ flex: 1 }}>
-          {modulosDinamicos.map(mod => {
-            const ruta = `/modulo/${mod.slug}`;
-            const activo = pathname === ruta;
-            const nombreIcono = ['truck', 'building', 'folder', 'shield', 'box', 'users'].includes(mod.icono)
-              ? mod.icono
-              : 'folder';
-            return (
-              <Link
-                key={mod.id_modulo}
-                href={ruta}
-                className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
+          {dinamicosPersonalizados.length > 0 && (
+            <div className="erp-nav__seccion">
+              <button
+                type="button"
+                onClick={() => alternarSeccion('personalizadas')}
+                className="erp-nav__grupo-btn"
+                aria-expanded={!seccionesPlegadas.personalizadas}
               >
-                <ErpIcon name={nombreIcono} size={17} />
-                <div style={{ flex: 1, lineHeight: 1.25 }}>
-                  <div style={{ fontSize: 13 }}>{mod.nombre_modulo}</div>
-                  <small style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.5)' }}>{mod.area_departamento}</small>
-                </div>
-              </Link>
-            );
-          })}
+                <span>Áreas Personalizadas</span>
+                <ErpIcon
+                  name="chevron-down"
+                  size={13}
+                  className={`erp-nav__chevron ${seccionesPlegadas.personalizadas ? 'erp-nav__chevron--plegado' : ''}`}
+                />
+              </button>
+
+              {!seccionesPlegadas.personalizadas && (
+                <nav>
+                  {dinamicosPersonalizados.map(mod => {
+                    const ruta = `/modulo/${mod.slug}`;
+                    const activo = pathname === ruta;
+                    const nombreIcono = ICONOS_VALIDOS_MODULO.includes(mod.icono) ? mod.icono : 'folder';
+                    return (
+                      <Link
+                        key={mod.id_modulo}
+                        href={ruta}
+                        className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
+                        style={{ padding: '8px 11px' }}
+                      >
+                        <ErpIcon name={nombreIcono} size={16} />
+                        <div style={{ flex: 1, lineHeight: 1.25 }}>
+                          <div style={{ fontSize: 13 }}>{mod.nombre_modulo}</div>
+                          <small style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.5)' }}>{mod.area_departamento}</small>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </nav>
+              )}
+            </div>
+          )}
 
           {usuario.rol === 'admin' && (
-            <button
-              onClick={() => {
-                setCerrandoModal(false);
-                setModalAbierto(true);
-              }}
-              className="erp-nav__link"
-              style={{
-                marginTop: 10,
-                border: '1px dashed rgba(254, 221, 0, 0.35)',
-                color: 'var(--amarillo)',
-                fontWeight: 600
-              }}
-            >
-              <ErpIcon name="plus" size={16} />
-              <span>Nueva Área / Módulo</span>
-            </button>
+            <div className="erp-nav__seccion">
+              <button
+                type="button"
+                onClick={() => {
+                  setCerrandoModal(false);
+                  setModalAbierto(true);
+                }}
+                className="erp-nav__link"
+                style={{
+                  padding: '8px 11px',
+                  border: '1px dashed rgba(254, 221, 0, 0.35)',
+                  color: 'var(--amarillo)',
+                  fontWeight: 600
+                }}
+              >
+                <ErpIcon name="plus" size={16} />
+                <span>Nueva Área / Módulo</span>
+              </button>
+            </div>
           )}
-        </nav>
+        </div>
 
-        <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 12, marginTop: 12 }}>
-          <a href="/" target="_blank" rel="noopener noreferrer" className="erp-nav__link" style={{ color: 'rgba(255,255,255,0.8)' }}>
+        <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 10, marginTop: 10, flexShrink: 0 }}>
+          <a href="/" target="_blank" rel="noopener noreferrer" className="erp-nav__link" style={{ color: 'rgba(255,255,255,0.82)', padding: '8px 11px' }}>
             <ErpIcon name="store" size={16} />
             <span style={{ flex: 1 }}>Tienda en Línea</span>
             <ErpIcon name="external" size={13} style={{ opacity: 0.6 }} />
           </a>
           <button
+            type="button"
             onClick={cerrarSesion}
             disabled={cerrandoSesion}
             className="erp-nav__link"
-            style={{ color: '#FF9494', opacity: cerrandoSesion ? 0.6 : 1 }}
+            style={{ color: '#FF9494', opacity: cerrandoSesion ? 0.6 : 1, padding: '8px 11px', marginBottom: 0 }}
           >
             <ErpIcon name="logout" size={16} />
             <span>{cerrandoSesion ? 'Cerrando sesión...' : 'Cerrar Sesión'}</span>
@@ -367,6 +676,12 @@ export default function ErpLayout({ children }) {
         <header className="erp-topbar" style={{ zIndex: 60 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             <span style={{ color: 'var(--tenue)', fontWeight: 500 }}>SIGE Candy</span>
+            {seccionActivaNombre && (
+              <>
+                <span style={{ color: 'var(--linea-2)' }}>/</span>
+                <span style={{ color: 'var(--texto-2)', fontWeight: 600 }}>{seccionActivaNombre}</span>
+              </>
+            )}
             <span style={{ color: 'var(--linea-2)' }}>/</span>
             <span style={{ fontWeight: 700, color: 'var(--texto)' }}>
               {tituloActual}
@@ -445,26 +760,20 @@ export default function ErpLayout({ children }) {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
-                  <label className="erp-label">Departamento / Área *</label>
-                  <input
-                    required
-                    className="erp-input"
-                    placeholder="Área operativa responsable"
+                  <label className="erp-label">Sección / Área *</label>
+                  <ErpSelect
                     value={nuevoModulo.area_departamento}
-                    onChange={e => setNuevoModulo({ ...nuevoModulo, area_departamento: e.target.value })}
+                    onChange={val => setNuevoModulo({ ...nuevoModulo, area_departamento: val })}
+                    options={OPCIONES_SECCION_MODULO}
                   />
                 </div>
                 <div>
                   <label className="erp-label">Ícono Corporativo</label>
-                  <select
-                    className="erp-select"
+                  <ErpSelect
                     value={nuevoModulo.icono}
-                    onChange={e => setNuevoModulo({ ...nuevoModulo, icono: e.target.value })}
-                  >
-                    {ICONOS_DISPONIBLES.map(ic => (
-                      <option key={ic.id} value={ic.id}>{ic.label}</option>
-                    ))}
-                  </select>
+                    onChange={val => setNuevoModulo({ ...nuevoModulo, icono: val })}
+                    options={ICONOS_DISPONIBLES}
+                  />
                 </div>
               </div>
 

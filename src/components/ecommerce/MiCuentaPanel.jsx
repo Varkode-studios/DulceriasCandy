@@ -287,6 +287,7 @@ export default function MiCuentaPanel({
   const [pedidoQR, setPedidoQR] = useState(null);
   const [cerrandoQR, setCerrandoQR] = useState(false);
   const [reordenModal, setReordenModal] = useState(null);
+  const [cantidadesReco, setCantidadesReco] = useState({});
   const [facturaVista, setFacturaVista] = useState(null);
   const [aviso, setAviso] = useState(null);
 
@@ -2205,6 +2206,17 @@ export default function MiCuentaPanel({
           border-bottom: 1px solid #EFE8F5;
         }
         .wmc-reco-item:last-child { border-bottom: none; padding-bottom: 0; }
+        .wmc-reco-grid {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 14px;
+        }
+        @media (max-width: 780px) {
+          .wmc-reco-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 520px) {
+          .wmc-reco-grid { grid-template-columns: 1fr; }
+        }
       `}</style>
 
       {aviso && (
@@ -4339,67 +4351,157 @@ export default function MiCuentaPanel({
 
       {/* MODAL DE RECOMENDACIONES CUANDO HAY PRODUCTOS AGOTADOS */}
       {reordenModal && (
-        <div className="wmc-qr-backdrop" onClick={() => setReordenModal(null)}>
-          <div className="wmc-qr-modal" onClick={e => e.stopPropagation()}>
-            <span className="wmc-badge" style={{ background: '#FCE7F3', color: '#EC008C', marginBottom: 8 }}>
-              Volver a pedir · {reordenModal.folio}
-            </span>
-            <h3 style={{ margin: '0 0 6px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
-              Algunos productos están agotados
-            </h3>
+        <div
+          className="wmc-qr-backdrop"
+          onClick={() => {
+            setReordenModal(null);
+            setCantidadesReco({});
+          }}
+        >
+          <div
+            className="wmc-qr-modal"
+            style={{ width: 'min(860px, 100%)' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+              <div>
+                <span className="wmc-badge" style={{ background: '#FCE7F3', color: '#EC008C', marginBottom: 8 }}>
+                  Volver a pedir · {reordenModal.folio}
+                </span>
+                <h3 style={{ margin: '0 0 6px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+                  Algunos productos están agotados
+                </h3>
+              </div>
+            </div>
             <p style={{ margin: '0 0 14px', fontSize: 13, color: '#665B73', lineHeight: 1.45 }}>
               {reordenModal.agregados.length > 0
                 ? `Ya agregamos ${reordenModal.agregados.length} artículo(s) disponibles a tu carrito. Te recomendamos estas alternativas para los agotados:`
                 : 'Estos artículos no tienen existencia hoy. Puedes sustituirlos por cualquiera de estas recomendaciones disponibles:'}
             </p>
 
-            <div style={{ display: 'grid', gap: 12, marginBottom: 18 }}>
+            <div style={{ display: 'grid', gap: 14, marginBottom: 18 }}>
               {reordenModal.agotados.map((ag, idx) => (
-                <div key={idx} style={{ border: '1px solid #EAE0F2', borderRadius: 13, padding: 13, background: '#FCF9FE' }}>
+                <div key={idx} style={{ border: '1px solid #EAE0F2', borderRadius: 16, padding: 14, background: '#FCF9FE' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <b style={{ fontSize: 13.5, color: '#22182C' }}>{ag.nombre}</b>
+                    <b style={{ fontSize: 14, color: '#22182C' }}>{ag.nombre}</b>
                     <span className="wmc-badge" style={{ background: '#FDECE8', color: '#C8320A' }}>Agotado</span>
                   </div>
                   {ag.recomendaciones.length > 0 && (
-                    <div className="wmc-reco-box" style={{ background: '#FFFFFF' }}>
-                      <small style={{ display: 'block', fontSize: 11, fontWeight: 800, color: '#3C1053', marginBottom: 6 }}>
+                    <div style={{ marginTop: 12 }}>
+                      <small style={{ display: 'block', fontSize: 11.5, fontWeight: 800, color: '#3C1053', marginBottom: 10 }}>
                         Opciones similares con stock:
                       </small>
-                      {ag.recomendaciones.map(rec => (
-                        <div key={rec.id_producto} className="wmc-reco-item">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                            <img
-                              src={resolverImg(rec.imagen_url)}
-                              alt=""
-                              style={{ width: 32, height: 32, objectFit: 'contain', borderRadius: 6, background: '#FAF7FC', border: '1px solid #ECE3F4', flexShrink: 0 }}
-                              onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
-                            />
-                            <div style={{ minWidth: 0 }}>
-                              <b style={{ display: 'block', fontSize: 12.5, color: '#22182C', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {rec.nombre_dulce}
-                              </b>
-                              <small style={{ fontSize: 11.5, color: '#665B73' }}>{dineroMX(rec.precio_unitario)}</small>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (onAgregarCarrito) onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, 1);
-                            }}
-                            className="wmc-btn wmc-btn--claro"
-                            style={{ padding: '5px 11px', fontSize: 11.5, flexShrink: 0 }}
-                          >
-                            + Agregar
-                          </button>
-                        </div>
-                      ))}
+                      <div className="wmc-reco-grid">
+                        {ag.recomendaciones.map(rec => {
+                          const claveRec = String(rec.codigo_barras || rec.id_producto);
+                          const cantRec = cantidadesReco[claveRec] || 1;
+                          const maxStock = Math.max(1, Number(rec.stock_web || 99));
+                          const esFav = productoEstaEnLista(listaFavoritos, rec.codigo_barras || rec.nombre_dulce);
+
+                          return (
+                            <article key={rec.id_producto || claveRec} className="wmc-prod-card">
+                              <button
+                                type="button"
+                                className={`wmc-heart-btn ${esFav ? 'activo' : ''}`}
+                                title={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
+                                aria-label={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
+                                onClick={() => manejarToggleFavorito(rec)}
+                              >
+                                <Icono name={esFav ? 'heart-filled' : 'heart'} size={16} />
+                              </button>
+
+                              <div>
+                                <div className="wmc-prod-imgbox">
+                                  <img
+                                    src={resolverImg(rec.imagen_url)}
+                                    alt={rec.nombre_dulce}
+                                    onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                  />
+                                </div>
+
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 10, marginBottom: 6 }}>
+                                  <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
+                                    {dineroMX(rec.precio_unitario)}
+                                  </span>
+                                  <span
+                                    className="wmc-badge"
+                                    style={{
+                                      background: '#E8F7EF',
+                                      color: '#007A3B',
+                                      fontSize: 10.5
+                                    }}
+                                  >
+                                    Disponible
+                                  </span>
+                                </div>
+
+                                <h4 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>
+                                  {rec.nombre_dulce}
+                                </h4>
+                                <small style={{ display: 'block', fontSize: 11.5, color: '#665B73' }}>
+                                  {rec.presentacion || 'Pieza'}
+                                </small>
+                              </div>
+
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
+                                <div className="wmc-qty-ctrl" aria-label="Cantidad sugerida">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCantidadesReco(prev => ({
+                                        ...prev,
+                                        [claveRec]: Math.max(1, (prev[claveRec] || 1) - 1)
+                                      }))
+                                    }
+                                  >
+                                    −
+                                  </button>
+                                  <span>{cantRec}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCantidadesReco(prev => ({
+                                        ...prev,
+                                        [claveRec]: Math.min(maxStock, (prev[claveRec] || 1) + 1)
+                                      }))
+                                    }
+                                  >
+                                    +
+                                  </button>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onAgregarCarrito) {
+                                      onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, cantRec);
+                                    }
+                                  }}
+                                  className="wmc-btn wmc-btn--rosa"
+                                  style={{ flex: 1, padding: '8px 12px', fontSize: 12, whiteSpace: 'nowrap' }}
+                                >
+                                  + Agregar
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
               ))}
             </div>
 
-            <button type="button" onClick={() => setReordenModal(null)} className="wmc-btn wmc-btn--rosa" style={{ width: '100%' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setReordenModal(null);
+                setCantidadesReco({});
+              }}
+              className="wmc-btn wmc-btn--rosa"
+              style={{ width: '100%' }}
+            >
               Listo
             </button>
           </div>

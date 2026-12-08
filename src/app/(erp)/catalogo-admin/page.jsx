@@ -231,6 +231,40 @@ export default function CatalogoAdminPage() {
   });
 
   const [tab, setTab] = useState('productos'); // 'productos' | 'borradores' | 'bajas' | 'banners' | 'auditoria'
+
+  function cambiarTabCatalogo(nuevoTab) {
+    setTab(nuevoTab);
+    if (typeof window !== 'undefined') {
+      const url = nuevoTab === 'banners' ? '/catalogo-admin?tab=banners' : '/catalogo-admin';
+      window.history.replaceState(null, '', url);
+      window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: nuevoTab }));
+    }
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sincronizarDesdeUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get('tab');
+      if (t && ['productos', 'borradores', 'bajas', 'banners', 'auditoria'].includes(t)) {
+        setTab(t);
+      } else {
+        setTab(prev => (prev === 'banners' ? 'productos' : prev));
+      }
+    };
+    const manejarEventoMenu = e => {
+      if (e.detail && ['productos', 'borradores', 'bajas', 'banners', 'auditoria'].includes(e.detail)) {
+        setTab(e.detail);
+      }
+    };
+    sincronizarDesdeUrl();
+    window.addEventListener('popstate', sincronizarDesdeUrl);
+    window.addEventListener('sige-catalogo-tab', manejarEventoMenu);
+    return () => {
+      window.removeEventListener('popstate', sincronizarDesdeUrl);
+      window.removeEventListener('sige-catalogo-tab', manejarEventoMenu);
+    };
+  }, []);
   const [modoVista, setModoVista] = useState('categorias');
   const [productos, setProductos] = useState([]);
   const [categorias, setCategorias] = useState([]);
@@ -2006,7 +2040,7 @@ export default function CatalogoAdminPage() {
           <button
             type="button"
             className={tab === 'productos' ? 'activo' : ''}
-            onClick={() => setTab('productos')}
+            onClick={() => cambiarTabCatalogo('productos')}
           >
             <ErpIcon name="store" size={15} />
             <span>En Tienda Web ({productosPublicados.length})</span>
@@ -2015,7 +2049,7 @@ export default function CatalogoAdminPage() {
           <button
             type="button"
             className={tab === 'borradores' ? 'activo' : ''}
-            onClick={() => setTab('borradores')}
+            onClick={() => cambiarTabCatalogo('borradores')}
           >
             <ErpIcon name="clipboard" size={15} />
             <span>Borradores ({productosBorradores.length})</span>
@@ -2024,7 +2058,7 @@ export default function CatalogoAdminPage() {
           <button
             type="button"
             className={tab === 'bajas' ? 'activo' : ''}
-            onClick={() => setTab('bajas')}
+            onClick={() => cambiarTabCatalogo('bajas')}
           >
             <ErpIcon name="folder" size={15} />
             <span>Dados de Baja ({productosInactivos.length})</span>
@@ -2033,7 +2067,7 @@ export default function CatalogoAdminPage() {
           <button
             type="button"
             className={tab === 'banners' ? 'activo' : ''}
-            onClick={() => setTab('banners')}
+            onClick={() => cambiarTabCatalogo('banners')}
           >
             <ErpIcon name="tag" size={15} />
             <span>Banners ({banners.length})</span>
@@ -2043,7 +2077,7 @@ export default function CatalogoAdminPage() {
             <button
               type="button"
               className={tab === 'auditoria' ? 'activo' : ''}
-              onClick={() => setTab('auditoria')}
+              onClick={() => cambiarTabCatalogo('auditoria')}
             >
               <ErpIcon name="shield" size={15} />
               <span>Bitácora ({bitacora.length})</span>
