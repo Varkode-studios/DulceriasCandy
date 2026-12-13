@@ -2040,6 +2040,7 @@ svg{width:1em;height:1em;fill:currentColor}
   .accion-vertodo--izq:hover .accion-vertodo__ico{transform:none}
   .catnav__progreso{display:none}
   .acc__n--pop,
+  .acc__msg-badge--pop,
   .ico-heart--pop{animation:none !important}
   .cat-cab--entrada,
   .rejilla--stagger > .prod{animation:none !important}
@@ -5039,10 +5040,42 @@ svg{width:1em;height:1em;fill:currentColor}
 
 /* Botón cuenta en encabezado */
 .acc .ico-user { font-size: 22px; }
+.acc__avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
 .acc__avatar {
   width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center;
   background: var(--amarillo); color: var(--uva); font-family: var(--marca-fam);
   font-weight: 800; font-size: 15px; line-height: 1; box-shadow: 0 0 0 2px rgba(255, 255, 255, .55);
+}
+.acc__msg-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: #2e1038;
+  color: #ffffff;
+  border: 2px solid #e6007e;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(46, 16, 56, .28);
+  transform-origin: center;
+}
+.acc__msg-badge[hidden] { display: none; }
+.acc__msg-badge--pop {
+  animation: accBadgePop .32s ease-out;
 }
 
 /* Modal Mi Cuenta */
@@ -5302,8 +5335,98 @@ svg{width:1em;height:1em;fill:currentColor}
 .cuenta__aviso { background: #FFF1F3; border: 1px solid #FECDD3; color: #BE123C; border-radius: 12px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }
 .cuenta__ok { background: #ECFDF3; border: 1px solid #ABEFC6; color: #05603A; border-radius: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.5; margin-bottom: 16px; }
 .cuenta__ok b { display: block; margin-bottom: 2px; }
-.cuenta__volver { display: flex; margin: 10px auto 0; }
+.cuenta__volver { display: flex; margin: 12px auto 0; }
 .cuenta__nota { font-size: 12px; color: var(--tenue); text-align: center; margin-top: 18px; padding-bottom: 4px; line-height: 1.5; }
+
+/* Estado de confirmación "Revisa tu correo" dentro de <dialog id="cuenta"> */
+.rec-modal-ok {
+  padding: 6px 0 4px;
+}
+.rec-modal-ok--in {
+  animation: recModalOkIn .24s cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes recModalOkIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rec-modal-ok__emblema {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  margin-bottom: 18px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #FFF0F7 0%, #F8E8F8 100%);
+  color: var(--marca);
+  box-shadow:
+    0 10px 24px rgba(236, 0, 140, .14),
+    0 0 0 6px rgba(236, 0, 140, .05);
+}
+.rec-modal-ok--in .rec-modal-ok__emblema {
+  animation: recModalOkPop .34s cubic-bezier(.22, 1.3, .36, 1) both;
+}
+@keyframes recModalOkPop {
+  from { opacity: 0; transform: scale(.86); }
+  to { opacity: 1; transform: scale(1); }
+}
+.rec-modal-ok__emblema svg {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: currentColor;
+}
+.rec-modal-ok__t {
+  margin: 0 0 10px;
+  font-family: var(--marca-fam);
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--uva);
+}
+.rec-modal-ok__msg {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--texto-2);
+}
+.rec-modal-ok__correo {
+  display: inline-block;
+  padding: 1.5px 9px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: #F6F4F8;
+  color: var(--uva);
+  font-weight: 600;
+  word-break: break-word;
+}
+.rec-modal-ok__spam {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 22px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--tenue);
+}
+.rec-modal-ok__spam svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  fill: none;
+  stroke: currentColor;
+}
+.rec-modal-ok__chev {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  flex-shrink: 0;
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
+}
+.rec-modal-ok__btn:hover:not(:disabled) .rec-modal-ok__chev {
+  transform: translateX(-3px);
+}
 
 /* Visor interno de documentos legales (borrador) dentro del top-layer de <dialog id="cuenta"> */
 .cuenta-legal {
@@ -5438,6 +5561,454 @@ svg{width:1em;height:1em;fill:currentColor}
   .cuenta__t { font-size: 23px; }
   .cuenta-legal { padding: 12px; }
   .campo input { font-size: 16px; }
+}
+
+/* ── Recuperación de contraseña (/mi-cuenta?modo=nueva-clave) ── */
+.rec-pagina {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(620px 380px at 8% 12%, rgba(236, 0, 140, .06), transparent 70%),
+    radial-gradient(560px 360px at 92% 88%, rgba(60, 16, 83, .06), transparent 70%),
+    #FDF8FC;
+}
+.rec-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 16px 76px;
+}
+.rec-shell {
+  width: 100%;
+  max-width: 880px;
+  background: #FFFFFF;
+  border: 1px solid rgba(60, 16, 83, .08);
+  border-radius: 24px;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 350px 1fr;
+  box-shadow:
+    0 24px 58px rgba(45, 11, 66, .13),
+    0 4px 16px rgba(236, 0, 140, .05);
+  animation: recShellIn .32s cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes recShellIn {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.rec-side {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  padding: 38px 30px;
+  color: #FFFFFF;
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 255, 255, .18) 0 2px, transparent 3px) 0 0 / 26px 26px,
+    linear-gradient(150deg, #3C1053 0%, #7A1E86 50%, var(--marca) 100%);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 22px;
+}
+.rec-side::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 320px;
+  height: 320px;
+  right: -130px;
+  bottom: -140px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(254, 221, 0, .34), transparent 65%);
+  pointer-events: none;
+}
+.rec-side__logo {
+  width: 176px;
+  height: auto;
+  align-self: center;
+  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, .25));
+  transform-origin: 50% 0;
+  animation: cuenta-colgar 3.2s ease-in-out infinite alternate;
+}
+.rec-side__copy {
+  display: grid;
+  gap: 10px;
+}
+.rec-side__lema {
+  margin: 0;
+  font-family: var(--marca-fam);
+  font-weight: 800;
+  font-size: 30px;
+  line-height: 1.08;
+  color: #FFFFFF;
+}
+.rec-side__lema span {
+  color: var(--amarillo);
+}
+.rec-side__desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, .90);
+}
+.rec-side__lista {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 11px;
+}
+.rec-side__lista li {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: rgba(255, 255, 255, .94);
+}
+.rec-side__ico {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, .15);
+  border: 1px solid rgba(255, 255, 255, .16);
+  color: #FFE97D;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.rec-side__ico svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+}
+
+.rec-main {
+  padding: 40px 38px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 430px;
+}
+.rec-estado {
+  animation: recEstadoIn .22s cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes recEstadoIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.rec-titulo {
+  margin: 0 0 8px;
+  font-family: var(--marca-fam);
+  font-size: 27px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--uva);
+}
+.rec-sub {
+  margin: 0 0 22px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--texto-2);
+}
+
+.rec-cuenta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  margin: 2px 0 20px;
+  padding: 6px 14px 6px 8px;
+  border-radius: 999px;
+  background: #F6F4F8;
+  color: var(--texto-2);
+  font-size: 13px;
+  line-height: 1.3;
+}
+.rec-cuenta-pill__ico {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  color: var(--marca);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 4px rgba(60, 16, 83, .08);
+}
+.rec-cuenta-pill__ico svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+}
+.rec-cuenta-pill__txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rec-cuenta-pill__txt b {
+  color: var(--uva);
+  font-weight: 600;
+}
+
+.rec-form {
+  display: grid;
+  gap: 2px;
+}
+.rec-alerta {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  background: #FFF1F3;
+  border: 1px solid #FECDD3;
+  color: #BE123C;
+  border-radius: 13px;
+  padding: 11px 13px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.42;
+  margin-bottom: 16px;
+}
+.rec-alerta svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  fill: none;
+  stroke: currentColor;
+}
+
+.rec-reqs {
+  background: #FAF8FC;
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin: 2px 0 18px;
+  display: grid;
+  gap: 9px;
+}
+.rec-req {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #776C84;
+  transition: color .2s ease;
+}
+.rec-req__ico {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ECE7F2;
+  color: #9A8EAD;
+  display: grid;
+  place-items: center;
+  transition:
+    background-color .22s ease,
+    color .22s ease,
+    transform .24s cubic-bezier(.22, 1.35, .36, 1);
+}
+.rec-req__ico svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+}
+.rec-req--ok {
+  color: #007A3B;
+  font-weight: 600;
+}
+.rec-req--ok .rec-req__ico {
+  background: #DCFCE7;
+  color: #008A43;
+  transform: scale(1.06);
+}
+
+.rec-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 46px;
+  padding: 12px 22px;
+  border: none;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .01em;
+  text-decoration: none;
+  cursor: pointer;
+  background: var(--marca);
+  color: #FFFFFF;
+  box-shadow: 0 8px 20px rgba(236, 0, 140, .24);
+  transition:
+    background-color .18s ease,
+    transform .16s cubic-bezier(.22, 1, .36, 1),
+    box-shadow .18s ease,
+    opacity .18s ease;
+}
+.rec-cta:hover:not(:disabled) {
+  background: var(--marca-osc);
+  color: #FFFFFF;
+  transform: translateY(-1px);
+  box-shadow: 0 12px 24px rgba(236, 0, 140, .32);
+}
+.rec-cta:active:not(:disabled) {
+  transform: scale(.985);
+  box-shadow: 0 5px 12px rgba(236, 0, 140, .22);
+}
+.rec-cta:disabled {
+  opacity: .50;
+  box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
+}
+.rec-cta:focus:not(:focus-visible) { outline: none; }
+.rec-cta:focus-visible { outline: 2px solid var(--uva); outline-offset: 2px; }
+.rec-cta__ico {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  flex-shrink: 0;
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1);
+}
+.rec-cta:hover:not(:disabled) .rec-cta__ico {
+  transform: translateX(3.5px);
+}
+
+.rec-validando {
+  text-align: center;
+  padding: 36px 12px;
+}
+.rec-validando__t {
+  margin: 0 0 6px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--uva);
+}
+.rec-validando__sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--texto-2);
+}
+
+.rec-emblema {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  margin-bottom: 18px;
+}
+.rec-emblema--ok {
+  background: linear-gradient(135deg, #ECFDF3 0%, #DCFCE7 100%);
+  color: #00A650;
+  box-shadow: 0 10px 24px rgba(0, 166, 80, .14);
+  animation: recOkPop .38s cubic-bezier(.22, 1.3, .36, 1) both;
+}
+.rec-emblema--ok svg {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+}
+.rec-emblema--ok polyline {
+  stroke-dasharray: 28;
+  stroke-dashoffset: 28;
+  animation: recOkDraw .36s cubic-bezier(.22, 1, .36, 1) .12s forwards;
+}
+.rec-emblema--alerta {
+  background: linear-gradient(135deg, #FEF6E4 0%, #FDE8C8 100%);
+  color: #C25E00;
+  box-shadow: 0 10px 22px rgba(194, 94, 0, .12);
+}
+.rec-emblema--alerta svg {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: currentColor;
+}
+@keyframes recOkPop {
+  from { opacity: 0; transform: scale(.82); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes recOkDraw {
+  to { stroke-dashoffset: 0; }
+}
+
+.rec-ok-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #ECFDF3;
+  border: 1px solid #ABEFC6;
+  color: #05603A;
+  border-radius: 14px;
+  padding: 13px 15px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  margin-bottom: 18px;
+}
+.rec-ok-box svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  fill: none;
+  stroke: currentColor;
+}
+
+@media (max-width: 780px) {
+  .rec-wrap {
+    align-items: flex-start;
+    padding: 20px 14px 82px;
+  }
+  .rec-shell {
+    grid-template-columns: 1fr;
+    border-radius: 22px;
+  }
+  .rec-side {
+    padding: 24px 22px;
+    gap: 14px;
+  }
+  .rec-side__logo {
+    width: 120px;
+    align-self: flex-start;
+  }
+  .rec-side__lema {
+    font-size: 24px;
+  }
+  .rec-side__lista {
+    display: none;
+  }
+  .rec-main {
+    padding: 28px 22px 30px;
+    min-height: 0;
+  }
+  .rec-titulo {
+    font-size: 24px;
+  }
+}
+@media (max-width: 480px) {
+  .rec-main {
+    padding: 24px 18px 26px;
+  }
+  .rec-shell .campo input {
+    font-size: 16px;
+  }
 }
 
 /* Marcas de pago y Checkout */
@@ -5983,15 +6554,25 @@ svg{width:1em;height:1em;fill:currentColor}
   .cuenta__dulce, .cuenta__logo,
   .cuenta[open], .cuenta[open]::backdrop, .cuenta.cuenta--cerrando, .cuenta.cuenta--cerrando::backdrop,
   .cuenta-vista-in,
+  .rec-modal-ok--in, .rec-modal-ok--in .rec-modal-ok__emblema,
+  .rec-shell, .rec-side__logo, .rec-estado, .rec-emblema--ok,
   .pago[open], .pago[open]::backdrop, .pago.pago--cerrando, .pago.pago--cerrando::backdrop,
   .pago-paso-in, .pago-anim-in { animation: none !important; }
+  .rec-emblema--ok polyline { animation: none !important; stroke-dashoffset: 0 !important; }
   .tarjeta__cara, .pago__pasos li + li::before, .pago__pasos b, .suc-dd__menu, .suc-dd__chev,
-  .cuenta__tabs-ind, .cuenta-legal, .cuenta-legal__panel, .chk-candy__box svg { transition: none !important; }
+  .cuenta__tabs-ind, .cuenta-legal, .cuenta-legal__panel, .chk-candy__box svg,
+  .rec-modal-ok__chev,
+  .rec-req, .rec-req__ico, .rec-cta, .rec-cta__ico { transition: none !important; }
   .pago__pasos li[aria-current] b,
   .cuenta__cerrar:active,
   .cuenta-legal__cerrar:active,
   .cuenta .cuenta__cta:hover:not(:disabled),
   .cuenta .cuenta__cta:active:not(:disabled),
+  .rec-modal-ok__btn:hover:not(:disabled) .rec-modal-ok__chev,
+  .rec-req--ok .rec-req__ico,
+  .rec-cta:hover:not(:disabled),
+  .rec-cta:active:not(:disabled),
+  .rec-cta:hover:not(:disabled) .rec-cta__ico,
   .pago__cerrar:active,
   .opcion:active,
   .pago__cambiar-btn:active,

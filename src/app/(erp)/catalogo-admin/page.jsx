@@ -38,6 +38,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
+import { publicarPingReabastecimiento } from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
@@ -1437,6 +1438,59 @@ export default function CatalogoAdminPage() {
           valor_anterior: valoresAntes.join(' · ') || 'Valores previos',
           valor_nuevo: valoresNuevos.join(' · ') || 'Valores actualizados'
         });
+      }
+
+      // Aviso no bloqueante de reabastecimiento para clientes con este dulce en Favoritos/Listas.
+      // Alinea encabezados con `/api/admin/*`: envía `Bearer` si existe y `x-erp-demo-admin` desde
+      // `candy_erp_sesion` como respaldo local cuando otra pestaña de `localhost` usa sesión de cliente web.
+      const stockPrevio = Number(original.stock_web || 0);
+      const stockNuevo = Number(prod.stock_web || 0);
+      if (stockPrevio <= 0 && stockNuevo > 0) {
+        try {
+          const headersReab = { 'Content-Type': 'application/json' };
+          const { data: sess } = await supabase.auth.getSession();
+          if (sess?.session?.access_token) {
+            headersReab.Authorization = `Bearer ${sess.session.access_token}`;
+          }
+          try {
+            const sesionLocal = JSON.parse(localStorage.getItem('candy_erp_sesion') || 'null');
+            const correoSige = sesionLocal?.correo || sesionLocal?.email;
+            if (correoSige && sesionLocal?.rol) {
+              headersReab['x-erp-demo-admin'] = correoSige;
+            }
+          } catch (_) {}
+
+          if (headersReab.Authorization || headersReab['x-erp-demo-admin']) {
+            fetch('/api/admin/reabastecimiento', {
+              method: 'POST',
+              headers: headersReab,
+              body: JSON.stringify({
+                id_producto: prod.id_producto,
+                codigo_barras: prod.codigo_barras,
+                nombre_dulce: prod.nombre_dulce,
+                stock_anterior: stockPrevio,
+                stock_nuevo: stockNuevo
+              })
+            })
+              .then(async (resReab) => {
+                const payloadReab = await resReab.json().catch(() => ({}));
+                if (!resReab.ok) {
+                  console.warn(
+                    `[Catálogo] Aviso de reabastecimiento rechazado (${resReab.status}):`,
+                    payloadReab?.error || 'Sin detalle'
+                  );
+                  return;
+                }
+                // Ping ligero del mismo origen para actualizar pestañas abiertas de la tienda sin esperar al intervalo
+                if (Number(payloadReab?.clientesNotificados || 0) > 0) {
+                  publicarPingReabastecimiento();
+                }
+              })
+              .catch(errReab => console.warn('[Catálogo] Aviso de reabastecimiento omitido:', errReab));
+          }
+        } catch (errReab) {
+          console.warn('[Catálogo] Error no crítico al disparar aviso de reabastecimiento:', errReab);
+        }
       }
 
       notificarExito('Cambios guardados', `Se actualizó "${prod.nombre_dulce}" correctamente.`);

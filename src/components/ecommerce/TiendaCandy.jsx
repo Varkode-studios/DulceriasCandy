@@ -61,7 +61,18 @@ import { createClient } from '@/lib/supabase/client';
 import MiCuentaPanel from '@/components/ecommerce/MiCuentaPanel';
 import CandyPlusLanding from '@/components/ecommerce/CandyPlusLanding';
 import TiendaToastHost from '@/components/ecommerce/TiendaToastHost';
-import { notificarTienda } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  CANAL_SYNC_REABASTECIMIENTO,
+  EVENTO_MENSAJES_ACTUALIZADOS,
+  limpiarColaToasts,
+  notificarMensajesActualizados,
+  notificarTienda
+} from '@/lib/ecommerce/notificacionesTienda';
+import {
+  filtrarReabastecimientosParaToast,
+  limpiarEstadoReabastecimientoSesion,
+  registrarReabastecimientosMostrados
+} from '@/lib/ecommerce/reabastecimientoCliente';
 import {
   buscarProductosInteligente,
   normalizarTexto,
@@ -248,6 +259,7 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
   const redirigiendoPlusRef = useRef(false);
   const productoFichaActivoRef = useRef(null);
   const firmaFichaActivaRef = useRef('');
+  const refrescoMensajesEnVueloRef = useRef(false);
   const [seccionCuenta, setSeccionCuenta] = useState(() =>
     esVistaCuenta ? normalizarSeccionCuenta(seccionCuentaInicial) : null
   );
@@ -864,6 +876,269 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
         if (icoExtra) icoExtra.classList.remove('ico-heart--pop');
         timerRef.current = null;
       }, 360);
+    }
+
+    let mensajesNoLeidosActual = 0;
+
+    /**
+     * Actualiza la insignia numérica ciruela oscuro en el avatar de `Mi cuenta` del encabezado
+     * (`#cuenta-msg-badge`) y el contador del menú desplegable (`#dd-msg-txt`).
+     * Solo es visible cuando existe sesión autenticada y el conteo es `> 0`.
+     *
+     * @param {number} [conteo=0] - Cantidad actual de avisos no leídos en `tbl_mensajes_cliente`.
+     */
+    function pintarIndicadorMensajes(conteo = 0) {
+      const n = usuario ? Math.max(0, Number(conteo || 0)) : 0;
+      const anterior = mensajesNoLeidosActual;
+      mensajesNoLeidosActual = n;
+
+      const textoBadge = n > 99 ? '99+' : String(n);
+      const badge = $('#cuenta-msg-badge');
+      if (badge) {
+        badge.textContent = textoBadge;
+        badge.hidden = n <= 0;
+        badge.setAttribute(
+          'aria-label',
+          n === 1 ? 'Tienes 1 mensaje sin leer' : `Tienes ${n} mensajes sin leer`
+        );
+        if (n > anterior && n > 0 && !quieto()) {
+          badge.classList.remove('acc__msg-badge--pop');
+          void badge.offsetWidth;
+          badge.classList.add('acc__msg-badge--pop');
+        }
+      }
+      const ddMsg = $('#dd-msg-txt');
+      if (ddMsg) {
+        ddMsg.textContent = textoBadge;
+        ddMsg.hidden = n <= 0;
+      }
+    }
+
+    /**
+     * Marca individualmente un mensaje como leído en `tbl_mensajes_cliente` al pulsar
+     * `"Ver producto ›"` desde el toast, restando 1 al contador global inmediatamente.
+     *
+     * @param {string} idMensaje - UUID del mensaje en `tbl_mensajes_cliente`.
+     */
+    async function marcarMensajeLeidoDesdeToast(idMensaje) {
+      if (!usuario?.id_cliente || !idMensaje) return;
+      const siguienteConteo = Math.max(0, mensajesNoLeidosActual - 1);
+      pintarIndicadorMensajes(siguienteConteo);
+      notificarMensajesActualizados(siguienteConteo);
+      try {
+        const { data: sess } = await supabase.auth.getSession();
+        const token = sess?.session?.access_token;
+        if (!token) return;
+        await fetch('/api/clientes/perfil', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ seccion: 'mensajes_leidos', ids: [idMensaje] })
+        });
+      } catch (_) {}
+    }
+
+    /**
+     * Navega de forma segura hacia la ficha de un producto específico desde el botón de acción
+     * de un toast píldora (funciona tanto en `/` como desde `/candy-plus` o `/mi-cuenta`).
+     *
+     * @param {string} idProd - Identificador o código de barras del producto.
+     */
+    function navegarAProductoDesdeToast(idProd) {
+      const destinoHash = `#/producto/${encodeURIComponent(String(idProd))}`;
+      if (esVistaExterna) {
+        nextRouterRef.current.push(`/${destinoHash}`);
+      } else {
+        location.hash = destinoHash;
+      }
+    }
+
+    /**
+     * Procesa los avisos de reabastecimiento no leídos provenientes exclusivamente de
+     * `tbl_mensajes_cliente` (Supabase) cuando el cliente tiene sesión autenticada activa.
+     * Deduplica por sesión de navegador en `sessionStorage` para no repetir el toast al recargar
+     * y consolida 2+ productos en un único toast píldora respetando el respiro tras bienvenida.
+     *
+     * @param {Array<Object>} [mensajesDB=[]] - Avisos persistidos devueltos por `GET /api/clientes/perfil`.
+     */
+    function procesarAvisosReabastecimientoDB(mensajesDB = []) {
+      if (!usuario?.id_cliente || !Array.isArray(mensajesDB) || mensajesDB.length === 0) return;
+
+      const pendientes = filtrarReabastecimientosParaToast(usuario.id_cliente, mensajesDB);
+      if (pendientes.length === 0) return;
+
+      registrarReabastecimientosMostrados(
+        usuario.id_cliente,
+        pendientes.map(m => m.id_mensaje)
+      );
+
+      if (pendientes.length === 1) {
+        const msg = pendientes[0];
+        const claveProd = String(msg.codigo_barras || msg.id_producto || '');
+        const prodEnCatalogo = claveProd
+          ? PRODUCTOS.find(p => String(p.id) === claveProd)
+          : null;
+        const nombreProd =
+          msg.nombre_producto ||
+          prodEnCatalogo?.nombre ||
+          String(msg.cuerpo || '')
+            .replace(/^¡?Ya volvió!\s*/i, '')
+            .replace(/\s*ya tiene existencia disponible\.?$/i, '')
+            .trim() ||
+          'Producto de tus favoritos';
+        const imagenProd = msg.imagen_url || prodEnCatalogo?.img || '';
+
+        notificarTienda({
+          titulo: '¡Ya está disponible!',
+          mensaje: nombreProd,
+          tipo: 'exito',
+          icono: 'favorito',
+          imagen: imagenProd,
+          prioridad: 'stock',
+          esperarCierreActual: true,
+          duracion: 6500,
+          accion: {
+            texto: 'Ver producto',
+            onClick: () => {
+              marcarMensajeLeidoDesdeToast(msg.id_mensaje);
+              if (claveProd) {
+                navegarAProductoDesdeToast(claveProd);
+              } else if (esVistaCuenta) {
+                setSeccionCuenta('mensajes');
+                window.history.replaceState({}, '', '/mi-cuenta?tab=mensajes');
+              } else {
+                nextRouterRef.current.push('/mi-cuenta?tab=mensajes');
+              }
+            }
+          }
+        });
+        return;
+      }
+
+      notificarTienda({
+        titulo: '¡Volvieron tus favoritos!',
+        mensaje: `${pendientes.length} productos guardados ya tienen stock`,
+        tipo: 'marca',
+        icono: 'favorito',
+        prioridad: 'stock',
+        esperarCierreActual: true,
+        duracion: 6500,
+        accion: {
+          texto: 'Ver mensajes',
+          onClick: () => {
+            if (esVistaCuenta) {
+              setSeccionCuenta('mensajes');
+              window.history.replaceState({}, '', '/mi-cuenta?tab=mensajes');
+            } else {
+              nextRouterRef.current.push('/mi-cuenta?tab=mensajes');
+            }
+          }
+        }
+      });
+    }
+
+    /** Intervalo mínimo (ms) entre revalidaciones automáticas para evitar ráfagas al alternar pestañas. */
+    const THROTTLE_REVALIDACION_MENSAJES_MS = 5000;
+    /** Frecuencia (ms) de revalidación pasiva únicamente con pestaña visible y sesión activa. */
+    const INTERVALO_REVALIDACION_MENSAJES_MS = 45000;
+
+    let ultimoRefrescoMensajesTs = 0;
+    let timerRevalidacionMensajes = null;
+    let canalSyncReabastecimiento = null;
+    let mensajesDiferidosPorPago = null;
+
+    /**
+     * Detiene el intervalo pasivo de 45 s de revalidación de mensajes (al ocultar la pestaña,
+     * cerrar sesión o desmontar la vista).
+     */
+    function detenerIntervaloMensajes() {
+      if (timerRevalidacionMensajes) {
+        clearInterval(timerRevalidacionMensajes);
+        timerRevalidacionMensajes = null;
+      }
+    }
+
+    /**
+     * Activa el intervalo suave de 45 s exclusivamente si existe sesión de cliente autenticada
+     * y la pestaña se encuentra visible (`document.visibilityState === 'visible'`).
+     */
+    function programarIntervaloMensajes() {
+      detenerIntervaloMensajes();
+      if (signal.aborted || !usuario?.id_cliente || document.visibilityState !== 'visible') {
+        return;
+      }
+      timerRevalidacionMensajes = setInterval(() => {
+        if (signal.aborted || !usuario?.id_cliente || document.visibilityState !== 'visible') {
+          detenerIntervaloMensajes();
+          return;
+        }
+        refrescarMensajesSilencioso();
+      }, INTERVALO_REVALIDACION_MENSAJES_MS);
+    }
+
+    /**
+     * Revalida en segundo plano los mensajes persistidos del cliente autenticado usando el modo
+     * ligero `GET /api/clientes/perfil?soloMensajes=1` (sin WebSockets ni recarga de página).
+     *
+     * Garantías estrictas:
+     * - Sale al instante sin sesión autenticada o si ya hay una petición en vuelo (`refrescoMensajesEnVueloRef`).
+     * - Aplica throttle de 5 s (salvo ping explícito `forzar` por `BroadcastChannel`).
+     * - Jamás invoca `pintarCatalogo`, ni altera `#rejilla`, `window.scrollY`, carrito ni checkout.
+     * - Si el modal `Finalizar compra` (`#pago`) está abierto, solo actualiza el badge y difiere
+     *   el toast píldora hasta que cierre el checkout.
+     *
+     * @param {{ forzar?: boolean }} [opciones] - Si `forzar` es `true`, omite el throttle de 5 s.
+     * @returns {Promise<void>}
+     */
+    async function refrescarMensajesSilencioso({ forzar = false } = {}) {
+      if (signal.aborted || !usuario?.id_cliente || refrescoMensajesEnVueloRef.current) return;
+
+      const ahora = Date.now();
+      if (!forzar && ahora - ultimoRefrescoMensajesTs < THROTTLE_REVALIDACION_MENSAJES_MS) {
+        return;
+      }
+
+      const idClienteSolicitado = usuario.id_cliente;
+      refrescoMensajesEnVueloRef.current = true;
+      ultimoRefrescoMensajesTs = ahora;
+
+      try {
+        const { data: sess } = await supabase.auth.getSession();
+        const token = sess?.session?.access_token;
+        if (!token || signal.aborted || usuario?.id_cliente !== idClienteSolicitado) return;
+
+        const res = await fetch('/api/clientes/perfil?soloMensajes=1', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store'
+        });
+        if (!res.ok || signal.aborted || usuario?.id_cliente !== idClienteSolicitado) return;
+
+        const payload = await res.json().catch(() => ({}));
+        if (!Array.isArray(payload.mensajesDB)) return;
+
+        const noLeidos =
+          typeof payload.noLeidos === 'number'
+            ? payload.noLeidos
+            : payload.mensajesDB.filter(m => !m.leido).length;
+
+        pintarIndicadorMensajes(noLeidos);
+        notificarMensajesActualizados(noLeidos, payload.mensajesDB);
+
+        // Por qué: evita mostrar un toast encima del flujo de pago; se difiere hasta cerrar `#pago`.
+        if ($('#pago')?.open) {
+          mensajesDiferidosPorPago = payload.mensajesDB;
+          return;
+        }
+
+        mensajesDiferidosPorPago = null;
+        procesarAvisosReabastecimientoDB(payload.mensajesDB);
+      } catch (_) {
+        // Revalidación silenciosa: nunca interrumpe la experiencia del comprador
+      } finally {
+        refrescoMensajesEnVueloRef.current = false;
+      }
     }
 
     /**
@@ -3526,6 +3801,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           guardarListasCliente(usuario.id_cliente, payload.listas);
           recalcularEstadoFavoritos();
           actualizarCorazonesEnDOM();
+          if (Array.isArray(payload.mensajesDB)) {
+            const noLeidos = payload.mensajesDB.filter(m => !m.leido).length;
+            pintarIndicadorMensajes(noLeidos);
+            notificarMensajesActualizados(noLeidos, payload.mensajesDB);
+            procesarAvisosReabastecimientoDB(payload.mensajesDB);
+          }
+          ultimoRefrescoMensajesTs = Date.now();
+          programarIntervaloMensajes();
         }
       } catch (_) {}
     }
@@ -3845,6 +4128,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         b.setAttribute('aria-selected', on);
         b.tabIndex = on ? 0 : -1;
       });
+      $('#cuenta-t').hidden = false;
+      $('#cuenta-sub').hidden = false;
       $('#cuenta-t').textContent =
         v === 'perfil'
           ? `Hola, ${primerNombre(usuario.nombre)}`
@@ -3866,7 +4151,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           : cfg.s;
 
       $$('form', dlg).forEach(limpiarErrores);
-      if (v === 'recuperar'){ $('#recuperar-pasos').hidden = false; $('#recuperar-ok').hidden = true; }
+      if (v === 'recuperar'){
+        $('#recuperar-pasos').hidden = false;
+        const okEl = $('#recuperar-ok');
+        okEl.hidden = true;
+        okEl.classList.remove('rec-modal-ok--in');
+      }
       if (v === 'perfil') pintarPerfil();
 
       const cuerpoCuenta = $('.cuenta__cuerpo', dlg);
@@ -3930,6 +4220,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     }
 
     async function ejecutarCerrarSesion(silencioso = false) {
+      const idSalida = usuario?.id_cliente || null;
       const nombreSalida = usuario?.nombre ? primerNombre(usuario.nombre) : '';
       cerrarMenuCuenta();
       await API.salir();
@@ -3937,14 +4228,20 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       setUsuarioPlusEstado(null);
       pendienteIrAPlus = false;
       try { localStorage.removeItem(LLAVE_SESION); } catch (_) {}
+      detenerIntervaloMensajes();
+      mensajesDiferidosPorPago = null;
+      ultimoRefrescoMensajesTs = 0;
+      limpiarEstadoReabastecimientoSesion(idSalida);
+      limpiarColaToasts();
       recalcularEstadoFavoritos();
       actualizarCorazonesEnDOM();
+      pintarIndicadorMensajes(0);
+      notificarMensajesActualizados(0);
       pintarCuenta();
       if (dlg.open) dlg.close();
       if (!silencioso) {
         notificarTienda({
           titulo: nombreSalida ? `¡Hasta pronto, ${nombreSalida}!` : 'Sesión cerrada correctamente',
-          mensaje: 'Cerraste tu sesión de forma segura. ¡Vuelve cuando quieras!',
           tipo: 'neutro',
           icono: 'logout',
           duracion: 3200,
@@ -4049,7 +4346,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         : `${svgUsuarioCarrito}<span class="carrito__cuenta-txt">Para finalizar tu compra te pediremos <button type="button" class="link" data-abrir-cuenta>iniciar sesión o crear una cuenta</button>.</span>`;
     }
 
-    function entrar(u, saludo, subtitulo = ''){
+    function entrar(u, saludo){
       usuario = mapearClienteSesion(u);
       setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
       guardarJSON(LLAVE_SESION, usuario);
@@ -4064,17 +4361,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       pendienteIrAPlus = false;
       dlg.close();
 
-      const mensajeDetalle =
-        subtitulo ||
-        (usuario.es_miembro_plus
-          ? 'Sesión Candy Plus activa · Tus beneficios y favoritos están listos.'
-          : 'Sesión iniciada · Tus favoritos y tu carrito están listos.');
-
       notificarTienda({
         titulo: saludo,
-        mensaje: mensajeDetalle,
         tipo: 'marca',
         icono: 'cuenta',
+        prioridad: 'bienvenida',
         duracion: 3400,
         persistirNavegacion: Boolean(continuarPlus)
       });
@@ -4248,17 +4539,16 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           });
           return;
         }
-        const subtituloBienvenida = r.valor.correo_enviado
-          ? 'Tu cuenta ya está activa. Te enviamos un correo de bienvenida.'
-          : 'Tu cuenta ya está activa para guardar favoritos y hacer tus pedidos.';
         entrar(
           r.valor,
-          `¡Bienvenido a Dulcerías Candy, ${primerNombre(r.valor.nombre)}!`,
-          subtituloBienvenida
+          `¡Bienvenido a Dulcerías Candy, ${primerNombre(r.valor.nombre)}!`
         );
       }
     }, { signal });
 
+    // Envío del enlace de recuperación en `<dialog id="cuenta">`:
+    // Por qué: oculta el encabezado previo (`#cuenta-t` / `#cuenta-sub`) al mostrar `#recuperar-ok`
+    // para evitar repetir instrucciones y dispara una entrada animada limpia sin alterar el flujo de Auth.
     $('#form-recuperar').addEventListener('submit', async e => {
       e.preventDefault();
       const f = e.currentTarget;
@@ -4266,8 +4556,16 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const r = await conEspera(f, () => API.recuperar(d.correo.trim()));
       if (r.ok){
         $('#recuperar-correo').textContent = d.correo.trim();
+        $('#cuenta-t').hidden = true;
+        $('#cuenta-sub').hidden = true;
         $('#recuperar-pasos').hidden = true;
-        $('#recuperar-ok').hidden = false;
+        const okEl = $('#recuperar-ok');
+        okEl.hidden = false;
+        if (!quieto()) {
+          okEl.classList.remove('rec-modal-ok--in');
+          void okEl.offsetWidth;
+          okEl.classList.add('rec-modal-ok--in');
+        }
         f.reset();
       }
     }, { signal });
@@ -4350,6 +4648,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         if (Array.isArray(payload.listas)) {
           guardarListasCliente(usuario.id_cliente, payload.listas);
         }
+        if (Array.isArray(payload.mensajesDB)) {
+          const noLeidos = payload.mensajesDB.filter(m => !m.leido).length;
+          pintarIndicadorMensajes(noLeidos);
+          notificarMensajesActualizados(noLeidos, payload.mensajesDB);
+          procesarAvisosReabastecimientoDB(payload.mensajesDB);
+        }
+        ultimoRefrescoMensajesTs = Date.now();
+        programarIntervaloMensajes();
         recalcularEstadoFavoritos();
         actualizarCorazonesEnDOM();
         pintarCuenta();
@@ -5073,6 +5379,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       cerrarSucDd(false);
       if (!carritoAbierto() && !dlg.open) document.body.style.overflow = '';
       if (!$('#pago-listo').hidden) irPaso(1, { animar: false });
+      if (mensajesDiferidosPorPago && usuario?.id_cliente) {
+        const diferidos = mensajesDiferidosPorPago;
+        mensajesDiferidosPorPago = null;
+        procesarAvisosReabastecimientoDB(diferidos);
+      }
     }, { signal });
 
     dlgPago.addEventListener('click', e => {
@@ -5511,6 +5822,51 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     /* ─────────── ARRANQUE INICIAL ─────────── */
     recalcularEstadoFavoritos();
+    // Escucha actualizaciones del buzón desde MiCuentaPanel para sincronizar el indicador al instante
+    window.addEventListener(
+      EVENTO_MENSAJES_ACTUALIZADOS,
+      e => {
+        const noLeidos = Number(e?.detail?.noLeidos ?? 0);
+        pintarIndicadorMensajes(noLeidos);
+      },
+      { signal }
+    );
+
+    // Revalidación automática sin F5: al volver a la pestaña, recuperar foco o recibir ping de SIGE Candy
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.visibilityState === 'visible') {
+          programarIntervaloMensajes();
+          refrescarMensajesSilencioso();
+        } else {
+          detenerIntervaloMensajes();
+        }
+      },
+      { signal }
+    );
+
+    window.addEventListener(
+      'focus',
+      () => {
+        if (document.visibilityState === 'visible') {
+          refrescarMensajesSilencioso();
+        }
+      },
+      { signal }
+    );
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        canalSyncReabastecimiento = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
+        canalSyncReabastecimiento.onmessage = (ev) => {
+          if (ev?.data?.tipo === 'reabastecimiento') {
+            refrescarMensajesSilencioso({ forzar: true });
+          }
+        };
+      }
+    } catch (_) {}
+
     llenarSucursales();
     pintarTarjeta();
     pintarCatnav();
@@ -5658,6 +6014,13 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       timersAgregarTarjeta.clear();
       timersEliminarItem.forEach(t => clearTimeout(t));
       timersEliminarItem.clear();
+      detenerIntervaloMensajes();
+      mensajesDiferidosPorPago = null;
+      refrescoMensajesEnVueloRef.current = false;
+      try {
+        canalSyncReabastecimiento?.close();
+      } catch (_) {}
+      canalSyncReabastecimiento = null;
       ac.abort();
       sincronizarRef.current = null;
     };
@@ -6167,8 +6530,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                 aria-expanded="false"
                 aria-label="Iniciar sesión o crear cuenta"
               >
-                <svg className="ico-user" id="cuenta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 100-10 5 5 0 000 10zm0 2c-4.4 0-8 2.24-8 5v3h16v-3c0-2.76-3.6-5-8-5z"/></svg>
-                <span className="acc__avatar" id="cuenta-avatar" aria-hidden="true" hidden></span>
+                <span className="acc__avatar-wrap">
+                  <svg className="ico-user" id="cuenta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 100-10 5 5 0 000 10zm0 2c-4.4 0-8 2.24-8 5v3h16v-3c0-2.76-3.6-5-8-5z"/></svg>
+                  <span className="acc__avatar" id="cuenta-avatar" aria-hidden="true" hidden></span>
+                  <b className="acc__msg-badge" id="cuenta-msg-badge" aria-label="Mensajes sin leer" hidden>0</b>
+                </span>
                 <span className="acc__txt"><small id="cuenta-saludo">Hola, inicia sesión</small><b>Mi cuenta</b></span>
               </button>
 
@@ -6176,6 +6542,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                 <button type="button" className="cuenta-dd__it" data-cuenta-sec="pedidos" role="menuitem">
                   <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><polyline points="3.27 6.96 12 12.01 20.73 6.96" /><line x1="12" y1="22.08" x2="12" y2="12" /></svg>
                   <span>Pedidos</span>
+                </button>
+
+                <button type="button" className="cuenta-dd__it" data-cuenta-sec="mensajes" role="menuitem">
+                  <svg className="cuenta-dd__svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" /><polyline points="22,6 12,13 2,6" /></svg>
+                  <span>Mensajes</span>
+                  <b id="dd-msg-txt" className="cuenta-dd__fav" hidden>0</b>
                 </button>
 
                 <button type="button" className="cuenta-dd__it" data-cuenta-sec="favoritos" role="menuitem">
@@ -7431,19 +7803,42 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                   <p className="campo__err" id="r-correo-err"></p>
                 </div>
                 <button type="submit" className="btn btn--primario btn--bloque cuenta__cta" data-cargando="Enviando…">Mandar enlace</button>
+
+                <button type="button" className="pago__volver cuenta__volver" data-vista="entrar">
+                  <svg className="pago__volver-ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>Volver a iniciar sesión</span>
+                </button>
               </div>
 
-              <div className="cuenta__ok" id="recuperar-ok" role="status" hidden>
-                <b>Revisa tu correo</b>
-                Si <span id="recuperar-correo"></span> tiene una cuenta, te llegará un enlace para crear una contraseña nueva.
+              <div className="rec-modal-ok" id="recuperar-ok" role="status" aria-live="polite" hidden>
+                <div className="rec-modal-ok__emblema" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M22 10.5V7a2.5 2.5 0 0 0-2.5-2.5h-15A2.5 2.5 0 0 0 2 7v10a2.5 2.5 0 0 0 2.5 2.5H13" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <polyline points="3 6.5 12 12.5 21 6.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <polyline points="16 17.5 18 19.5 22 15" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
+                <h3 className="rec-modal-ok__t">Revisa tu correo</h3>
+                <p className="rec-modal-ok__msg">
+                  Si <span className="rec-modal-ok__correo" id="recuperar-correo"></span> tiene una cuenta, te llegará un enlace para crear una contraseña nueva.
+                </p>
+                <p className="rec-modal-ok__spam">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9.5" strokeWidth="1.9" />
+                    <line x1="12" y1="16" x2="12" y2="12" strokeWidth="1.9" strokeLinecap="round" />
+                    <line x1="12" y1="8.5" x2="12.01" y2="8.5" strokeWidth="2.2" strokeLinecap="round" />
+                  </svg>
+                  <span>Si no lo ves en unos minutos, revisa tu carpeta de spam o correo no deseado.</span>
+                </p>
+                <button type="button" className="btn btn--primario btn--bloque cuenta__cta rec-modal-ok__btn" data-vista="entrar">
+                  <svg className="rec-modal-ok__chev" viewBox="0 0 24 24" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span>Volver a iniciar sesión</span>
+                </button>
               </div>
-
-              <button type="button" className="pago__volver cuenta__volver" data-vista="entrar">
-                <svg className="pago__volver-ico" viewBox="0 0 24 24" aria-hidden="true">
-                  <polyline points="15 18 9 12 15 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                <span>Volver a iniciar sesión</span>
-              </button>
             </form>
 
             <div id="cuenta-perfil" hidden>

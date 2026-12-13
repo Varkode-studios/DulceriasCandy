@@ -11,7 +11,8 @@
  *
  * Tablas de Supabase involucradas:
  * - `tbl_clientes`, `tbl_config_clientes`, `tbl_movimientos_saldo`, `tbl_pedidos`, `tbl_detalle_pedidos`,
- *   `tbl_productos`, `tbl_categorias`, `tbl_facturas_clientes`, `tbl_listas_cliente` y `tbl_lista_items`.
+ *   `tbl_productos`, `tbl_categorias`, `tbl_facturas_clientes`, `tbl_listas_cliente`, `tbl_lista_items`
+ *   y `tbl_mensajes_cliente`.
  */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
@@ -206,15 +207,42 @@ async function asegurarListaFavoritosDB(supabaseAdmin, idCliente) {
  * ========================================================================== */
 
 /**
+ * Normaliza las filas crudas de `tbl_mensajes_cliente` (con join ligero a `tbl_productos`)
+ * al contrato liviano consumido por `TiendaCandy` y `MiCuentaPanel`.
+ *
+ * @param {Array<Object>} [filas=[]] - Filas devueltas por Supabase.
+ * @returns {Array<Object>} Mensajes listos para el Front-Office.
+ */
+function mapearMensajesClienteDB(filas = []) {
+  return (filas || []).map((m) => ({
+    id_mensaje: m.id_mensaje,
+    tipo: m.tipo,
+    titulo: m.titulo,
+    cuerpo: m.cuerpo,
+    id_producto: m.id_producto ?? null,
+    codigo_barras: m.codigo_barras || null,
+    url_accion: m.url_accion || null,
+    leido: Boolean(m.leido),
+    fecha_creacion: m.fecha_creacion,
+    nombre_producto: m.tbl_productos?.nombre_dulce || null,
+    imagen_url: m.tbl_productos?.imagen_url || null,
+  }));
+}
+
+/**
  * Carga en paralelo toda la información del portal Mi Cuenta del cliente autenticado:
  * expediente (`tbl_clientes`, auto-creado si es su primer ingreso), metas Candy Plus
  * (`tbl_config_clientes`), historial de Saldo a Favor (`tbl_movimientos_saldo`), últimos 50 pedidos
  * con su detalle (`tbl_pedidos` + `tbl_detalle_pedidos`), catálogo con stock vigente (`tbl_productos`),
  * facturas emitidas (`tbl_facturas_clientes`) y listas/favoritos (`tbl_listas_cliente`).
- * Bloquea con `403` si la cuenta se encuentra suspendida (`activo === false`).
  *
- * @param {Request} request - Petición HTTP autenticada con token `Bearer`.
- * @returns {Promise<NextResponse>} JSON con el expediente integral o error HTTP.
+ * Modo ligero (`?soloMensajes=1`): consulta únicamente `tbl_mensajes_cliente` con join ligero a
+ * `tbl_productos(nombre_dulce, imagen_url)` y responde `{ mensajesDB, noLeidos }` para revalidación
+ * silenciosa sin recargar el resto del expediente ni impactar el rendimiento del catálogo.
+ * Bloquea con `403` si la cuenta se encuentra suspendida (`activo === false`) en modo completo.
+ *
+ * @param {Request} request - Petición HTTP autenticada con token `Bearer` (admite `?soloMensajes=1`).
+ * @returns {Promise<NextResponse>} JSON con el expediente integral, resumen de mensajes o error HTTP.
  */
 export async function GET(request) {
   try {
@@ -225,9 +253,29 @@ export async function GET(request) {
     }
 
     const authUser = auth.user;
+    const { searchParams } = new URL(request.url);
+    const soloMensajes = searchParams.get('soloMensajes') === '1';
+
+    // Por qué: la revalidación automática de avisos en pestañas abiertas usa una única query liviana
+    // sobre `tbl_mensajes_cliente`, sin consultar pedidos, catálogo completo, listas ni direcciones.
+    if (soloMensajes) {
+      const { data: msgsData, error: msgsErr } = await supabaseAdmin
+        .from('tbl_mensajes_cliente')
+        .select(
+          'id_mensaje, tipo, titulo, cuerpo, id_producto, codigo_barras, url_accion, leido, fecha_creacion, tbl_productos(nombre_dulce, imagen_url)'
+        )
+        .eq('id_cliente', authUser.id)
+        .order('fecha_creacion', { ascending: false })
+        .limit(30);
+
+      const mensajesDB = msgsErr ? [] : mapearMensajesClienteDB(msgsData);
+      const noLeidos = mensajesDB.filter((m) => !m.leido).length;
+      return NextResponse.json({ mensajesDB, noLeidos });
+    }
+
     const correoNorm = String(authUser.email || '').trim().toLowerCase();
 
-    const [cliRes, cfgRes, movRes, pedRes, prodsRes, factRes, listas] = await Promise.all([
+    const [cliRes, cfgRes, movRes, pedRes, prodsRes, factRes, listas, msgsRes] = await Promise.all([
       supabaseAdmin
         .from('tbl_clientes')
         .select('*')
@@ -249,7 +297,7 @@ export async function GET(request) {
       supabaseAdmin
         .from('tbl_productos')
         .select(
-          'id_producto, codigo_barras, nombre_dulce, id_categoria, presentacion, precio_unitario, porcentaje_descuento, stock_web, activo, publicado_web, imagen_url, tbl_categorias(nombre_categoria)'
+          'id_producto, codigo_barras, nombre_dulce, marca, id_categoria, presentacion, precio_unitario, porcentaje_descuento, stock_web, activo, publicado_web, imagen_url, tbl_categorias(nombre_categoria)'
         )
         .order('id_producto'),
       supabaseAdmin
@@ -259,6 +307,14 @@ export async function GET(request) {
         .order('fecha_emision', { ascending: false })
         .limit(50),
       obtenerListasClienteDB(supabaseAdmin, authUser.id),
+      supabaseAdmin
+        .from('tbl_mensajes_cliente')
+        .select(
+          'id_mensaje, tipo, titulo, cuerpo, id_producto, codigo_barras, url_accion, leido, fecha_creacion, tbl_productos(nombre_dulce, imagen_url)'
+        )
+        .eq('id_cliente', authUser.id)
+        .order('fecha_creacion', { ascending: false })
+        .limit(30),
     ]);
 
     let cliente = cliRes.data;
@@ -327,6 +383,7 @@ export async function GET(request) {
       id_producto: p.id_producto,
       codigo_barras: String(p.codigo_barras || p.id_producto),
       nombre_dulce: p.nombre_dulce,
+      marca: p.marca && p.marca !== 'Sin marca / Genérico' ? String(p.marca).trim() : '',
       id_categoria: p.id_categoria,
       categoria: p.tbl_categorias?.nombre_categoria || 'Dulces',
       presentacion: p.presentacion || 'Pieza',
@@ -351,6 +408,7 @@ export async function GET(request) {
       catalogoStock,
       facturas: factRes.data || [],
       listas,
+      mensajesDB: msgsRes?.error ? [] : mapearMensajesClienteDB(msgsRes?.data),
     });
   } catch (err) {
     return NextResponse.json(
@@ -369,9 +427,10 @@ export async function GET(request) {
  * - `'perfil'`: nombre completo, teléfono celular de 10 dígitos y permiso de promociones WhatsApp.
  * - `'direccion'`: domicilio de entrega (validando código postal de Puebla `72XXX`) y sucursal preferida.
  * - `'facturacion'`: datos fiscales CFDI 4.0 (RFC de 12/13 caracteres, razón social, régimen, uso CFDI, C.P. de 5 dígitos y correo fiscal).
+ * - `'mensajes_leidos'`: marca como leídos en `tbl_mensajes_cliente` los avisos persistidos del cliente autenticado.
  *
  * @param {Request} request - Petición HTTP autenticada con `{ seccion, ...campos }`.
- * @returns {Promise<NextResponse>} JSON con `{ cliente }` actualizado o error `400`/`401`/`500`.
+ * @returns {Promise<NextResponse>} JSON con `{ cliente }` o `{ ok: true }` o error `400`/`401`/`500`.
  */
 export async function PATCH(request) {
   try {
@@ -383,6 +442,24 @@ export async function PATCH(request) {
 
     const body = await request.json();
     const seccion = body.seccion;
+
+    if (seccion === 'mensajes_leidos') {
+      const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
+      let query = supabaseAdmin
+        .from('tbl_mensajes_cliente')
+        .update({ leido: true })
+        .eq('id_cliente', auth.user.id)
+        .eq('leido', false);
+      if (ids.length > 0) {
+        query = query.in('id_mensaje', ids);
+      }
+      const { error: msgErr } = await query;
+      if (msgErr) {
+        return NextResponse.json({ error: msgErr.message }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
     const payload = {};
 
     if (seccion === 'perfil') {

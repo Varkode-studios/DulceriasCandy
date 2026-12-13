@@ -40,11 +40,14 @@
  * - Política cero efectivo (`RN_03_03` / `RN_06_02`): seguimiento transparente de Saldo a Favor.
  * - Click & Collect (`RN_05_01` / `RN_05_02`): visualización de folio y código QR de recolección.
  * - Control de agotados (`RN_S08`): al reordenar pedidos o listas, detecta artículos sin stock
- *   y abre modal con hasta 3 alternativas disponibles de la misma categoría o nombre similar.
+ *   y abre modal con hasta 3 alternativas disponibles calculadas en `O(n)` de forma perezosa
+ *   (palabras clave en nombre, misma marca + categoría y proximidad de precio).
+ * - Notificaciones globales: delega avisos a `notificarTienda(...)` (`@/lib/ecommerce/notificacionesTienda`)
+ *   para renderizar el mismo toast píldora unificado (`<TiendaToastHost />`) de toda la tienda.
  * - Autofacturación CFDI 4.0: catálogos SAT (`REGIMENES_SAT`, `USOS_CFDI_SAT`).
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import {
   EVENTO_LISTAS_ACTUALIZADAS,
@@ -58,11 +61,177 @@ import {
   quitarProductoDeLista
 } from '@/lib/ecommerce/listasCliente';
 import { CONFIG_PLUS_BASE, normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
+import {
+  EVENTO_MENSAJES_ACTUALIZADOS,
+  notificarMensajesActualizados,
+  notificarTienda
+} from '@/lib/ecommerce/notificacionesTienda';
 
 const WHATSAPP_TIENDA = '522214349590';
 const LLAVE_ENTREGA = 'candy_entrega_v1';
 const LLAVE_PINATA = 'candy_pinata_v2';
 const LLAVE_BOLSA = 'candy_aguinaldo_v1';
+
+/** Palabras vacías o de empaque excluidas al puntuar similitud por nombre en un catálogo de 500+ productos. */
+const STOPWORDS_DULCERIA = new Set([
+  'de', 'la', 'el', 'los', 'las', 'del', 'con', 'sin', 'para', 'por', 'una', 'uno', 'unos', 'unas',
+  'en', 'al', 'y', 'o', 'a', 'su', 'sus',
+  'gigante', 'mini', 'chico', 'chica', 'grande', 'mediano', 'mediana', 'extra',
+  'bolsa', 'caja', 'paquete', 'display', 'exhibidor', 'bote', 'frasco', 'tarro', 'tira',
+  'pieza', 'piezas', 'pza', 'pzas', 'gr', 'grs', 'kg', 'ml', 'lt',
+  'surtido', 'surtidos', 'surtida', 'surtidas', 'clasico', 'clasicos', 'clasica', 'clasicas',
+  'original', 'originales', 'tradicional', 'dulce', 'dulces', 'marca', 'tipo', 'sabor'
+]);
+
+/**
+ * Normaliza un texto de producto para comparación rápida en `O(n)`:
+ * minúsculas, sin acentos/diacríticos ni signos, y espacios colapsados.
+ *
+ * @param {string} [texto=''] - Cadena original del producto o marca.
+ * @returns {string} Texto normalizado sin diacríticos.
+ */
+function normalizarTextoSimilares(texto = '') {
+  return String(texto)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extrae palabras clave significativas (`>= 3` caracteres, sin stopwords ni números puros)
+ * del nombre de un dulce para priorizar coincidencias reales (p. ej. "mazapan" sobre "de la rosa").
+ *
+ * @param {string} [nombre=''] - Nombre del producto agotado.
+ * @returns {string[]} Lista única de palabras clave normalizadas (conservando el orden de aparición).
+ */
+function extraerPalabrasClave(nombre = '') {
+  const norm = normalizarTextoSimilares(nombre);
+  if (!norm) return [];
+  const vistas = new Set();
+  const resultado = [];
+  for (const token of norm.split(' ')) {
+    if (token.length < 3 || /^\d+$/.test(token) || STOPWORDS_DULCERIA.has(token)) continue;
+    // Normaliza plural simple en español para empatar "gomitas" <-> "gomita" o "mazapanes" <-> "mazapan"
+    const raiz = token.length > 4 && token.endsWith('es')
+      ? token.slice(0, -2)
+      : token.length > 3 && token.endsWith('s')
+      ? token.slice(0, -1)
+      : token;
+    if (!vistas.has(raiz)) {
+      vistas.add(raiz);
+      resultado.push(raiz);
+    }
+  }
+  return resultado;
+}
+
+/**
+ * Selecciona hasta 3 sustitutos disponibles mediante un recorrido lineal rápido `O(n)`
+ * (sin Levenshtein) optimizado para catálogos de 500+ productos (`RN_S08`).
+ *
+ * Prioridad de relevancia:
+ * 1. Coincidencia de palabras clave significativas en el nombre normalizado (con bono al sustantivo principal).
+ * 2. Misma marca + misma categoría.
+ * 3. Misma categoría + menor diferencia de precio respecto al producto agotado.
+ *
+ * @param {Object[]} catalogo - Snapshot vigente de productos con stock (`catalogoStock`).
+ * @param {Object|null} prodCatalogo - Registro en catálogo del producto agotado (si existe).
+ * @param {string} nombreOriginal - Nombre del producto agotado.
+ * @param {Set<string>} [excluidosSet] - Códigos/nombres ya presentes en la lista o pedido para evitar duplicados.
+ * @param {number} [precioRef=0] - Precio de referencia si el agotado no existía en catálogo.
+ * @returns {Object[]} Arreglo de hasta 3 productos sustitutos con `stock_web > 0`.
+ */
+function calcularRecomendacionesSimilares(
+  catalogo,
+  prodCatalogo,
+  nombreOriginal,
+  excluidosSet = null,
+  precioRef = 0
+) {
+  if (!Array.isArray(catalogo) || catalogo.length === 0) return [];
+
+  const idExcluido = prodCatalogo?.id_producto ?? null;
+  const codExcluido = String(prodCatalogo?.codigo_barras || '').trim().toLowerCase();
+  const nomExcluidoNorm = normalizarTextoSimilares(nombreOriginal || prodCatalogo?.nombre_dulce || '');
+  const catObjetivo = prodCatalogo?.id_categoria ?? null;
+  const marcaObjetivo = normalizarTextoSimilares(prodCatalogo?.marca || '');
+  const precioBase = Number(prodCatalogo?.precio_unitario ?? precioRef ?? 0);
+  const palabrasClave = extraerPalabrasClave(nombreOriginal || prodCatalogo?.nombre_dulce || '');
+  const palabraPrincipal = palabrasClave[0] || '';
+
+  // Top-3 en un solo barrido O(n) sin ordenar todo el catálogo cuando escala a 500+ productos
+  const top3 = [];
+
+  for (let i = 0; i < catalogo.length; i += 1) {
+    const p = catalogo[i];
+    if (!p || p.disponible === false || Number(p.stock_web || 0) <= 0) continue;
+
+    if (idExcluido !== null && p.id_producto === idExcluido) continue;
+    const codCand = String(p.codigo_barras || '').trim().toLowerCase();
+    if (codExcluido && codCand === codExcluido) continue;
+
+    const nomCandNorm = normalizarTextoSimilares(p.nombre_dulce || '');
+    if (nomExcluidoNorm && nomCandNorm === nomExcluidoNorm) continue;
+
+    if (excluidosSet && ((codCand && excluidosSet.has(codCand)) || (nomCandNorm && excluidosSet.has(nomCandNorm)))) {
+      continue;
+    }
+
+    let score = 0;
+
+    // 1. Coincidencia de palabras clave significativas en el nombre
+    if (palabrasClave.length > 0 && nomCandNorm) {
+      let hits = 0;
+      for (let k = 0; k < palabrasClave.length; k += 1) {
+        if (nomCandNorm.includes(palabrasClave[k])) hits += 1;
+      }
+      if (hits > 0) {
+        score += hits * 1000;
+        if (palabraPrincipal && nomCandNorm.includes(palabraPrincipal)) {
+          score += 350;
+        }
+      }
+    }
+
+    // 2. Misma marca + misma categoría
+    const mismaCat = catObjetivo !== null && p.id_categoria === catObjetivo;
+    const marcaCand = normalizarTextoSimilares(p.marca || '');
+    const mismaMarca = Boolean(marcaObjetivo && marcaCand && marcaCand === marcaObjetivo);
+
+    if (mismaMarca && mismaCat) {
+      score += 460;
+    } else if (mismaMarca) {
+      score += 200;
+    }
+
+    // 3. Misma categoría + menor diferencia de precio
+    const diffPrecio = precioBase > 0 ? Math.abs(Number(p.precio_unitario || 0) - precioBase) : 0;
+    if (mismaCat) {
+      score += 240 + Math.max(0, 80 - Math.min(80, Math.round(diffPrecio / 4)));
+    } else if (precioBase > 0) {
+      score += Math.max(0, 25 - Math.min(25, Math.round(diffPrecio / 10)));
+    }
+
+    const entrada = { prod: p, score, diffPrecio };
+
+    // Inserción ordenada en buffer fijo de tamaño 3
+    if (top3.length < 3) {
+      top3.push(entrada);
+      top3.sort((a, b) => (b.score - a.score) || (a.diffPrecio - b.diffPrecio));
+    } else {
+      const ultimo = top3[2];
+      if (entrada.score > ultimo.score || (entrada.score === ultimo.score && entrada.diffPrecio < ultimo.diffPrecio)) {
+        top3[2] = entrada;
+        top3.sort((a, b) => (b.score - a.score) || (a.diffPrecio - b.diffPrecio));
+      }
+    }
+  }
+
+  return top3.map(item => item.prod);
+}
 
 const SUCURSALES = [
   { zona: 'Central de Abasto', lista: ['Corporativo Candy'] },
@@ -349,6 +518,7 @@ function Icono({ name, size = 18 }) {
  * @param {string} [props.seccion='inicio'] - Sección activa del portal (clave válida de `NOMBRES_SECCION`).
  * @param {(destino: string) => void} [props.onCambiarSeccion] - Callback para cambiar la sección activa y sincronizar la ruta.
  * @param {(codigo: string, nombre: string, cantidad: number) => void} [props.onAgregarCarrito] - Puente hacia el carrito global de `TiendaCandy`.
+ * @param {(agotado: Object, sustituto: Object, cantidad: number) => void} [props.onSustituirAgotado] - Callback opcional para flujos de carrito activo que sustituyen un agotado por una alternativa.
  * @param {(clienteActualizado: Object) => void} [props.onActualizarUsuario] - Notifica a `TiendaCandy` cambios en nombre, saldo o estatus Candy Plus.
  * @param {(silencioso?: boolean) => void} [props.onCerrarSesion] - Cierra sesión en Supabase Auth y limpia estado local del comprador.
  * @param {(destinoHash?: string) => void} [props.onIrATienda] - Regresa al catálogo público o a un ancla específica (p. ej. `#pinata`).
@@ -358,6 +528,7 @@ export default function MiCuentaPanel({
   seccion = 'inicio',
   onCambiarSeccion,
   onAgregarCarrito,
+  onSustituirAgotado,
   onActualizarUsuario,
   onCerrarSesion,
   onIrATienda
@@ -391,7 +562,7 @@ export default function MiCuentaPanel({
   const [movimientosSaldo, setMovimientosSaldo] = useState([]);
   const [catalogoStock, setCatalogoStock] = useState([]);
   const [facturas, setFacturas] = useState([]);
-  const [mensajesLeidos, setMensajesLeidos] = useState([]);
+  const [mensajesDB, setMensajesDB] = useState([]);
   const [configPlus, setConfigPlus] = useState(() => ({ ...CONFIG_PLUS_BASE }));
 
   // Favoritos y Listas (sincronizados con Supabase)
@@ -415,9 +586,15 @@ export default function MiCuentaPanel({
   const [pedidoQR, setPedidoQR] = useState(null);
   const [cerrandoQR, setCerrandoQR] = useState(false);
   const [reordenModal, setReordenModal] = useState(null);
+  const [cerrandoReorden, setCerrandoReorden] = useState(false);
   const [cantidadesReco, setCantidadesReco] = useState({});
+  const [agregadosReco, setAgregadosReco] = useState({});
+  const [corazonBurstId, setCorazonBurstId] = useState('');
   const [facturaVista, setFacturaVista] = useState(null);
-  const [aviso, setAviso] = useState(null);
+
+  const timerCerrarReordenRef = useRef(null);
+  const timerCorazonBurstRef = useRef(null);
+  const timersAgregadoRecoRef = useRef(new Map());
 
   // Formularios
   const [formPerfil, setFormPerfil] = useState({
@@ -450,25 +627,68 @@ export default function MiCuentaPanel({
   const [guardandoFiscal, setGuardandoFiscal] = useState(false);
   const [guardandoClave, setGuardandoClave] = useState(false);
 
-  /* ─────────── AVISOS INTERNOS, SESIÓN Y SINCRONIZACIÓN CON SERVIDOR ─────────── */
+  /* ─────────── AVISOS GLOBALES (TOAST PÍLDORA), SESIÓN Y SINCRONIZACIÓN ─────────── */
 
   /**
-   * Muestra una notificación flotante local dentro del portal Mi Cuenta con salida animada.
+   * Despacha notificaciones usando el bus global `notificarTienda` (`<TiendaToastHost />`),
+   * unificando el estilo píldora y sus animaciones entre la tienda pública y Mi Cuenta.
    *
    * @param {string} titulo - Encabezado breve del aviso.
-   * @param {string} [mensaje=''] - Detalle complementario opcional.
-   * @param {'exito'|'error'} [tipo='exito'] - Variante visual del aviso.
+   * @param {string} [mensaje=''] - Detalle complementario opcional (p. ej. nombre del producto).
+   * @param {'exito'|'error'|'marca'|'neutro'|'alerta'} [tipo='exito'] - Variante semántica.
+   * @param {'check'|'error'|'alerta'|'favorito'|'favorito-off'|'carrito'|'info'|null} [icono=null] - Ícono SVG opcional.
    */
-  function mostrarAviso(titulo, mensaje = '', tipo = 'exito') {
-    const id = Date.now();
-    setAviso({ id, titulo, mensaje, tipo, saliendo: false });
-    setTimeout(() => {
-      setAviso(prev => (prev?.id === id ? { ...prev, saliendo: true } : prev));
-    }, 3400);
-    setTimeout(() => {
-      setAviso(prev => (prev?.id === id ? null : prev));
-    }, 3650);
+  function mostrarAviso(titulo, mensaje = '', tipo = 'exito', icono = null) {
+    const tipoFinal = tipo === 'error' ? 'error' : tipo === 'marca' ? 'marca' : tipo === 'neutro' ? 'neutro' : tipo === 'alerta' ? 'alerta' : 'exito';
+    const iconoFinal = icono || (tipoFinal === 'error' ? 'error' : tipoFinal === 'alerta' ? 'alerta' : 'check');
+    notificarTienda({
+      titulo,
+      mensaje,
+      tipo: tipoFinal,
+      icono: iconoFinal
+    });
   }
+
+  /**
+   * Cierra el modal de productos agotados / similares con animación simétrica de salida
+   * (`210ms`) antes de desmontarlo y limpia las cantidades/estados temporales.
+   */
+  const cerrarReordenModal = useCallback(() => {
+    if (!reordenModal || cerrandoReorden) return;
+    setCerrandoReorden(true);
+    if (timerCerrarReordenRef.current) clearTimeout(timerCerrarReordenRef.current);
+    timerCerrarReordenRef.current = setTimeout(() => {
+      setReordenModal(null);
+      setCerrandoReorden(false);
+      setCantidadesReco({});
+      setAgregadosReco({});
+      timerCerrarReordenRef.current = null;
+    }, 210);
+  }, [reordenModal, cerrandoReorden]);
+
+  // Cierre accesible con tecla Escape cuando el modal de similares/agotados está abierto.
+  useEffect(() => {
+    if (!reordenModal) return undefined;
+    function alPresionarTecla(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cerrarReordenModal();
+      }
+    }
+    window.addEventListener('keydown', alPresionarTecla);
+    return () => window.removeEventListener('keydown', alPresionarTecla);
+  }, [reordenModal, cerrarReordenModal]);
+
+  // Limpieza segura de temporizadores al desmontar MiCuentaPanel.
+  useEffect(() => {
+    const mapaTimers = timersAgregadoRecoRef.current;
+    return () => {
+      if (timerCerrarReordenRef.current) clearTimeout(timerCerrarReordenRef.current);
+      if (timerCorazonBurstRef.current) clearTimeout(timerCorazonBurstRef.current);
+      mapaTimers.forEach(t => clearTimeout(t));
+      mapaTimers.clear();
+    };
+  }, []);
 
   /**
    * Lee de `localStorage` el conteo de piezas guardadas en las herramientas locales
@@ -579,13 +799,6 @@ export default function MiCuentaPanel({
 
         if (onActualizarUsuario) onActualizarUsuario(cliData);
 
-        try {
-          const guardados = JSON.parse(
-            localStorage.getItem(`candy_msgs_leidos_${cliData.id_cliente}`) || '[]'
-          );
-          if (Array.isArray(guardados)) setMensajesLeidos(guardados);
-        } catch (_) {}
-
         setFormPerfil({
           nombre_completo: cliData.nombre_completo || '',
           telefono: cliData.telefono || '',
@@ -622,6 +835,9 @@ export default function MiCuentaPanel({
         setDetallesPorPedido(payload.detallesPorPedido || {});
         setCatalogoStock(payload.catalogoStock || []);
         setFacturas(payload.facturas || []);
+        const msgsPersistidos = Array.isArray(payload.mensajesDB) ? payload.mensajesDB : [];
+        setMensajesDB(msgsPersistidos);
+        notificarMensajesActualizados(msgsPersistidos.filter(m => !m.leido).length);
       } catch (err) {
         console.error('[MiCuentaPanel]:', err);
       } finally {
@@ -666,7 +882,7 @@ export default function MiCuentaPanel({
    * @param {string} nombre - Nombre del dulce para respaldo si el código cambió.
    * @returns {Object|null} Registro del catálogo con disponibilidad y `stock_web`, o `null`.
    */
-  function buscarProductoEnCatalogo(codigo, nombre) {
+  const buscarProductoEnCatalogo = useCallback((codigo, nombre) => {
     if (codigo) {
       const hitCod = mapaCatalogo.porCodigo.get(String(codigo).trim().toLowerCase());
       if (hitCod) return hitCod;
@@ -676,56 +892,69 @@ export default function MiCuentaPanel({
       if (hitNom) return hitNom;
     }
     return null;
-  }
+  }, [mapaCatalogo]);
 
   /**
-   * Sugiere hasta 3 productos disponibles como alternativa cuando un artículo está agotado (`RN_S08`).
-   * Prioridad de selección: (1) misma categoría, (2) coincidencia de palabras clave (>= 4 letras)
-   * en el nombre original, y (3) relleno con otros artículos disponibles del catálogo.
+   * Sugiere hasta 3 productos disponibles en `O(n)` excluyendo duplicados del contexto activo.
    *
    * @param {Object|null} prodCatalogo - Registro original en catálogo (si aún existe).
    * @param {string} nombreOriginal - Nombre histórico del dulce agotado.
+   * @param {Set<string>|null} [excluidosSet=null] - Conjunto opcional de claves ya presentes en la lista o pedido.
+   * @param {number} [precioRef=0] - Precio de referencia para desempatar por cercanía.
    * @returns {Object[]} Arreglo de hasta 3 productos sustitutos con stock disponible.
    */
-  function recomendarAlternativas(prodCatalogo, nombreOriginal) {
-    const disponibles = catalogoStock.filter(p => p.disponible);
-    if (disponibles.length === 0) return [];
+  const recomendarAlternativas = useCallback(
+    (prodCatalogo, nombreOriginal, excluidosSet = null, precioRef = 0) =>
+      calcularRecomendacionesSimilares(catalogoStock, prodCatalogo, nombreOriginal, excluidosSet, precioRef),
+    [catalogoStock]
+  );
 
-    const idExcluido = prodCatalogo?.id_producto;
-    const catObjetivo = prodCatalogo?.id_categoria;
+  // Cálculo perezoso de similares únicamente mientras el modal de agotados esté abierto.
+  // Por qué: evita recalcular recomendaciones sobre 500+ productos en segundo plano cuando el modal está cerrado.
+  const reordenAgotadosResueltos = useMemo(() => {
+    if (!reordenModal || !Array.isArray(reordenModal.agotados)) return [];
 
-    let sugeridos = catObjetivo
-      ? disponibles.filter(p => p.id_categoria === catObjetivo && p.id_producto !== idExcluido)
-      : [];
+    const excluidos = new Set();
+    (reordenModal.codigosContexto || []).forEach(c => {
+      const k = String(c || '').trim().toLowerCase();
+      if (k) excluidos.add(k);
+    });
 
-    if (sugeridos.length < 3 && nombreOriginal) {
-      const palabras = String(nombreOriginal)
-        .toLowerCase()
-        .split(/\s+/)
-        .filter(w => w.length >= 4);
-      const porPalabra = disponibles.filter(
-        p =>
-          p.id_producto !== idExcluido &&
-          !sugeridos.some(s => s.id_producto === p.id_producto) &&
-          palabras.some(w => String(p.nombre_dulce || '').toLowerCase().includes(w))
-      );
-      sugeridos = [...sugeridos, ...porPalabra];
+    return reordenModal.agotados.map(ag => {
+      const prodCat = ag.prodCatalogo || buscarProductoEnCatalogo(ag.codigo_barras, ag.nombre);
+      return {
+        ...ag,
+        recomendaciones: calcularRecomendacionesSimilares(
+          catalogoStock,
+          prodCat,
+          ag.nombre,
+          excluidos,
+          Number(ag.precio_unitario || 0)
+        )
+      };
+    });
+  }, [reordenModal, catalogoStock, buscarProductoEnCatalogo]);
+
+  /**
+   * Abre el modal de productos agotados / similares reiniciando estados transitorios de cierre y cantidad.
+   *
+   * @param {Object} configModal - Contexto del modal (`folio`, `origen`, `agregados`, `agotados`, `codigosContexto`).
+   */
+  function abrirReordenModal(configModal) {
+    if (timerCerrarReordenRef.current) {
+      clearTimeout(timerCerrarReordenRef.current);
+      timerCerrarReordenRef.current = null;
     }
-
-    if (sugeridos.length < 3) {
-      const resto = disponibles.filter(
-        p => p.id_producto !== idExcluido && !sugeridos.some(s => s.id_producto === p.id_producto)
-      );
-      sugeridos = [...sugeridos, ...resto];
-    }
-
-    return sugeridos.slice(0, 3);
+    setCerrandoReorden(false);
+    setCantidadesReco({});
+    setAgregadosReco({});
+    setReordenModal(configModal);
   }
 
   /**
    * Vuelve a agregar al carrito todos los artículos disponibles de un pedido previo,
    * respetando el `stock_web` vigente. Si alguno está agotado, abre el modal de
-   * reorden (`reordenModal`) con sugerencias sustitutas.
+   * reorden (`reordenModal`) con sugerencias sustitutas calculadas perezosamente.
    *
    * @param {Object} pedidoObj - Registro del pedido (`tbl_pedidos`) seleccionado por el cliente.
    */
@@ -738,10 +967,14 @@ export default function MiCuentaPanel({
 
     const agregados = [];
     const agotados = [];
+    const codigosContexto = [];
 
     items.forEach(it => {
       const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_producto);
       const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+      if (enCat?.codigo_barras) codigosContexto.push(enCat.codigo_barras);
+      if (it.codigo_barras) codigosContexto.push(it.codigo_barras);
+      if (it.nombre_producto) codigosContexto.push(normalizarTextoSimilares(it.nombre_producto));
 
       if (disponible && (enCat?.codigo_barras || it.codigo_barras)) {
         const codigoFinal = enCat?.codigo_barras || it.codigo_barras;
@@ -750,23 +983,29 @@ export default function MiCuentaPanel({
         agregados.push({ nombre: it.nombre_producto, cantidad: cant });
       } else {
         agotados.push({
+          codigo_barras: enCat?.codigo_barras || it.codigo_barras || '',
           nombre: it.nombre_producto,
           presentacion: it.presentacion || 'Pieza',
-          recomendaciones: recomendarAlternativas(enCat, it.nombre_producto)
+          precio_unitario: Number(enCat?.precio_unitario ?? it.precio_unitario ?? 0),
+          prodCatalogo: enCat
         });
       }
     });
 
     if (agotados.length > 0) {
-      setReordenModal({
+      abrirReordenModal({
         folio: pedidoObj.folio || `#${pedidoObj.id_pedido}`,
+        origen: 'pedido',
         agregados,
-        agotados
+        agotados,
+        codigosContexto
       });
     } else if (agregados.length > 0) {
       mostrarAviso(
         'Productos listos en tu carrito',
-        `Se agregaron ${agregados.length} artículo(s) del pedido ${pedidoObj.folio || `#${pedidoObj.id_pedido}`}.`
+        `Se agregaron ${agregados.length} artículo(s) del pedido ${pedidoObj.folio || `#${pedidoObj.id_pedido}`}.`,
+        'exito',
+        'carrito'
       );
     }
   }
@@ -781,6 +1020,35 @@ export default function MiCuentaPanel({
         items: []
       },
     [listasCliente]
+  );
+
+  // Índice O(1) de favoritos para validar el estado del corazón sin recorridos lineales por tarjeta.
+  const favoritosSet = useMemo(() => {
+    const set = new Set();
+    (listaFavoritos.items || []).forEach(it => {
+      const cod = String(it.codigo_barras || '').trim().toLowerCase();
+      const nom = String(it.nombre_dulce || '').trim().toLowerCase();
+      if (cod) set.add(cod);
+      if (nom) set.add(nom);
+    });
+    return set;
+  }, [listaFavoritos]);
+
+  /**
+   * Verifica en tiempo `O(1)` si un producto pertenece a "Mis favoritos".
+   *
+   * @param {string} [codigo] - Código de barras del producto.
+   * @param {string} [nombre] - Nombre del producto como respaldo.
+   * @returns {boolean} `true` si el producto ya está guardado en favoritos.
+   */
+  const esFavoritoRapido = useCallback(
+    (codigo, nombre) => {
+      const cod = String(codigo || '').trim().toLowerCase();
+      if (cod && favoritosSet.has(cod)) return true;
+      const nom = String(nombre || '').trim().toLowerCase();
+      return Boolean(nom && favoritosSet.has(nom));
+    },
+    [favoritosSet]
   );
 
   const listaSeleccionada = useMemo(
@@ -829,21 +1097,36 @@ export default function MiCuentaPanel({
 
   /**
    * Agrega o quita un producto de la lista principal "Mis favoritos" aplicando actualización
-   * optimista local y persistiendo después en Supabase (`tbl_lista_items`).
+   * optimista local, destello temporal en el corazón activado, toast píldora global y
+   * persistencia posterior en Supabase (`tbl_lista_items`).
    *
    * @param {Object} prod - Producto a alternar en favoritos.
+   * @param {string} [claveAnim=''] - Clave única de tarjeta para activar la animación temporal `.like-burst`.
    */
-  async function manejarToggleFavorito(prod) {
+  async function manejarToggleFavorito(prod, claveAnim = '') {
     if (!cliente?.id_cliente) return;
     const payloadProd = construirPayloadProducto(prod);
 
     // Respuesta inmediata
     const { listas, agregado } = alternarFavoritoCliente(cliente.id_cliente, payloadProd);
     setListasCliente(listas);
-    mostrarAviso(
-      agregado ? 'Guardado en Mis favoritos' : 'Quitado de Mis favoritos',
-      payloadProd.nombre_dulce
-    );
+
+    if (agregado) {
+      const claveBurst = claveAnim || String(payloadProd.codigo_barras || payloadProd.nombre_dulce);
+      setCorazonBurstId(claveBurst);
+      if (timerCorazonBurstRef.current) clearTimeout(timerCorazonBurstRef.current);
+      timerCorazonBurstRef.current = setTimeout(() => {
+        setCorazonBurstId('');
+        timerCorazonBurstRef.current = null;
+      }, 580);
+    }
+
+    notificarTienda({
+      titulo: agregado ? 'Guardado en Mis favoritos' : 'Quitado de Mis favoritos',
+      mensaje: payloadProd.nombre_dulce,
+      tipo: agregado ? 'marca' : 'neutro',
+      icono: agregado ? 'favorito' : 'favorito-off'
+    });
 
     const r = await sincronizarListaServidor({
       accion: 'alternar_item',
@@ -990,7 +1273,8 @@ export default function MiCuentaPanel({
 
   /**
    * Transfiere todos los artículos disponibles de una lista al carrito principal;
-   * si alguno está agotado, despliega `reordenModal` con alternativas en stock.
+   * si alguno está agotado, despliega `reordenModal` con alternativas en stock sin borrar
+   * el producto agotado de la lista original del cliente.
    *
    * @param {{ nombre: string, items: Object[] }} lista - Lista seleccionada por el comprador.
    */
@@ -1002,10 +1286,14 @@ export default function MiCuentaPanel({
 
     const agregados = [];
     const agotados = [];
+    const codigosContexto = [];
 
     lista.items.forEach(it => {
       const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_dulce);
       const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+      if (enCat?.codigo_barras) codigosContexto.push(enCat.codigo_barras);
+      if (it.codigo_barras) codigosContexto.push(it.codigo_barras);
+      if (it.nombre_dulce) codigosContexto.push(normalizarTextoSimilares(it.nombre_dulce));
 
       if (disponible && (enCat?.codigo_barras || it.codigo_barras)) {
         const codigoFinal = enCat?.codigo_barras || it.codigo_barras;
@@ -1014,25 +1302,72 @@ export default function MiCuentaPanel({
         agregados.push({ nombre: it.nombre_dulce, cantidad: cant });
       } else {
         agotados.push({
+          codigo_barras: enCat?.codigo_barras || it.codigo_barras || '',
           nombre: it.nombre_dulce,
           presentacion: it.presentacion || 'Pieza',
-          recomendaciones: recomendarAlternativas(enCat, it.nombre_dulce)
+          precio_unitario: Number(enCat?.precio_unitario ?? it.precio_unitario ?? 0),
+          prodCatalogo: enCat
         });
       }
     });
 
     if (agotados.length > 0) {
-      setReordenModal({
+      abrirReordenModal({
         folio: `Lista "${lista.nombre}"`,
+        origen: 'lista',
         agregados,
-        agotados
+        agotados,
+        codigosContexto
       });
     } else if (agregados.length > 0) {
       mostrarAviso(
         'Lista agregada al carrito',
-        `Se agregaron ${agregados.length} producto(s) desde "${lista.nombre}".`
+        `Se agregaron ${agregados.length} producto(s) desde "${lista.nombre}".`,
+        'exito',
+        'carrito'
       );
     }
+  }
+
+  /**
+   * Agrega un producto sustituto al carrito desde el modal de agotados aplicando la regla
+   * de negocio por origen:
+   * - Desde `lista` o `pedido`: agrega el sustituto al carrito con feedback breve `"Agregado ✓"`
+   *   conservando el artículo agotado intacto en la lista del comprador.
+   * - Desde `carrito`: invoca `onSustituirAgotado` (si existe) para retirar el agotado del carrito
+   *   y emite aviso claro de sustitución en el toast píldora global.
+   *
+   * @param {Object} agotado - Datos del producto agotado original.
+   * @param {Object} sustituto - Producto disponible seleccionado por el cliente.
+   * @param {number} cantidad - Cantidad seleccionada en la píldora `- N +`.
+   * @param {string} claveBoton - Clave única de tarjeta para feedback visual breve `"Agregado ✓"`.
+   */
+  function manejarAgregarSustitutoModal(agotado, sustituto, cantidad, claveBoton) {
+    if (reordenModal?.origen === 'carrito' && onSustituirAgotado) {
+      onSustituirAgotado(agotado, sustituto, cantidad);
+      notificarTienda({
+        titulo: 'Producto sustituido',
+        mensaje: `${sustituto.nombre_dulce} (×${cantidad}) en lugar de ${agotado.nombre}`,
+        tipo: 'exito',
+        icono: 'carrito'
+      });
+    } else if (onAgregarCarrito) {
+      onAgregarCarrito(sustituto.codigo_barras, sustituto.nombre_dulce, cantidad);
+    }
+
+    setAgregadosReco(prev => ({ ...prev, [claveBoton]: true }));
+    const mapaTimers = timersAgregadoRecoRef.current;
+    if (mapaTimers.has(claveBoton)) clearTimeout(mapaTimers.get(claveBoton));
+    const timer = setTimeout(() => {
+      setAgregadosReco(prev => {
+        if (!prev[claveBoton]) return prev;
+        const copia = { ...prev };
+        delete copia[claveBoton];
+        return copia;
+      });
+      mapaTimers.delete(claveBoton);
+    }, 1500);
+    mapaTimers.set(claveBoton, timer);
   }
 
   /* ─────────── NAVEGACIÓN, PERFIL, DIRECCIONES, CFDI 4.0 Y SEGURIDAD ─────────── */
@@ -1314,7 +1649,10 @@ export default function MiCuentaPanel({
             disponible,
             stock: enCat?.stock_web ?? 1,
             imagen: enCat?.imagen_url || null,
-            recomendaciones: disponible ? [] : recomendarAlternativas(enCat, it.nombre_producto)
+            recomendaciones:
+              seccionActiva === 'reordenar' && !disponible
+                ? recomendarAlternativas(enCat, it.nombre_producto, null, Number(it.precio_unitario || 0))
+                : []
           });
         } else {
           mapa.get(key).veces += Number(it.cantidad || 1);
@@ -1322,7 +1660,7 @@ export default function MiCuentaPanel({
       });
     });
     return Array.from(mapa.values());
-  }, [pedidos, detallesPorPedido, catalogoStock]);
+  }, [pedidos, detallesPorPedido, catalogoStock, seccionActiva, recomendarAlternativas, buscarProductoEnCatalogo]);
 
   const categoriasReordenar = useMemo(() => {
     const mapa = new Map();
@@ -1354,6 +1692,23 @@ export default function MiCuentaPanel({
   const mensajesCuenta = useMemo(() => {
     const lista = [];
     if (!cliente) return lista;
+
+    // Avisos persistidos en BD (p. ej. reabastecimiento de productos en Favoritos/Listas)
+    mensajesDB.forEach(m => {
+      lista.push({
+        id: `db-${m.id_mensaje}`,
+        idMensajeDB: m.id_mensaje,
+        esPersistido: true,
+        leidoDB: Boolean(m.leido),
+        esNotificable: true,
+        titulo: m.titulo || '¡Ya está disponible!',
+        cuerpo: m.cuerpo || '',
+        fecha: m.fecha_creacion,
+        accionTexto: m.url_accion ? 'Ver producto' : 'Ir a favoritos',
+        accionSeccion: 'favoritos',
+        urlAccion: m.url_accion || ''
+      });
+    });
 
     if (cliente.es_miembro_plus) {
       lista.push({
@@ -1419,29 +1774,90 @@ export default function MiCuentaPanel({
     });
 
     return lista;
-  }, [cliente, pedidos, movimientosSaldo, facturas]);
+  }, [cliente, pedidos, movimientosSaldo, facturas, mensajesDB]);
 
-  useEffect(() => {
-    if (seccionActiva !== 'mensajes' || !cliente?.id_cliente || mensajesCuenta.length === 0) return;
-    const idsActuales = mensajesCuenta.map(m => m.id);
-    setMensajesLeidos(prev => {
-      const faltantes = idsActuales.filter(id => !prev.includes(id));
-      if (faltantes.length === 0) return prev;
-      const actualizados = [...prev, ...faltantes];
-      try {
-        localStorage.setItem(
-          `candy_msgs_leidos_${cliente.id_cliente}`,
-          JSON.stringify(actualizados)
-        );
-      } catch (_) {}
-      return actualizados;
-    });
-  }, [seccionActiva, cliente?.id_cliente, mensajesCuenta]);
-
+  // Única fuente de verdad para contadores: avisos persistidos en `tbl_mensajes_cliente` con `leido = false`.
   const nuevosMensajes = useMemo(
-    () => mensajesCuenta.filter(m => m.esNotificable && !mensajesLeidos.includes(m.id)).length,
-    [mensajesCuenta, mensajesLeidos]
+    () => mensajesDB.filter(m => !m.leido).length,
+    [mensajesDB]
   );
+
+  // Sincronización en vivo del buzón: cuando la revalidación silenciosa de `TiendaCandy`
+  // recibe avisos nuevos desde `?soloMensajes=1`, actualiza suavemente `mensajesDB` en pantalla
+  // sin reiniciar scroll ni alterar la pestaña abierta.
+  useEffect(() => {
+    function manejarMensajesSincronizados(e) {
+      const listaNueva = e?.detail?.mensajesDB;
+      if (!Array.isArray(listaNueva)) return;
+      setMensajesDB(listaNueva);
+    }
+
+    window.addEventListener(EVENTO_MENSAJES_ACTUALIZADOS, manejarMensajesSincronizados);
+    return () => {
+      window.removeEventListener(EVENTO_MENSAJES_ACTUALIZADOS, manejarMensajesSincronizados);
+    };
+  }, []);
+
+  /**
+   * Marca como leído un único mensaje persistido en `tbl_mensajes_cliente` (comportamiento tipo correo),
+   * restando 1 inmediatamente al contador global y emitiendo `candy-mensajes-actualizados`.
+   *
+   * @param {string} idMensaje - UUID del mensaje en `tbl_mensajes_cliente`.
+   * @returns {Promise<void>}
+   */
+  async function marcarMensajeIndividualLeido(idMensaje) {
+    if (!cliente?.id_cliente || !idMensaje) return;
+    const objetivo = mensajesDB.find(m => m.id_mensaje === idMensaje);
+    if (!objetivo || objetivo.leido) return;
+
+    const siguienteLista = mensajesDB.map(m =>
+      m.id_mensaje === idMensaje ? { ...m, leido: true } : m
+    );
+    const siguienteConteo = siguienteLista.filter(m => !m.leido).length;
+    setMensajesDB(siguienteLista);
+    notificarMensajesActualizados(siguienteConteo);
+
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess?.session?.access_token;
+      if (!token) return;
+      await fetch('/api/clientes/perfil', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ seccion: 'mensajes_leidos', ids: [idMensaje] })
+      });
+    } catch (_) {}
+  }
+
+  /**
+   * Marca todos los avisos pendientes en `tbl_mensajes_cliente` como leídos en una sola petición
+   * y sincroniza todos los contadores en pantalla a `0`.
+   *
+   * @returns {Promise<void>}
+   */
+  async function marcarTodosMensajesLeidos() {
+    if (!cliente?.id_cliente || nuevosMensajes === 0) return;
+
+    setMensajesDB(prev => prev.map(m => (m.leido ? m : { ...m, leido: true })));
+    notificarMensajesActualizados(0);
+
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess?.session?.access_token;
+      if (!token) return;
+      await fetch('/api/clientes/perfil', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ seccion: 'mensajes_leidos' })
+      });
+    } catch (_) {}
+  }
 
   const esSeccionConfig = ['config_inicio', 'contacto', 'direcciones', 'facturacion', 'pagos', 'comunicaciones'].includes(seccionActiva);
   const datosFiscalesCompletos = Boolean(
@@ -1597,19 +2013,82 @@ export default function MiCuentaPanel({
         .wmc-ico-btn.activo { background: #EC008C; color: #FFFFFF; border-color: #EC008C; }
         .wmc-ico-dot {
           position: absolute;
-          top: -3px;
-          right: -3px;
-          min-width: 17px;
-          height: 17px;
+          top: -4px;
+          right: -4px;
+          min-width: 18px;
+          height: 18px;
           padding: 0 4px;
           border-radius: 999px;
-          background: #EC008C;
+          background: #2E1038;
           color: #FFFFFF;
           font-size: 10px;
           font-weight: 800;
+          line-height: 1;
+          font-variant-numeric: tabular-nums;
           display: grid;
           place-items: center;
           border: 2px solid #FFFFFF;
+          box-shadow: 0 2px 6px rgba(46, 16, 56, 0.24);
+        }
+        .wmc-msg-leer-todo {
+          border: none;
+          background: transparent;
+          padding: 4px 10px;
+          border-radius: 999px;
+          font-size: 12.5px;
+          font-weight: 700;
+          color: #EC008C;
+          cursor: pointer;
+          transition: background-color 0.16s ease, color 0.16s ease;
+        }
+        .wmc-msg-leer-todo:hover {
+          background: #FDF2F8;
+          color: #C40076;
+        }
+        .wmc-msg-leer-todo:focus:not(:focus-visible) {
+          outline: none;
+        }
+        .wmc-msg-leer-todo:focus-visible {
+          outline: 2px solid #EC008C;
+          outline-offset: 2px;
+        }
+        .wmc-msg-card {
+          margin-bottom: 0;
+          padding: 18px 20px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 12px;
+          transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+        }
+        .wmc-msg-card--nuevo {
+          cursor: pointer;
+          background: #FDF9FC;
+          border-color: rgba(236, 0, 140, 0.28);
+          box-shadow: 0 4px 16px rgba(236, 0, 140, 0.07);
+        }
+        .wmc-msg-card--nuevo:hover {
+          background: #FDF2F8;
+          border-color: rgba(236, 0, 140, 0.42);
+        }
+        .wmc-msg-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: #EC008C;
+          flex-shrink: 0;
+        }
+        .wmc-msg-pill-nuevo {
+          display: inline-flex;
+          align-items: center;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: #FCE7F3;
+          color: #EC008C;
+          font-size: 10.5px;
+          font-weight: 800;
+          letter-spacing: 0.02em;
         }
 
         .wmc-shell {
@@ -1919,23 +2398,90 @@ export default function MiCuentaPanel({
           height: 34px;
           border-radius: 50%;
           border: 1px solid #ECE2F4;
-          background: rgba(255, 255, 255, 0.94);
+          background: rgba(255, 255, 255, 0.95);
           color: #5A5068;
           display: grid;
           place-items: center;
           cursor: pointer;
-          transition: transform 0.16s ease, color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+          overflow: visible;
+          box-shadow: 0 4px 10px rgba(42, 12, 62, 0.08);
+          transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
         }
         .wmc-heart-btn:hover {
-          transform: scale(1.08);
+          transform: scale(1.09);
           color: #EC008C;
           border-color: #F5B8DC;
           background: #FFF2F9;
+        }
+        .wmc-heart-btn:active {
+          transform: scale(0.92);
+        }
+        .wmc-heart-btn:focus:not(:focus-visible) {
+          outline: none;
+        }
+        .wmc-heart-btn:focus-visible {
+          outline: 2px solid #EC008C;
+          outline-offset: 2px;
         }
         .wmc-heart-btn.activo {
           color: #EC008C;
           border-color: #F5B8DC;
           background: #FFF2F9;
+          box-shadow: 0 6px 14px rgba(236, 0, 140, 0.20);
+        }
+        .wmc-heart-btn::after {
+          content: '';
+          position: absolute;
+          inset: -2px;
+          border-radius: 50%;
+          border: 2px solid #EC008C;
+          opacity: 0;
+          transform: scale(0.6);
+          pointer-events: none;
+        }
+        .wmc-heart-btn::before {
+          content: '';
+          position: absolute;
+          top: 50%;
+          left: 50%;
+          width: 4px;
+          height: 4px;
+          border-radius: 50%;
+          opacity: 0;
+          pointer-events: none;
+          transform: translate(-50%, -50%) scale(0.4);
+          box-shadow:
+            0 -21px 0 0 #EC008C,
+            18px -10px 0 0 #FEDD00,
+            18px 10px 0 0 #EC008C,
+            0 21px 0 0 #F7941D,
+            -18px 10px 0 0 #EC008C,
+            -18px -10px 0 0 #FEDD00;
+        }
+        .wmc-heart-btn.like-burst svg {
+          animation: wmcHeartBurst 0.52s cubic-bezier(0.17, 0.89, 0.32, 1.49);
+        }
+        .wmc-heart-btn.like-burst::after {
+          animation: wmcHeartRing 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .wmc-heart-btn.like-burst::before {
+          animation: wmcHeartSparks 0.56s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        @keyframes wmcHeartBurst {
+          0%   { transform: scale(1); }
+          25%  { transform: scale(0.72); }
+          55%  { transform: scale(1.36); }
+          80%  { transform: scale(0.92); }
+          100% { transform: scale(1); }
+        }
+        @keyframes wmcHeartRing {
+          0%   { opacity: 0.75; transform: scale(0.75); }
+          100% { opacity: 0; transform: scale(1.72); }
+        }
+        @keyframes wmcHeartSparks {
+          0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.35); }
+          25%  { opacity: 1; }
+          100% { opacity: 0; transform: translate(-50%, -50%) scale(1.32); }
         }
         .wmc-prod-imgbox {
           height: 128px;
@@ -1950,6 +2496,10 @@ export default function MiCuentaPanel({
           max-height: 108px;
           max-width: 100%;
           object-fit: contain;
+          transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .wmc-prod-card:hover .wmc-prod-imgbox img {
+          transform: scale(1.05);
         }
 
         .wmc-qty-ctrl {
@@ -2431,40 +2981,310 @@ export default function MiCuentaPanel({
         .wmc-feedback { background: #F8F3FC; border-top: 1px solid #ECE2F4; padding: 28px 20px; text-align: center; }
         .wmc-feedback p { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: #3B3147; }
 
-        /* ───── AVISO LIMPIO CORPORATIVO ───── */
-        .wmc-toast-wrap {
+        /* ───── MODAL DE AGOTADOS Y SIMILARES ───── */
+        .wmc-reorden-backdrop {
           position: fixed;
-          bottom: 26px;
-          left: 50%;
-          transform: translateX(-50%);
-          z-index: 230;
-          max-width: min(440px, calc(100vw - 32px));
-          animation: wmcToastIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          inset: 0;
+          z-index: 140;
+          background: rgba(24, 10, 34, 0.54);
+          backdrop-filter: blur(4px);
+          -webkit-backdrop-filter: blur(4px);
+          display: grid;
+          place-items: center;
+          padding: 18px;
+          animation: wmcFadeInBg 0.22s ease both;
         }
-        .wmc-toast-wrap.saliendo {
-          animation: wmcToastOut 0.22s ease forwards;
+        .wmc-reorden-backdrop.saliendo {
+          animation: wmcFadeOutBg 0.2s ease forwards;
         }
-        @keyframes wmcToastIn {
-          from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); }
-          to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        @keyframes wmcFadeInBg {
+          from { opacity: 0; }
+          to   { opacity: 1; }
         }
-        @keyframes wmcToastOut {
-          from { opacity: 1; transform: translate(-50%, 0) scale(1); }
-          to   { opacity: 0; transform: translate(-50%, 10px) scale(0.97); }
+        @keyframes wmcFadeOutBg {
+          from { opacity: 1; }
+          to   { opacity: 0; }
         }
-        .wmc-toast-card {
-          padding: 13px 20px;
-          border-radius: 14px;
+        .wmc-reorden-modal {
+          width: min(880px, 100%);
+          max-height: min(88vh, 780px);
           background: #FFFFFF;
-          color: #22182C;
-          border: 1px solid #E5D9F0;
-          border-left: 5px solid #EC008C;
-          box-shadow: 0 16px 38px rgba(45, 11, 66, 0.2);
-          text-align: left;
+          border-radius: 22px;
+          overflow: hidden;
+          display: flex;
+          flex-direction: column;
+          box-shadow: 0 26px 60px rgba(24, 10, 34, 0.28), 0 4px 16px rgba(236, 0, 140, 0.08);
+          animation: wmcReordenIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
-        .wmc-toast-card--error {
-          border-left-color: #C8320A;
-          background: #FFF9F8;
+        .wmc-reorden-modal.saliendo {
+          animation: wmcReordenOut 0.2s cubic-bezier(0.4, 0, 1, 1) forwards;
+        }
+        @keyframes wmcReordenIn {
+          from { opacity: 0; transform: translateY(10px) scale(0.97); }
+          to   { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes wmcReordenOut {
+          from { opacity: 1; transform: translateY(0) scale(1); }
+          to   { opacity: 0; transform: translateY(8px) scale(0.97); }
+        }
+        .wmc-reorden-head {
+          flex-shrink: 0;
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 16px;
+          padding: 22px 24px 16px;
+          border-bottom: 1px solid rgba(46, 16, 56, 0.07);
+          background: #FFFFFF;
+        }
+        .wmc-reorden-eyebrow {
+          display: inline-flex;
+          align-items: center;
+          padding: 4px 11px;
+          border-radius: 999px;
+          background: #FDF2F8;
+          color: #EC008C;
+          font-size: 11.5px;
+          font-weight: 800;
+          margin-bottom: 8px;
+        }
+        .wmc-reorden-title {
+          margin: 0 0 4px;
+          font-size: 20px;
+          font-weight: 900;
+          color: #2E1038;
+          line-height: 1.22;
+        }
+        .wmc-reorden-sub {
+          margin: 0;
+          font-size: 13px;
+          color: #665B73;
+          line-height: 1.48;
+        }
+        .wmc-reorden-cerrar {
+          flex-shrink: 0;
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          border: none;
+          background: #F6F4F8;
+          color: #5A5068;
+          display: grid;
+          place-items: center;
+          cursor: pointer;
+          transition: background-color 0.18s ease, color 0.18s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .wmc-reorden-cerrar:hover {
+          background: #FDF2F8;
+          color: #EC008C;
+        }
+        .wmc-reorden-cerrar:active {
+          transform: scale(0.93);
+        }
+        .wmc-reorden-cerrar:focus:not(:focus-visible) {
+          outline: none;
+        }
+        .wmc-reorden-cerrar:focus-visible {
+          outline: 2px solid #EC008C;
+          outline-offset: 2px;
+        }
+        .wmc-reorden-cerrar svg {
+          width: 15px;
+          height: 15px;
+          fill: none;
+          stroke: currentColor;
+        }
+        .wmc-reorden-body {
+          flex: 1;
+          min-height: 0;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          padding: 18px 24px 20px;
+          display: grid;
+          gap: 16px;
+          scrollbar-width: thin;
+          scrollbar-color: rgba(60, 16, 83, 0.20) transparent;
+        }
+        .wmc-reorden-body::-webkit-scrollbar {
+          width: 6px;
+        }
+        .wmc-reorden-body::-webkit-scrollbar-track {
+          background: transparent;
+          margin: 8px 0;
+        }
+        .wmc-reorden-body::-webkit-scrollbar-thumb {
+          background: rgba(60, 16, 83, 0.18);
+          border-radius: 999px;
+          border: none;
+        }
+        .wmc-reorden-body::-webkit-scrollbar-thumb:hover {
+          background: rgba(236, 0, 140, 0.36);
+        }
+        .wmc-reorden-grupo {
+          border: 1px solid rgba(46, 16, 56, 0.08);
+          border-radius: 18px;
+          padding: 16px;
+          background: #FAF8FC;
+        }
+        .wmc-reorden-grupo__top {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .wmc-reorden-badge-off {
+          display: inline-flex;
+          align-items: center;
+          padding: 3px 10px;
+          border-radius: 999px;
+          background: #FEECE8;
+          color: #C8320A;
+          font-size: 11px;
+          font-weight: 800;
+        }
+        .wmc-reorden-badge-ok {
+          display: inline-flex;
+          align-items: center;
+          padding: 3px 9px;
+          border-radius: 999px;
+          background: #E8F7EF;
+          color: #007A3B;
+          font-size: 10.5px;
+          font-weight: 800;
+        }
+        .wmc-reorden-card {
+          border: 1px solid rgba(46, 16, 56, 0.08);
+          box-shadow: 0 2px 10px rgba(46, 16, 56, 0.04);
+        }
+        .wmc-reorden-card:hover {
+          transform: translateY(-2px);
+          border-color: rgba(236, 0, 140, 0.26);
+          box-shadow: 0 12px 24px rgba(46, 16, 56, 0.09);
+        }
+        .wmc-reorden-actions {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-top: 4px;
+        }
+        .wmc-reorden-qty {
+          display: inline-flex;
+          align-items: center;
+          height: 36px;
+          padding: 0 3px;
+          border-radius: 999px;
+          background: #F6F4F8;
+          border: 1px solid rgba(46, 16, 56, 0.07);
+          flex-shrink: 0;
+        }
+        .wmc-reorden-qty button {
+          border: none;
+          background: transparent;
+          width: 28px;
+          height: 28px;
+          border-radius: 50%;
+          display: grid;
+          place-items: center;
+          font-size: 15px;
+          font-weight: 700;
+          color: #3C1053;
+          cursor: pointer;
+          transition: background-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+        }
+        .wmc-reorden-qty button:hover {
+          background: #FDF2F8;
+          color: #EC008C;
+        }
+        .wmc-reorden-qty button:active {
+          transform: scale(0.92);
+        }
+        .wmc-reorden-qty span {
+          min-width: 24px;
+          text-align: center;
+          font-size: 13px;
+          font-weight: 800;
+          color: #22182C;
+          font-variant-numeric: tabular-nums;
+        }
+        .wmc-reorden-add {
+          flex: 1;
+          height: 36px;
+          padding: 0 12px;
+          border: none;
+          border-radius: 999px;
+          background: #EC008C;
+          color: #FFFFFF;
+          font-size: 12.5px;
+          font-weight: 700;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          white-space: nowrap;
+          cursor: pointer;
+          box-shadow: 0 5px 14px rgba(236, 0, 140, 0.22);
+          transition: background-color 0.18s ease, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+        }
+        .wmc-reorden-add:hover {
+          background: #C40076;
+          transform: translateY(-1px);
+          box-shadow: 0 8px 18px rgba(236, 0, 140, 0.30);
+        }
+        .wmc-reorden-add:active {
+          transform: scale(0.97);
+        }
+        .wmc-reorden-add.ok {
+          background: #00A650;
+          box-shadow: 0 5px 14px rgba(0, 166, 80, 0.24);
+        }
+        .wmc-reorden-add:focus:not(:focus-visible) {
+          outline: none;
+        }
+        .wmc-reorden-add:focus-visible {
+          outline: 2px solid #3C1053;
+          outline-offset: 2px;
+        }
+        .wmc-reorden-foot {
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          gap: 12px;
+          padding: 14px 24px 18px;
+          border-top: 1px solid rgba(46, 16, 56, 0.07);
+          background: #FFFFFF;
+        }
+        .wmc-reorden-listo {
+          min-width: 164px;
+          height: 44px;
+          padding: 0 26px;
+          border: none;
+          border-radius: 999px;
+          background: #EC008C;
+          color: #FFFFFF;
+          font-size: 14.5px;
+          font-weight: 700;
+          letter-spacing: 0.01em;
+          cursor: pointer;
+          box-shadow: 0 8px 20px rgba(236, 0, 140, 0.24);
+          transition: background-color 0.18s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+        }
+        .wmc-reorden-listo:hover {
+          background: #C40076;
+          transform: translateY(-1px);
+          box-shadow: 0 12px 24px rgba(236, 0, 140, 0.32);
+        }
+        .wmc-reorden-listo:active {
+          transform: scale(0.98);
+          box-shadow: 0 4px 12px rgba(236, 0, 140, 0.20);
+        }
+        .wmc-reorden-listo:focus:not(:focus-visible) {
+          outline: none;
+        }
+        .wmc-reorden-listo:focus-visible {
+          outline: 2px solid #3C1053;
+          outline-offset: 2px;
         }
 
         .wmc-qr-backdrop {
@@ -2513,26 +3333,40 @@ export default function MiCuentaPanel({
         }
         @media (max-width: 780px) {
           .wmc-reco-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .wmc-reorden-head { padding: 18px 18px 14px; }
+          .wmc-reorden-body { padding: 14px 18px 16px; }
+          .wmc-reorden-foot { padding: 12px 18px 16px; justify-content: center; }
+          .wmc-reorden-listo { width: 100%; max-width: 260px; }
         }
         @media (max-width: 520px) {
           .wmc-reco-grid { grid-template-columns: 1fr; }
         }
+        @media (prefers-reduced-motion: reduce) {
+          .wmc-heart-btn.like-burst svg,
+          .wmc-heart-btn.like-burst::after,
+          .wmc-heart-btn.like-burst::before,
+          .wmc-reorden-backdrop,
+          .wmc-reorden-backdrop.saliendo,
+          .wmc-reorden-modal,
+          .wmc-reorden-modal.saliendo {
+            animation: none !important;
+          }
+          .wmc-prod-card,
+          .wmc-prod-imgbox img,
+          .wmc-heart-btn,
+          .wmc-reorden-cerrar,
+          .wmc-reorden-add,
+          .wmc-reorden-listo {
+            transition: none !important;
+          }
+          .wmc-prod-card:hover,
+          .wmc-prod-card:hover .wmc-prod-imgbox img,
+          .wmc-reorden-add:hover,
+          .wmc-reorden-listo:hover {
+            transform: none !important;
+          }
+        }
       `}</style>
-
-      {aviso && (
-        <div className={`wmc-toast-wrap ${aviso.saliendo ? 'saliendo' : ''}`} role="status">
-          <div className={`wmc-toast-card ${aviso.tipo === 'error' ? 'wmc-toast-card--error' : ''}`}>
-            <b style={{ display: 'block', fontSize: 13.5, color: aviso.tipo === 'error' ? '#B42318' : '#3C1053', lineHeight: 1.3 }}>
-              {aviso.titulo}
-            </b>
-            {aviso.mensaje && (
-              <span style={{ display: 'block', fontSize: 12.5, color: '#5A5068', marginTop: 2, lineHeight: 1.4 }}>
-                {aviso.mensaje}
-              </span>
-            )}
-          </div>
-        </div>
-      )}
 
       {cargando || !cliente ? (
         <div style={{ textAlign: 'center', padding: '72px 20px', color: '#665B73' }}>
@@ -2558,7 +3392,11 @@ export default function MiCuentaPanel({
                 className={`wmc-ico-btn ${seccionActiva === 'mensajes' ? 'activo' : ''}`}
               >
                 <Icono name="mail" size={18} />
-                {nuevosMensajes > 0 && <span className="wmc-ico-dot">{nuevosMensajes}</span>}
+                {nuevosMensajes > 0 && (
+                  <span className="wmc-ico-dot" aria-label={`${nuevosMensajes} mensajes sin leer`}>
+                    {nuevosMensajes > 99 ? '99+' : nuevosMensajes}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -2624,10 +3462,12 @@ export default function MiCuentaPanel({
                       </button>
 
                       <button type="button" className={`wmc-nav-item ${seccionActiva === 'mensajes' ? 'activo' : ''}`} onClick={() => navegarSeccion('mensajes')}>
-                        <span>
-                          {nuevosMensajes > 0 && <span className="wmc-dot-new" />}
-                          Mensajes {nuevosMensajes > 0 ? `(${nuevosMensajes} Nuevo)` : ''}
-                        </span>
+                        <span>Mensajes</span>
+                        {nuevosMensajes > 0 && (
+                          <span style={{ fontSize: 11.5, color: '#EC008C', fontWeight: 800 }}>
+                            {nuevosMensajes > 99 ? '99+' : nuevosMensajes}
+                          </span>
+                        )}
                       </button>
 
                       <span className="wmc-nav-sublabel">Tus productos</span>
@@ -3044,14 +3884,21 @@ export default function MiCuentaPanel({
                                             ) : (
                                               <button
                                                 type="button"
-                                                onClick={() => setReordenModal({
+                                                onClick={() => abrirReordenModal({
                                                   folio: p.folio || `#${p.id_pedido}`,
+                                                  origen: 'pedido',
                                                   agregados: [],
                                                   agotados: [{
+                                                    codigo_barras: enCat?.codigo_barras || it.codigo_barras || '',
                                                     nombre: it.nombre_producto,
                                                     presentacion: it.presentacion || 'Pieza',
-                                                    recomendaciones: recomendarAlternativas(enCat, it.nombre_producto)
-                                                  }]
+                                                    precio_unitario: Number(enCat?.precio_unitario ?? it.precio_unitario ?? 0),
+                                                    prodCatalogo: enCat
+                                                  }],
+                                                  codigosContexto: (detallesPorPedido[p.id_pedido] || []).flatMap(x => [
+                                                    x.codigo_barras,
+                                                    normalizarTextoSimilares(x.nombre_producto || '')
+                                                  ])
                                                 })}
                                                 className="wmc-btn wmc-btn--claro"
                                                 style={{ padding: '5px 12px', fontSize: 11.5, color: '#EC008C', borderColor: '#F3B3D8' }}
@@ -3328,25 +4175,71 @@ export default function MiCuentaPanel({
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 6 }}>
                     <h2 className="wmc-h2" style={{ margin: 0 }}>Mensajes y avisos</h2>
-                    <span className="wmc-badge" style={{ background: '#E8F7EF', color: '#007A3B' }}>
-                      Todos leídos
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {nuevosMensajes > 0 ? (
+                        <>
+                          <span className="wmc-badge" style={{ background: '#FDF2F8', color: '#EC008C' }}>
+                            {nuevosMensajes === 1 ? '1 sin leer' : `${nuevosMensajes} sin leer`}
+                          </span>
+                          <button
+                            type="button"
+                            className="wmc-msg-leer-todo"
+                            onClick={marcarTodosMensajesLeidos}
+                          >
+                            Marcar todos como leídos
+                          </button>
+                        </>
+                      ) : (
+                        <span className="wmc-badge" style={{ background: '#E8F7EF', color: '#007A3B' }}>
+                          Todos leídos
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <p className="wmc-sub">Actualizaciones de tu cuenta, activación de Candy Plus, facturas y bonificaciones de Saldo a Favor.</p>
+                  <p className="wmc-sub">Avisos de disponibilidad de tus favoritos, actualizaciones de cuenta, Candy Plus, facturas y bonificaciones de Saldo a Favor.</p>
 
                   <div style={{ display: 'grid', gap: 12 }}>
-                    {mensajesCuenta.map(msg => (
-                      <article key={msg.id} className="wmc-card" style={{ marginBottom: 0, padding: '18px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                        <div style={{ maxWidth: 560 }}>
-                          <b style={{ display: 'block', fontSize: 14.5, color: '#22182C', marginBottom: 4 }}>{msg.titulo}</b>
-                          <p style={{ margin: '0 0 4px', fontSize: 13, color: '#5A5068', lineHeight: 1.48 }}>{msg.cuerpo}</p>
-                          <small style={{ fontSize: 11.5, color: '#8A7E96' }}>{formatoFecha(msg.fecha)}</small>
-                        </div>
-                        <button type="button" onClick={() => navegarSeccion(msg.accionSeccion)} className="wmc-btn wmc-btn--claro">
-                          {msg.accionTexto}
-                        </button>
-                      </article>
-                    ))}
+                    {mensajesCuenta.map(msg => {
+                      const esNoLeido = Boolean(msg.esPersistido && !msg.leidoDB);
+                      return (
+                        <article
+                          key={msg.id}
+                          className={`wmc-card wmc-msg-card${esNoLeido ? ' wmc-msg-card--nuevo' : ''}`}
+                          onClick={() => {
+                            if (esNoLeido && msg.idMensajeDB) {
+                              marcarMensajeIndividualLeido(msg.idMensajeDB);
+                            }
+                          }}
+                        >
+                          <div style={{ maxWidth: 560 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                              {esNoLeido && <span className="wmc-msg-dot" aria-hidden="true" />}
+                              <b style={{ fontSize: 14.5, color: '#22182C' }}>{msg.titulo}</b>
+                              {esNoLeido && <span className="wmc-msg-pill-nuevo">Nuevo</span>}
+                            </div>
+                            <p style={{ margin: '0 0 4px', fontSize: 13, color: '#5A5068', lineHeight: 1.48 }}>{msg.cuerpo}</p>
+                            <small style={{ fontSize: 11.5, color: '#8A7E96' }}>{formatoFecha(msg.fecha)}</small>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              if (esNoLeido && msg.idMensajeDB) {
+                                marcarMensajeIndividualLeido(msg.idMensajeDB);
+                              }
+                              if (msg.urlAccion && onIrATienda) {
+                                onIrATienda(msg.urlAccion.replace(/^\//, ''));
+                              } else {
+                                navegarSeccion(msg.accionSeccion);
+                              }
+                            }}
+                            className={`wmc-btn ${esNoLeido ? 'wmc-btn--rosa' : 'wmc-btn--claro'}`}
+                          >
+                            {msg.accionTexto}
+                          </button>
+                        </article>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -3407,15 +4300,17 @@ export default function MiCuentaPanel({
 
                       <div className="wmc-prod-grid">
                         {productosAnterioresFiltrados.map(prod => {
-                          const esFav = productoEstaEnLista(listaFavoritos, prod.codigo || prod.nombre);
+                          const claveBurst = `reord_${prod.codigo || prod.nombre}`;
+                          const esFav = esFavoritoRapido(prod.codigo, prod.nombre);
+                          const animando = corazonBurstId === claveBurst;
                           return (
                             <article key={prod.codigo || prod.nombre} className="wmc-prod-card">
                               <button
                                 type="button"
-                                className={`wmc-heart-btn ${esFav ? 'activo' : ''}`}
-                                title={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
+                                className={`wmc-heart-btn ${esFav ? 'activo' : ''} ${animando ? 'like-burst' : ''}`}
                                 aria-label={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
-                                onClick={() => manejarToggleFavorito(prod)}
+                                aria-pressed={esFav}
+                                onClick={() => manejarToggleFavorito(prod, claveBurst)}
                               >
                                 <Icono name={esFav ? 'heart-filled' : 'heart'} size={17} />
                               </button>
@@ -3751,59 +4646,83 @@ export default function MiCuentaPanel({
                                 </div>
 
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
-                                  <div className="wmc-qty-ctrl" aria-label="Cantidad sugerida">
-                                    <button
-                                      type="button"
-                                      onClick={() => manejarCambiarCantidadEnLista(listaSeleccionada.id, it, -1)}
-                                    >
-                                      −
-                                    </button>
-                                    <span>{it.cantidad || 1}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => manejarCambiarCantidadEnLista(listaSeleccionada.id, it, 1)}
-                                    >
-                                      +
-                                    </button>
-                                  </div>
-
                                   {disponible ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onAgregarCarrito &&
-                                        onAgregarCarrito(
-                                          enCat?.codigo_barras || it.codigo_barras,
-                                          it.nombre_dulce,
-                                          Number(it.cantidad || 1)
-                                        )
-                                      }
-                                      className="wmc-btn wmc-btn--rosa"
-                                      style={{ flex: 1, padding: '8px 12px', fontSize: 12 }}
-                                    >
-                                      + Agregar
-                                    </button>
+                                    <>
+                                      <div className="wmc-qty-ctrl" aria-label="Cantidad sugerida">
+                                        <button
+                                          type="button"
+                                          onClick={() => manejarCambiarCantidadEnLista(listaSeleccionada.id, it, -1)}
+                                        >
+                                          −
+                                        </button>
+                                        <span>{it.cantidad || 1}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => manejarCambiarCantidadEnLista(listaSeleccionada.id, it, 1)}
+                                        >
+                                          +
+                                        </button>
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onAgregarCarrito &&
+                                          onAgregarCarrito(
+                                            enCat?.codigo_barras || it.codigo_barras,
+                                            it.nombre_dulce,
+                                            Number(it.cantidad || 1)
+                                          )
+                                        }
+                                        className="wmc-btn wmc-btn--rosa"
+                                        style={{ flex: 1, padding: '8px 12px', fontSize: 12 }}
+                                      >
+                                        + Agregar
+                                      </button>
+                                    </>
                                   ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setReordenModal({
-                                          folio: listaSeleccionada.nombre,
-                                          agregados: [],
-                                          agotados: [
-                                            {
-                                              nombre: it.nombre_dulce,
-                                              presentacion: it.presentacion || 'Pieza',
-                                              recomendaciones: recomendarAlternativas(enCat, it.nombre_dulce)
-                                            }
-                                          ]
-                                        })
-                                      }
-                                      className="wmc-btn wmc-btn--claro"
-                                      style={{ flex: 1, padding: '8px 10px', fontSize: 11.5, color: '#EC008C', borderColor: '#F3B3D8' }}
-                                    >
-                                      Ver similares
-                                    </button>
+                                    <div style={{ width: '100%', display: 'grid', gap: 6 }}>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          abrirReordenModal({
+                                            folio: listaSeleccionada.nombre,
+                                            origen: 'lista',
+                                            agregados: [],
+                                            agotados: [
+                                              {
+                                                codigo_barras: enCat?.codigo_barras || it.codigo_barras || '',
+                                                nombre: it.nombre_dulce,
+                                                presentacion: it.presentacion || 'Pieza',
+                                                precio_unitario: Number(precioActual || 0),
+                                                prodCatalogo: enCat
+                                              }
+                                            ],
+                                            codigosContexto: (listaSeleccionada.items || []).flatMap(x => [
+                                              x.codigo_barras,
+                                              normalizarTextoSimilares(x.nombre_dulce || '')
+                                            ])
+                                          })
+                                        }
+                                        className="wmc-btn wmc-btn--claro"
+                                        style={{ width: '100%', padding: '9px 12px', fontSize: 12, color: '#EC008C', borderColor: '#F3B3D8' }}
+                                      >
+                                        Ver similares
+                                      </button>
+                                      {Boolean(cliente?.id_cliente) && (
+                                        <span
+                                          style={{
+                                            display: 'block',
+                                            textAlign: 'center',
+                                            fontSize: 11,
+                                            lineHeight: 1.35,
+                                            color: '#7A6F88'
+                                          }}
+                                        >
+                                          Te avisaremos en Mensajes cuando vuelva
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                               </article>
@@ -4652,60 +5571,79 @@ export default function MiCuentaPanel({
       {/* MODAL DE RECOMENDACIONES CUANDO HAY PRODUCTOS AGOTADOS */}
       {reordenModal && (
         <div
-          className="wmc-qr-backdrop"
-          onClick={() => {
-            setReordenModal(null);
-            setCantidadesReco({});
-          }}
+          className={`wmc-reorden-backdrop${cerrandoReorden ? ' saliendo' : ''}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wmc-reorden-titulo"
+          onClick={cerrarReordenModal}
         >
           <div
-            className="wmc-qr-modal"
-            style={{ width: 'min(860px, 100%)' }}
+            className={`wmc-reorden-modal${cerrandoReorden ? ' saliendo' : ''}`}
             onClick={e => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+            <header className="wmc-reorden-head">
               <div>
-                <span className="wmc-badge" style={{ background: '#FCE7F3', color: '#EC008C', marginBottom: 8 }}>
-                  Volver a pedir · {reordenModal.folio}
+                <span className="wmc-reorden-eyebrow">
+                  {reordenModal.origen === 'lista'
+                    ? `Opciones similares · ${reordenModal.folio}`
+                    : `Volver a pedir · ${reordenModal.folio}`}
                 </span>
-                <h3 style={{ margin: '0 0 6px', fontSize: 18, fontWeight: 900, color: '#22182C' }}>
+                <h3 id="wmc-reorden-titulo" className="wmc-reorden-title">
                   Algunos productos están agotados
                 </h3>
+                <p className="wmc-reorden-sub">
+                  {reordenModal.agregados.length > 0
+                    ? `Ya agregamos ${reordenModal.agregados.length} artículo(s) disponibles a tu carrito. Te recomendamos estas alternativas para los agotados:`
+                    : reordenModal.origen === 'lista'
+                    ? 'Estos artículos no tienen existencia hoy. Agrega una alternativa disponible a tu carrito sin perder el producto de tu lista:'
+                    : 'Estos artículos no tienen existencia hoy. Puedes sustituirlos por cualquiera de estas recomendaciones disponibles:'}
+                </p>
               </div>
-            </div>
-            <p style={{ margin: '0 0 14px', fontSize: 13, color: '#665B73', lineHeight: 1.45 }}>
-              {reordenModal.agregados.length > 0
-                ? `Ya agregamos ${reordenModal.agregados.length} artículo(s) disponibles a tu carrito. Te recomendamos estas alternativas para los agotados:`
-                : 'Estos artículos no tienen existencia hoy. Puedes sustituirlos por cualquiera de estas recomendaciones disponibles:'}
-            </p>
 
-            <div style={{ display: 'grid', gap: 14, marginBottom: 18 }}>
-              {reordenModal.agotados.map((ag, idx) => (
-                <div key={idx} style={{ border: '1px solid #EAE0F2', borderRadius: 16, padding: 14, background: '#FCF9FE' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <b style={{ fontSize: 14, color: '#22182C' }}>{ag.nombre}</b>
-                    <span className="wmc-badge" style={{ background: '#FDECE8', color: '#C8320A' }}>Agotado</span>
+              <button
+                type="button"
+                className="wmc-reorden-cerrar"
+                aria-label="Cerrar ventana"
+                onClick={cerrarReordenModal}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                  <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                </svg>
+              </button>
+            </header>
+
+            <div className="wmc-reorden-body">
+              {reordenAgotadosResueltos.map((ag, idx) => (
+                <div key={`${ag.codigo_barras || ag.nombre}_${idx}`} className="wmc-reorden-grupo">
+                  <div className="wmc-reorden-grupo__top">
+                    <b style={{ fontSize: 14.5, color: '#22182C' }}>{ag.nombre}</b>
+                    <span className="wmc-reorden-badge-off">Agotado</span>
                   </div>
-                  {ag.recomendaciones.length > 0 && (
+
+                  {ag.recomendaciones.length > 0 ? (
                     <div style={{ marginTop: 12 }}>
                       <small style={{ display: 'block', fontSize: 11.5, fontWeight: 800, color: '#3C1053', marginBottom: 10 }}>
                         Opciones similares con stock:
                       </small>
                       <div className="wmc-reco-grid">
                         {ag.recomendaciones.map(rec => {
-                          const claveRec = String(rec.codigo_barras || rec.id_producto);
+                          const claveRec = `${idx}_${String(rec.codigo_barras || rec.id_producto)}`;
                           const cantRec = cantidadesReco[claveRec] || 1;
                           const maxStock = Math.max(1, Number(rec.stock_web || 99));
-                          const esFav = productoEstaEnLista(listaFavoritos, rec.codigo_barras || rec.nombre_dulce);
+                          const esFav = esFavoritoRapido(rec.codigo_barras, rec.nombre_dulce);
+                          const claveBurst = `modal_${claveRec}`;
+                          const animando = corazonBurstId === claveBurst;
+                          const recienAgregado = Boolean(agregadosReco[claveRec]);
 
                           return (
-                            <article key={rec.id_producto || claveRec} className="wmc-prod-card">
+                            <article key={rec.id_producto || claveRec} className="wmc-prod-card wmc-reorden-card">
                               <button
                                 type="button"
-                                className={`wmc-heart-btn ${esFav ? 'activo' : ''}`}
-                                title={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
+                                className={`wmc-heart-btn ${esFav ? 'activo' : ''} ${animando ? 'like-burst' : ''}`}
                                 aria-label={esFav ? 'Quitar de favoritos' : 'Guardar en Mis favoritos'}
-                                onClick={() => manejarToggleFavorito(rec)}
+                                aria-pressed={esFav}
+                                onClick={() => manejarToggleFavorito(rec, claveBurst)}
                               >
                                 <Icono name={esFav ? 'heart-filled' : 'heart'} size={16} />
                               </button>
@@ -4723,30 +5661,23 @@ export default function MiCuentaPanel({
                                   <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
                                     {dineroMX(rec.precio_unitario)}
                                   </span>
-                                  <span
-                                    className="wmc-badge"
-                                    style={{
-                                      background: '#E8F7EF',
-                                      color: '#007A3B',
-                                      fontSize: 10.5
-                                    }}
-                                  >
-                                    Disponible
-                                  </span>
+                                  <span className="wmc-reorden-badge-ok">Disponible</span>
                                 </div>
 
                                 <h4 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>
                                   {rec.nombre_dulce}
                                 </h4>
                                 <small style={{ display: 'block', fontSize: 11.5, color: '#665B73' }}>
+                                  {rec.marca ? `${rec.marca} · ` : ''}
                                   {rec.presentacion || 'Pieza'}
                                 </small>
                               </div>
 
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
-                                <div className="wmc-qty-ctrl" aria-label="Cantidad sugerida">
+                              <div className="wmc-reorden-actions">
+                                <div className="wmc-reorden-qty" aria-label="Cantidad sugerida">
                                   <button
                                     type="button"
+                                    aria-label="Restar cantidad"
                                     onClick={() =>
                                       setCantidadesReco(prev => ({
                                         ...prev,
@@ -4759,6 +5690,7 @@ export default function MiCuentaPanel({
                                   <span>{cantRec}</span>
                                   <button
                                     type="button"
+                                    aria-label="Sumar cantidad"
                                     onClick={() =>
                                       setCantidadesReco(prev => ({
                                         ...prev,
@@ -4772,15 +5704,19 @@ export default function MiCuentaPanel({
 
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (onAgregarCarrito) {
-                                      onAgregarCarrito(rec.codigo_barras, rec.nombre_dulce, cantRec);
-                                    }
-                                  }}
-                                  className="wmc-btn wmc-btn--rosa"
-                                  style={{ flex: 1, padding: '8px 12px', fontSize: 12, whiteSpace: 'nowrap' }}
+                                  onClick={() => manejarAgregarSustitutoModal(ag, rec, cantRec, claveRec)}
+                                  className={`wmc-reorden-add${recienAgregado ? ' ok' : ''}`}
                                 >
-                                  + Agregar
+                                  {recienAgregado ? (
+                                    <>
+                                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <polyline points="20 6 9 17 4 12" />
+                                      </svg>
+                                      <span>Agregado</span>
+                                    </>
+                                  ) : (
+                                    <span>+ Agregar</span>
+                                  )}
                                 </button>
                               </div>
                             </article>
@@ -4788,22 +5724,24 @@ export default function MiCuentaPanel({
                         })}
                       </div>
                     </div>
+                  ) : (
+                    <p style={{ margin: '10px 0 0', fontSize: 12.5, color: '#665B73' }}>
+                      Por el momento no encontramos opciones similares con existencia disponible.
+                    </p>
                   )}
                 </div>
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setReordenModal(null);
-                setCantidadesReco({});
-              }}
-              className="wmc-btn wmc-btn--rosa"
-              style={{ width: '100%' }}
-            >
-              Listo
-            </button>
+            <footer className="wmc-reorden-foot">
+              <button
+                type="button"
+                onClick={cerrarReordenModal}
+                className="wmc-reorden-listo"
+              >
+                Listo
+              </button>
+            </footer>
           </div>
         </div>
       )}

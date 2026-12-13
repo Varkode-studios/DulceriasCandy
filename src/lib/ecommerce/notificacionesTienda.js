@@ -1,32 +1,49 @@
 /**
  * @module src/lib/ecommerce/notificacionesTienda
- * @description Bus global de notificaciones tipo toast para el Front-Office (Tienda en Línea).
- * Permite disparar avisos desacoplados desde cualquier vista o librería hacia el receptor
- * `<TiendaToastHost />` mediante `CustomEvent` en `window` o, cuando ocurre una redirección
- * inmediata, persistiendo temporalmente el mensaje en `sessionStorage` para mostrarlo al montar
- * la siguiente pantalla.
+ * @description Bus global de notificaciones tipo toast y sincronización de buzón para el
+ * Front-Office (Tienda en Línea de Dulcerías Candy).
+ *
+ * Permite disparar avisos desacoplados desde cualquier vista o librería hacia `<TiendaToastHost />`
+ * mediante `CustomEvent` en `window` (con soporte de cola secuencial, miniatura opcional, botón
+ * de acción y persistencia temporal en `sessionStorage` durante redirecciones). También expone
+ * el evento ligero `EVENTO_MENSAJES_ACTUALIZADOS` para sincronizar el punto indicador de mensajes
+ * sin leer en el encabezado `Mi cuenta`.
  *
  * Eventos y almacenamiento:
- * - Evento DOM: `candy-tienda-aviso` (`EVENTO_AVISO_TIENDA`).
+ * - Evento DOM toasts: `candy-tienda-aviso` (`EVENTO_AVISO_TIENDA`).
+ * - Evento DOM buzón: `candy-mensajes-actualizados` (`EVENTO_MENSAJES_ACTUALIZADOS`).
  * - `sessionStorage`: `candy_tienda_aviso_pendiente` (`LLAVE_AVISO_PENDIENTE`).
  */
 
 /** Nombre del evento personalizado en `window` que escucha `<TiendaToastHost />`. */
 export const EVENTO_AVISO_TIENDA = 'candy-tienda-aviso';
 
+/** Evento ligero emitido al leer o actualizar mensajes del cliente para sincronizar los contadores del encabezado. */
+export const EVENTO_MENSAJES_ACTUALIZADOS = 'candy-mensajes-actualizados';
+
+/** Evento ligero emitido al cerrar sesión para vaciar la cola de toasts pendientes (ej. reabastecimiento). */
+export const EVENTO_LIMPIAR_TOASTS = 'candy-tienda-limpiar-toasts';
+
+/** Canal `BroadcastChannel` del mismo origen usado por SIGE Candy para avisar reabastecimientos en vivo sin WebSockets. */
+export const CANAL_SYNC_REABASTECIMIENTO = 'candy_reabastecimiento_sync';
+
 /** Clave de `sessionStorage` usada para conservar un aviso durante cambios de ruta inmediatos. */
 export const LLAVE_AVISO_PENDIENTE = 'candy_tienda_aviso_pendiente';
 
 /**
- * Lanza una notificación global limpia en toda la tienda Dulcerías Candy.
- * Si `persistirNavegacion` es `true`, almacena el payload en `sessionStorage` en lugar de
- * emitir el evento de inmediato para que sobreviva a una navegación de página completa o push.
+ * Lanza una notificación global limpia en formato píldora en toda la tienda Dulcerías Candy.
+ * Si `persistirNavegacion` es `true`, almacena el payload serializable en `sessionStorage` en lugar
+ * de emitir el evento de inmediato para que sobreviva a una navegación entre rutas.
  *
  * @param {Object} opciones - Configuración visual y de comportamiento del aviso.
  * @param {string} [opciones.titulo=''] - Línea principal en negrita (obligatoria; si está vacía se ignora el aviso).
- * @param {string} [opciones.mensaje=''] - Subtítulo opcional (ej. nombre del dulce o estado de sesión).
- * @param {'marca'|'exito'|'error'|'alerta'|'neutro'} [opciones.tipo='marca'] - Variante semántica que define el borde izquierdo de color.
- * @param {'favorito'|'favorito-off'|'carrito'|'check'|'alerta'|'error'|'lock'|'pinata'|'info'|'cuenta'|'logout'} [opciones.icono='check'] - Identificador del ícono SVG a renderizar.
+ * @param {string} [opciones.mensaje=''] - Subtítulo opcional (ej. nombre del dulce o conteo de existencias).
+ * @param {'marca'|'exito'|'error'|'alerta'|'neutro'} [opciones.tipo='marca'] - Variante semántica visual de la píldora de notificación.
+ * @param {'favorito'|'favorito-off'|'carrito'|'check'|'alerta'|'error'|'lock'|'pinata'|'info'|'cuenta'|'logout'} [opciones.icono='check'] - Identificador del ícono SVG de respaldo.
+ * @param {string} [opciones.imagen=''] - URL opcional de miniatura circular del producto (usa `icono` como fallback).
+ * @param {{ texto: string, href?: string, onClick?: () => void }|null} [opciones.accion=null] - Botón micro-píldora opcional dentro del toast.
+ * @param {'normal'|'bienvenida'|'stock'} [opciones.prioridad='normal'] - Prioridad para ordenar la cola secuencial y evitar colisiones con la bienvenida.
+ * @param {boolean} [opciones.esperarCierreActual=false] - Si es `true`, encola el aviso en FIFO esperando a que cierre el toast activo.
  * @param {number} [opciones.duracion=2800] - Tiempo visible en milisegundos antes de cerrarse automáticamente.
  * @param {boolean} [opciones.persistirNavegacion=false] - Si hay cambio de ruta inmediato, conserva el aviso para la siguiente vista.
  * @returns {void}
@@ -36,11 +53,24 @@ export function notificarTienda({
   mensaje = '',
   tipo = 'marca',
   icono = 'check',
+  imagen = '',
+  accion = null,
+  prioridad = 'normal',
+  esperarCierreActual = false,
   duracion = 2800,
   persistirNavegacion = false
 }) {
   // Por qué: previene fallos durante SSR en Next.js y evita mostrar toasts vacíos.
   if (typeof window === 'undefined' || !titulo) return;
+
+  const accionNormalizada =
+    accion && accion.texto
+      ? {
+          texto: String(accion.texto),
+          href: accion.href ? String(accion.href) : '',
+          onClick: typeof accion.onClick === 'function' ? accion.onClick : null
+        }
+      : null;
 
   const detail = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -48,16 +78,25 @@ export function notificarTienda({
     mensaje: mensaje ? String(mensaje) : '',
     tipo,
     icono,
+    imagen: imagen ? String(imagen) : '',
+    accion: accionNormalizada,
+    prioridad,
+    esperarCierreActual: Boolean(esperarCierreActual),
     duracion
   };
 
   if (persistirNavegacion) {
     try {
-      // Por qué: se incluye `ts` para que `<TiendaToastHost />` pueda descartar avisos obsoletos si la navegación nunca se completó.
-      sessionStorage.setItem(
-        LLAVE_AVISO_PENDIENTE,
-        JSON.stringify({ ...detail, ts: Date.now() })
-      );
+      // Por qué: se incluye `ts` para descartar avisos obsoletos si la navegación nunca se completó,
+      // y se omite `onClick` (no serializable) conservando `href` si existe.
+      const serializable = {
+        ...detail,
+        accion: accionNormalizada
+          ? { texto: accionNormalizada.texto, href: accionNormalizada.href }
+          : null,
+        ts: Date.now()
+      };
+      sessionStorage.setItem(LLAVE_AVISO_PENDIENTE, JSON.stringify(serializable));
       return;
     } catch (_) {}
   }
@@ -65,4 +104,51 @@ export function notificarTienda({
   window.dispatchEvent(
     new CustomEvent(EVENTO_AVISO_TIENDA, { detail })
   );
+}
+
+/**
+ * Emite el evento global de sincronización del conteo de mensajes sin leer para actualizar
+ * inmediatamente los contadores de `Mi cuenta` en el encabezado y, opcionalmente, refrescar
+ * la lista abierta en `MiCuentaPanel` sin recargar la página ni reiniciar el scroll.
+ *
+ * @param {number} [noLeidos=0] - Conteo actualizado de mensajes sin leer en el buzón del cliente.
+ * @param {Array<Object>} [mensajesDB] - Lista opcional más reciente de `tbl_mensajes_cliente`.
+ * @returns {void}
+ */
+export function notificarMensajesActualizados(noLeidos = 0, mensajesDB) {
+  if (typeof window === 'undefined') return;
+  const detail = { noLeidos: Math.max(0, Number(noLeidos || 0)) };
+  if (Array.isArray(mensajesDB)) {
+    detail.mensajesDB = mensajesDB;
+  }
+  window.dispatchEvent(
+    new CustomEvent(EVENTO_MENSAJES_ACTUALIZADOS, { detail })
+  );
+}
+
+/**
+ * Vacía cualquier toast en cola FIFO pendiente (p. ej. avisos de reabastecimiento) y limpia
+ * respiros pendientes al cerrar sesión para impedir avisos residuales a visitantes invitados.
+ *
+ * @returns {void}
+ */
+export function limpiarColaToasts() {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(EVENTO_LIMPIAR_TOASTS));
+}
+
+/**
+ * Emite un ping ligero por `BroadcastChannel` en el mismo origen cuando SIGE Candy confirma
+ * nuevos avisos de reabastecimiento, permitiendo que pestañas abiertas de la tienda revaliden
+ * `GET /api/clientes/perfil?soloMensajes=1` al instante sin WebSockets ni recargar la página.
+ *
+ * @returns {void}
+ */
+export function publicarPingReabastecimiento() {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const canal = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
+    canal.postMessage({ tipo: 'reabastecimiento', ts: Date.now() });
+    canal.close();
+  } catch (_) {}
 }

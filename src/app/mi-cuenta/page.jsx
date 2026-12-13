@@ -15,6 +15,9 @@
  *    temporal (`supabase.auth.signOut()` + limpieza de `localStorage['candy_sesion_v1']`) para
  *    exigir un inicio de sesión limpio (`RN_03_02` / `RN_S02`). Si el enlace expiró, ofrece
  *    reenviar uno nuevo mediante `supabase.auth.resetPasswordForEmail`.
+ *    Visualmente reutiliza el mismo lenguaje de `<dialog id="cuenta">` y checkout en
+ *    `src/app/globals.css` (clases `.rec-*`, `.campo`, `.ver-clave`, `.candy-spinner` y
+ *    animación de la abejita `cuenta-colgar`).
  */
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
@@ -26,6 +29,38 @@ import { normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
 
 /** Llave de caché local usada por la tienda pública para persistir el perfil del cliente activo. */
 const LLAVE_SESION = 'candy_sesion_v1';
+
+/**
+ * Botón reutilizable de ojo / ojo tachado para alternar visibilidad de campos de contraseña,
+ * alineado visual y semánticamente con el modal de acceso (`<dialog id="cuenta">`).
+ *
+ * @param {Object} props
+ * @param {boolean} props.visible - Indica si el campo asociado muestra texto plano.
+ * @param {() => void} props.onToggle - Manejador que alterna el estado de visibilidad.
+ * @returns {JSX.Element} Botón accesible con íconos SVG lineales.
+ */
+function BotonVerClave({ visible, onToggle }) {
+  return (
+    <button
+      type="button"
+      className={`ver-clave${visible ? ' ver-clave--visible' : ''}`}
+      aria-label={visible ? 'Ocultar contraseña' : 'Ver contraseña'}
+      aria-pressed={visible}
+      onClick={onToggle}
+    >
+      <svg className="ver-clave__ico ver-clave__ico--ver" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="12" cy="12" r="3" strokeWidth="1.9" />
+      </svg>
+      <svg className="ver-clave__ico ver-clave__ico--ocultar" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.77 21.77 0 0 1 5.06-5.94" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="2" y1="2" x2="22" y2="22" strokeWidth="1.9" strokeLinecap="round" />
+      </svg>
+    </button>
+  );
+}
 
 /**
  * Contenido interactivo de `/mi-cuenta` que lee `useSearchParams()` y decide entre mostrar
@@ -226,66 +261,7 @@ function MiCuentaContenido() {
   const coincideOk = formClave.nueva.length > 0 && formClave.nueva === formClave.confirmar;
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: '#FDF8FC' }}>
-      <style>{`
-        .rec-shell {
-          max-width: 880px;
-          margin: 34px auto 56px;
-          background: #FFFFFF;
-          border: 1px solid #ECE0F3;
-          border-radius: 24px;
-          overflow: hidden;
-          display: grid;
-          grid-template-columns: 350px 1fr;
-          box-shadow: 0 22px 50px rgba(60, 16, 83, 0.14);
-        }
-        @media (max-width: 780px) {
-          .rec-shell { grid-template-columns: 1fr; margin: 18px; }
-        }
-        .rec-side {
-          position: relative;
-          overflow: hidden;
-          padding: 36px 28px;
-          color: #FFFFFF;
-          background:
-            radial-gradient(rgba(255, 255, 255, 0.14) 1.5px, transparent 1.5px) 0 0 / 20px 20px,
-            linear-gradient(155deg, #2D0940 0%, #6A167B 55%, #EC008C 100%);
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
-          gap: 22px;
-        }
-        .rec-main { padding: 38px 34px; display: flex; flex-direction: column; justify-content: center; }
-        .rec-input {
-          width: 100%;
-          box-sizing: border-box;
-          border: 1.5px solid #DFD3EA;
-          border-radius: 11px;
-          padding: 11px 68px 11px 13px;
-          font-size: 14px;
-          outline: none;
-        }
-        .rec-input:focus { border-color: #EC008C; box-shadow: 0 0 0 4px rgba(236, 0, 140, 0.12); }
-        .rec-toggle {
-          position: absolute;
-          right: 8px;
-          border: none;
-          background: #F5EFFA;
-          color: #3C1053;
-          font-size: 11.5px;
-          font-weight: 700;
-          padding: 5px 10px;
-          border-radius: 8px;
-          cursor: pointer;
-        }
-        .rec-check-svg {
-          width: 34px !important;
-          height: 34px !important;
-          fill: none !important;
-          stroke: #00A650 !important;
-        }
-      `}</style>
-
+    <div className="rec-pagina">
       {/* ENCABEZADO ROSA OFICIAL DE LA TIENDA */}
       <header className="head">
         <div className="head__in" style={{ justifyContent: 'space-between' }}>
@@ -302,145 +278,271 @@ function MiCuentaContenido() {
         </div>
       </header>
 
-      <main style={{ flex: 1, padding: '0 16px' }}>
+      <main className="rec-wrap">
         <section className="rec-shell">
           <aside className="rec-side">
             <img
+              className="rec-side__logo"
               src="/img/LOGO%20CANDY.png"
               alt="Dulcerías Candy"
-              style={{ height: 54, width: 'auto', objectFit: 'contain', alignSelf: 'flex-start' }}
               onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
             />
-            <div>
-              <h2 style={{ margin: '0 0 10px', fontSize: 25, fontWeight: 900, lineHeight: 1.2 }}>
-                Recupera tu acceso <span style={{ color: '#FEDD00' }}>en segundos</span>
+            <div className="rec-side__copy">
+              <h2 className="rec-side__lema">
+                Recupera tu acceso <span>en segundos</span>
               </h2>
-              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: 'rgba(255,255,255,0.9)' }}>
+              <p className="rec-side__desc">
                 Actualiza tu contraseña para volver a consultar tus pedidos, tu código QR y tu Saldo a Favor.
               </p>
             </div>
-            <div style={{ fontSize: 12.5, color: 'rgba(255,255,255,0.9)', display: 'grid', gap: 6 }}>
-              <span>✓ Mínimo 8 caracteres</span>
-              <span>✓ Tu historial sigue intacto</span>
-            </div>
+            <ul className="rec-side__lista">
+              <li>
+                <span className="rec-side__ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+                <span>Mínimo 8 caracteres</span>
+              </li>
+              <li>
+                <span className="rec-side__ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                    <polyline points="9 12 11 14 15 10" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+                <span>Tu historial sigue intacto</span>
+              </li>
+            </ul>
           </aside>
 
           <div className="rec-main">
-            {estado === 'validando' && (
-              <p style={{ textAlign: 'center', color: '#665B73', fontWeight: 700 }}>Validando enlace de seguridad...</p>
-            )}
-
-            {estado === 'listo' && (
-              <>
-                <h1 style={{ margin: '0 0 6px', fontSize: 23, fontWeight: 900 }}>Ingresa tu nueva contraseña</h1>
-                <p style={{ margin: '0 0 18px', fontSize: 13.5, color: '#665B73' }}>
-                  {correoCuenta ? `Cuenta: ${correoCuenta}` : 'Elige una contraseña nueva para tu cuenta.'}
-                </p>
-
-                {errorMsg && (
-                  <div style={{ background: '#FFF3F1', border: '1px solid #F5C2B8', color: '#B42318', padding: '10px 13px', borderRadius: 10, fontSize: 12.5, fontWeight: 600, marginBottom: 14 }}>
-                    {errorMsg}
-                  </div>
-                )}
-
-                <form onSubmit={guardarNuevaClave} style={{ display: 'grid', gap: 14 }}>
-                  <div>
-                    <label htmlFor="rn1" style={{ display: 'block', fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>Nueva contraseña</label>
-                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                      <input
-                        id="rn1"
-                        type={verNueva ? 'text' : 'password'}
-                        required
-                        className="rec-input"
-                        placeholder="Mínimo 8 caracteres"
-                        value={formClave.nueva}
-                        onChange={e => setFormClave({ ...formClave, nueva: e.target.value })}
-                      />
-                      <button type="button" className="rec-toggle" onClick={() => setVerNueva(v => !v)}>
-                        {verNueva ? 'Ocultar' : 'Ver'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="rn2" style={{ display: 'block', fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>Confirmar contraseña</label>
-                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                      <input
-                        id="rn2"
-                        type={verConf ? 'text' : 'password'}
-                        required
-                        className="rec-input"
-                        placeholder="Repite tu contraseña"
-                        value={formClave.confirmar}
-                        onChange={e => setFormClave({ ...formClave, confirmar: e.target.value })}
-                      />
-                      <button type="button" className="rec-toggle" onClick={() => setVerConf(v => !v)}>
-                        {verConf ? 'Ocultar' : 'Ver'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ background: '#FAF7FC', border: '1px solid #ECE3F4', borderRadius: 11, padding: '10px 13px', fontSize: 12.5, display: 'grid', gap: 5 }}>
-                    <span style={{ color: largoOk ? '#007A3B' : '#776C84', fontWeight: 600 }}>{largoOk ? '✓' : '○'} Al menos 8 caracteres</span>
-                    <span style={{ color: coincideOk ? '#007A3B' : '#776C84', fontWeight: 600 }}>{coincideOk ? '✓' : '○'} Ambas contraseñas coinciden</span>
-                  </div>
-
-                  <button type="submit" disabled={guardando || !largoOk || !coincideOk} className="btn btn--primario btn--bloque">
-                    {guardando ? 'Guardando...' : 'Guardar nueva contraseña'}
-                  </button>
-                </form>
-              </>
-            )}
-
-            {estado === 'completado' && (
-              <div>
-                <div style={{ width: 64, height: 64, borderRadius: 18, background: '#E8F9F0', border: '1.5px solid #9ADBB8', display: 'grid', placeItems: 'center', marginBottom: 16 }}>
-                  <svg className="rec-check-svg" viewBox="0 0 24 24" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
+            <div key={estado} className="rec-estado">
+              {estado === 'validando' && (
+                <div className="rec-validando" role="status" aria-live="polite">
+                  <div className="candy-spinner" aria-hidden="true" />
+                  <p className="rec-validando__t">Validando enlace de seguridad…</p>
+                  <p className="rec-validando__sub">Un momento, estamos verificando tu solicitud.</p>
                 </div>
-                <h1 style={{ margin: '0 0 8px', fontSize: 23, fontWeight: 900 }}>¡Contraseña actualizada!</h1>
-                <p style={{ margin: '0 0 20px', fontSize: 13.5, color: '#665B73', lineHeight: 1.5 }}>
-                  Tu nueva contraseña quedó guardada. Regresa a la tienda para iniciar sesión nuevamente.
-                </p>
-                <Link href="/?cuenta=entrar" className="btn btn--primario btn--bloque">
-                  Regresar a la página para iniciar sesión
-                </Link>
-              </div>
-            )}
+              )}
 
-            {estado === 'expirado' && (
-              <div>
-                <h1 style={{ margin: '0 0 8px', fontSize: 23, fontWeight: 900 }}>Enlace expirado</h1>
-                <p style={{ margin: '0 0 18px', fontSize: 13.5, color: '#665B73', lineHeight: 1.5 }}>{motivoExpirado}</p>
-
-                {reenviadoOk ? (
-                  <div style={{ display: 'grid', gap: 14 }}>
-                    <div style={{ background: '#EEFBF4', border: '1px solid #B7E4C7', color: '#006B33', padding: '12px 14px', borderRadius: 11, fontSize: 13, fontWeight: 600 }}>
-                      Te enviamos un enlace nuevo a <b>{correoReenvio}</b>. Ábrelo desde este mismo navegador.
+              {estado === 'listo' && (
+                <>
+                  <h1 className="rec-titulo">Ingresa tu nueva contraseña</h1>
+                  {correoCuenta ? (
+                    <div className="rec-cuenta-pill">
+                      <span className="rec-cuenta-pill__ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24">
+                          <rect x="3" y="5" width="18" height="14" rx="2.5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                          <polyline points="3 7 12 13 21 7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </span>
+                      <span className="rec-cuenta-pill__txt">
+                        Cuenta: <b>{correoCuenta}</b>
+                      </span>
                     </div>
-                    <Link href="/?cuenta=entrar" className="btn btn--primario btn--bloque">
-                      Volver a la tienda
-                    </Link>
-                  </div>
-                ) : (
-                  <form onSubmit={reenviarEnlace} style={{ display: 'grid', gap: 12 }}>
-                    <input
-                      type="email"
-                      required
-                      className="rec-input"
-                      style={{ paddingRight: 13 }}
-                      placeholder="tucorreo@ejemplo.com"
-                      value={correoReenvio}
-                      onChange={e => setCorreoReenvio(e.target.value)}
-                    />
-                    <button type="submit" disabled={reenviando} className="btn btn--primario btn--bloque">
-                      {reenviando ? 'Enviando...' : 'Enviar nuevo enlace'}
+                  ) : (
+                    <p className="rec-sub">Elige una contraseña nueva para tu cuenta.</p>
+                  )}
+
+                  {errorMsg && (
+                    <div className="rec-alerta" role="alert">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" strokeWidth="1.9" />
+                        <line x1="12" y1="8" x2="12" y2="12" strokeWidth="1.9" strokeLinecap="round" />
+                        <line x1="12" y1="16" x2="12.01" y2="16" strokeWidth="2.2" strokeLinecap="round" />
+                      </svg>
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <form className="rec-form" onSubmit={guardarNuevaClave} noValidate>
+                    <div className="campo">
+                      <label htmlFor="rn1">Nueva contraseña</label>
+                      <div className="campo__in campo__clave">
+                        <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <input
+                          id="rn1"
+                          type={verNueva ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          required
+                          placeholder="Mínimo 8 caracteres"
+                          value={formClave.nueva}
+                          onChange={e => setFormClave({ ...formClave, nueva: e.target.value })}
+                        />
+                        <BotonVerClave visible={verNueva} onToggle={() => setVerNueva(v => !v)} />
+                      </div>
+                    </div>
+
+                    <div className="campo">
+                      <label htmlFor="rn2">Confirmar contraseña</label>
+                      <div className="campo__in campo__clave">
+                        <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="4" y="11" width="16" height="10" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M8 11V7a4 4 0 0 1 8 0v4" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <input
+                          id="rn2"
+                          type={verConf ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          required
+                          placeholder="Repite tu contraseña"
+                          value={formClave.confirmar}
+                          onChange={e => setFormClave({ ...formClave, confirmar: e.target.value })}
+                        />
+                        <BotonVerClave visible={verConf} onToggle={() => setVerConf(v => !v)} />
+                      </div>
+                    </div>
+
+                    <div className="rec-reqs" aria-live="polite">
+                      <div className={`rec-req${largoOk ? ' rec-req--ok' : ''}`}>
+                        <span className="rec-req__ico" aria-hidden="true">
+                          {largoOk ? (
+                            <svg viewBox="0 0 24 24">
+                              <polyline points="20 6 9 17 4 12" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 24 24">
+                              <circle cx="12" cy="12" r="4" strokeWidth="2.4" />
+                            </svg>
+                          )}
+                        </span>
+                        <span>Al menos 8 caracteres</span>
+                      </div>
+                      <div className={`rec-req${coincideOk ? ' rec-req--ok' : ''}`}>
+                        <span className="rec-req__ico" aria-hidden="true">
+                          {coincideOk ? (
+                            <svg viewBox="0 0 24 24">
+                              <polyline points="20 6 9 17 4 12" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 24 24">
+                              <circle cx="12" cy="12" r="4" strokeWidth="2.4" />
+                            </svg>
+                          )}
+                        </span>
+                        <span>Ambas contraseñas coinciden</span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={guardando || !largoOk || !coincideOk}
+                      className="rec-cta"
+                    >
+                      {guardando ? (
+                        <>
+                          <span className="giro" aria-hidden="true" />
+                          <span>Guardando…</span>
+                        </>
+                      ) : (
+                        <span>Guardar nueva contraseña</span>
+                      )}
                     </button>
                   </form>
-                )}
-              </div>
-            )}
+                </>
+              )}
+
+              {estado === 'completado' && (
+                <div>
+                  <div className="rec-emblema rec-emblema--ok" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <polyline points="20 6 9 17 4 12" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
+                  <h1 className="rec-titulo">¡Contraseña actualizada!</h1>
+                  <p className="rec-sub">
+                    Tu nueva contraseña quedó guardada. Regresa a la tienda para iniciar sesión nuevamente.
+                  </p>
+                  <Link href="/?cuenta=entrar" className="rec-cta">
+                    <span>Regresar a la página para iniciar sesión</span>
+                    <svg className="rec-cta__ico" viewBox="0 0 24 24" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </Link>
+                </div>
+              )}
+
+              {estado === 'expirado' && (
+                <div>
+                  <div className="rec-emblema rec-emblema--alerta" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <circle cx="12" cy="12" r="9.5" strokeWidth="2" />
+                      <polyline points="12 7.5 12 12.5 15 14.5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
+                  <h1 className="rec-titulo">Enlace expirado</h1>
+                  <p className="rec-sub">{motivoExpirado}</p>
+
+                  {errorMsg && !reenviadoOk && (
+                    <div className="rec-alerta" role="alert">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" strokeWidth="1.9" />
+                        <line x1="12" y1="8" x2="12" y2="12" strokeWidth="1.9" strokeLinecap="round" />
+                        <line x1="12" y1="16" x2="12.01" y2="16" strokeWidth="2.2" strokeLinecap="round" />
+                      </svg>
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  {reenviadoOk ? (
+                    <div>
+                      <div className="rec-ok-box" role="status">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" strokeWidth="2" />
+                          <polyline points="8.5 12.5 11 15 16 9.5" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <span>
+                          Te enviamos un enlace nuevo a <b>{correoReenvio}</b>. Ábrelo desde este mismo navegador.
+                        </span>
+                      </div>
+                      <Link href="/?cuenta=entrar" className="rec-cta">
+                        <span>Volver a la tienda</span>
+                        <svg className="rec-cta__ico" viewBox="0 0 24 24" aria-hidden="true">
+                          <polyline points="9 18 15 12 9 6" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </Link>
+                    </div>
+                  ) : (
+                    <form className="rec-form" onSubmit={reenviarEnlace} noValidate>
+                      <div className="campo">
+                        <label htmlFor="rec-correo">Correo electrónico</label>
+                        <div className="campo__in">
+                          <svg className="campo__ico" viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="3" y="5" width="18" height="14" rx="2.5" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                            <polyline points="3 7 12 13 21 7" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                          <input
+                            id="rec-correo"
+                            type="email"
+                            autoComplete="email"
+                            inputMode="email"
+                            required
+                            placeholder="tucorreo@ejemplo.com"
+                            value={correoReenvio}
+                            onChange={e => setCorreoReenvio(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <button type="submit" disabled={reenviando} className="rec-cta">
+                        {reenviando ? (
+                          <>
+                            <span className="giro" aria-hidden="true" />
+                            <span>Enviando…</span>
+                          </>
+                        ) : (
+                          <span>Enviar nuevo enlace</span>
+                        )}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </section>
       </main>

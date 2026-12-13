@@ -28,6 +28,7 @@
 
 import { useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { publicarPingReabastecimiento } from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 
 /**
@@ -160,6 +161,65 @@ export default function AlmacenPepsPage() {
   /* ─────────── OPERACIONES DE ENTRADA, AJUSTE Y MERMA PEPS ─────────── */
 
   /**
+   * Notifica de forma asíncrona y no bloqueante a `POST /api/admin/reabastecimiento` cuando
+   * un movimiento PEPS saca a un producto de existencia cero (`stockAnterior <= 0 && stockNuevo > 0`).
+   * Alinea sus encabezados de autenticación con `/api/admin/*` (`Authorization: Bearer` y respaldo
+   * local `x-erp-demo-admin` desde `candy_erp_sesion`).
+   *
+   * @param {Object} datos - Identificador y transición de stock del producto afectado.
+   * @param {number} datos.id_producto - ID del producto en `tbl_productos`.
+   * @param {string} [datos.codigo_barras] - Código de barras para enlace directo.
+   * @param {string} [datos.nombre_dulce] - Nombre visible del producto.
+   * @param {number} datos.stock_anterior - Stock web previo al movimiento PEPS.
+   * @param {number} datos.stock_nuevo - Stock resultante mayor a cero.
+   */
+  async function dispararAvisoReabastecimiento({ id_producto, codigo_barras, nombre_dulce, stock_anterior, stock_nuevo }) {
+    if (Number(stock_anterior || 0) > 0 || Number(stock_nuevo || 0) <= 0) return;
+    try {
+      const headersReab = { 'Content-Type': 'application/json' };
+      const { data: sess } = await supabase.auth.getSession();
+      if (sess?.session?.access_token) {
+        headersReab.Authorization = `Bearer ${sess.session.access_token}`;
+      }
+      try {
+        const sesionLocal = JSON.parse(localStorage.getItem('candy_erp_sesion') || 'null');
+        const correoSige = sesionLocal?.correo || sesionLocal?.email;
+        if (correoSige && sesionLocal?.rol) {
+          headersReab['x-erp-demo-admin'] = correoSige;
+        }
+      } catch (_) {}
+
+      if (!headersReab.Authorization && !headersReab['x-erp-demo-admin']) return;
+
+      const res = await fetch('/api/admin/reabastecimiento', {
+        method: 'POST',
+        headers: headersReab,
+        body: JSON.stringify({
+          id_producto,
+          codigo_barras,
+          nombre_dulce,
+          stock_anterior: Number(stock_anterior || 0),
+          stock_nuevo: Number(stock_nuevo || 0)
+        })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        console.warn(
+          `[Almacén PEPS] Aviso de reabastecimiento rechazado (${res.status}):`,
+          payload?.error || 'Sin detalle'
+        );
+        return;
+      }
+      // Ping ligero del mismo origen para reflejar avisos al instante en pestañas abiertas de la tienda
+      if (Number(payload?.clientesNotificados || 0) > 0) {
+        publicarPingReabastecimiento();
+      }
+    } catch (errReab) {
+      console.warn('[Almacén PEPS] Error no crítico al notificar reabastecimiento:', errReab);
+    }
+  }
+
+  /**
    * Da de alta un nuevo lote activo en rotación PEPS (`tbl_lotes_peps`) vinculando
    * automáticamente el `codigo_barras` del producto seleccionado. El trigger en PostgreSQL
    * recalcula `tbl_productos.stock_web` de manera inmediata.
@@ -192,6 +252,16 @@ export default function AlmacenPepsPage() {
     if (error) {
       notificar('Error al registrar lote: ' + error.message, 'error');
     } else {
+      const stockPrevio = Number(prodSeleccionado.stock_web || 0);
+      if (stockPrevio <= 0 && cant > 0) {
+        dispararAvisoReabastecimiento({
+          id_producto: prodSeleccionado.id_producto,
+          codigo_barras: prodSeleccionado.codigo_barras,
+          nombre_dulce: prodSeleccionado.nombre_dulce,
+          stock_anterior: stockPrevio,
+          stock_nuevo: cant
+        });
+      }
       notificar(`Lote ${nuevoLote.numero_lote.toUpperCase()} registrado · Stock de "${prodSeleccionado.nombre_dulce}" actualizado`);
       setMostrarFormLote(false);
       setNuevoLote(prev => ({
@@ -228,6 +298,16 @@ export default function AlmacenPepsPage() {
     if (error) {
       notificar('Error al guardar ajuste: ' + error.message, 'error');
     } else {
+      const stockPrevio = Number(lote.tbl_productos?.stock_web || 0);
+      if (stockPrevio <= 0 && cantNum > 0 && lote.id_producto) {
+        dispararAvisoReabastecimiento({
+          id_producto: lote.id_producto,
+          codigo_barras: lote.codigo_barras,
+          nombre_dulce: lote.tbl_productos?.nombre_dulce,
+          stock_anterior: stockPrevio,
+          stock_nuevo: cantNum
+        });
+      }
       notificar(`Cambios guardados · Lote ${lote.numero_lote} (${cantNum} disponibles)`);
       cargarInventarioPeps();
     }
