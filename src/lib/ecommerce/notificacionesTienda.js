@@ -27,6 +27,9 @@ export const EVENTO_LIMPIAR_TOASTS = 'candy-tienda-limpiar-toasts';
 /** Canal `BroadcastChannel` del mismo origen usado por SIGE Candy para avisar reabastecimientos en vivo sin WebSockets. */
 export const CANAL_SYNC_REABASTECIMIENTO = 'candy_reabastecimiento_sync';
 
+/** Canal `BroadcastChannel` del mismo origen para sincronizar al instante cambios de catálogo y galerías entre SIGE Candy y la tienda. */
+export const CANAL_SYNC_CATALOGO = 'candy_catalogo_sync';
+
 /** Clave de `sessionStorage` usada para conservar un aviso durante cambios de ruta inmediatos. */
 export const LLAVE_AVISO_PENDIENTE = 'candy_tienda_aviso_pendiente';
 
@@ -149,6 +152,24 @@ export function publicarPingReabastecimiento() {
   try {
     const canal = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
     canal.postMessage({ tipo: 'reabastecimiento', ts: Date.now() });
+    canal.close();
+  } catch (_) {}
+}
+
+/**
+ * Emite un ping instantáneo por `BroadcastChannel` en el mismo origen cuando SIGE Candy
+ * agrega, edita, reordena o elimina fotografías o datos de productos, haciendo que cualquier
+ * pestaña abierta de la tienda refresque su vista al instante sin F5 (en complemento a
+ * Supabase Realtime para otros usuarios y dispositivos).
+ *
+ * @param {string} [origen='galeria'] Etiqueta informativa del cambio emitido.
+ * @returns {void}
+ */
+export function publicarPingCatalogo(origen = 'galeria') {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const canal = new BroadcastChannel(CANAL_SYNC_CATALOGO);
+    canal.postMessage({ tipo: 'catalogo', origen, ts: Date.now() });
     canal.close();
   } catch (_) {}
 }

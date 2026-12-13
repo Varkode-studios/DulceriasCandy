@@ -31,20 +31,28 @@
  * - Protección operativa del SKU del sistema `fie-06` (bolsa de celofán para el armador de Aguinaldos).
  *
  * Tablas de Supabase y Storage:
- * - `tbl_productos`, `tbl_categorias`, `tbl_temporadas`, `tbl_promociones_banners`,
- *   `tbl_bitacora_auditoria`, `tbl_perfiles_usuarios` y bucket Storage `multimedia-candy`.
+ * - `tbl_productos`, `tbl_producto_imagenes`, `tbl_categorias`, `tbl_temporadas`,
+ *   `tbl_promociones_banners`, `tbl_bitacora_auditoria`, `tbl_perfiles_usuarios` y bucket Storage `multimedia-candy`.
  */
 
 import { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
-import { publicarPingReabastecimiento } from '@/lib/ecommerce/notificacionesTienda';
+import { publicarPingCatalogo, publicarPingReabastecimiento } from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
 import ErpImageUpload from '@/components/erp/ErpImageUpload';
+import ErpImageGalleryUpload from '@/components/erp/ErpImageGalleryUpload';
+import ErpSubidaMasivaFotos from '@/components/erp/ErpSubidaMasivaFotos';
 import ErpImportarExcel from '@/components/erp/ErpImportarExcel';
 import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
+import {
+  analizarNombreFotoProducto,
+  eliminarArchivoStorageProducto,
+  sincronizarGaleriaProducto,
+  subirImagenProductoWebp
+} from '@/lib/erp/imagenesProducto';
 
 /* ─────────── CONSTANTES DE CATÁLOGO, MARCAS Y ETIQUETAS ─────────── */
 
@@ -436,11 +444,18 @@ export default function CatalogoAdminPage() {
   const [filtroTipoAccion, setFiltroTipoAccion] = useState('todos');
   const [filtroUsuarioAuditoria, setFiltroUsuarioAuditoria] = useState('todos');
 
-  // Paneles desplegables superiores ('descuentos_masivos' | 'alta_producto' | 'importar_excel' | null)
+  // Paneles desplegables superiores ('descuentos_masivos' | 'alta_producto' | 'importar_excel' | 'subida_fotos' | null)
   const [panelAbierto, setPanelAbierto] = useState(null);
   const [mostrarFormBanner, setMostrarFormBanner] = useState(false);
   const [bannerEditandoId, setBannerEditandoId] = useState(null);
   const [eliminandoBannerId, setEliminandoBannerId] = useState(null);
+
+  // Galerías multi-imagen (tbl_producto_imagenes) y mapa opcional de Prefijo_Foto leído de Excel
+  const [imagenesPorProducto, setImagenesPorProducto] = useState({});
+  const [galeriaNuevoProd, setGaleriaNuevoProd] = useState([]);
+  const [galeriaInspector, setGaleriaInspector] = useState([]);
+  const [subiendoGaleria, setSubiendoGaleria] = useState(false);
+  const [mapaPrefijosExcel, setMapaPrefijosExcel] = useState(null);
 
   // Motor de Descuentos Masivos con Vigencia Programada y Temporadas
   const [descMasivo, setDescMasivo] = useState({
@@ -653,6 +668,33 @@ export default function CatalogoAdminPage() {
       _fechaInicioInput: isoAFechaInput(prod.descuento_inicio),
       _fechaFinInput: isoAFechaInput(prod.descuento_fin)
     });
+
+    // Inicializamos la galería del inspector desde `tbl_producto_imagenes`; si el producto
+    // aún solo tiene `imagen_url` heredada, la mostramos como vista 'frente' para conservar compatibilidad.
+    const galGuardada = imagenesPorProducto[prod.id_producto] || [];
+    if (galGuardada.length > 0) {
+      setGaleriaInspector(
+        galGuardada.map((img, idx) => ({
+          ...img,
+          orden: idx + 1,
+          es_principal: idx === 0
+        }))
+      );
+    } else if (tieneFotoReal(prod)) {
+      setGaleriaInspector([
+        {
+          id_local: `legacy-${prod.id_producto}`,
+          url: prod.imagen_url,
+          storage_path: null,
+          etiqueta_vista: 'frente',
+          orden: 1,
+          es_principal: true,
+          alt_text: prod.nombre_dulce || ''
+        }
+      ]);
+    } else {
+      setGaleriaInspector([]);
+    }
   }
 
   /**
@@ -677,9 +719,10 @@ export default function CatalogoAdminPage() {
    */
   async function cargarDatos() {
     setCargando(true);
-    const [{ data: cats }, { data: prods }, { data: bans }, { data: logs }, { data: temps }] = await Promise.all([
+    const [{ data: cats }, { data: prods }, { data: imgs }, { data: bans }, { data: logs }, { data: temps }] = await Promise.all([
       supabase.from('tbl_categorias').select('*').order('id_categoria'),
       supabase.from('tbl_productos').select('*, tbl_categorias(nombre_categoria, slug)').order('id_producto'),
+      supabase.from('tbl_producto_imagenes').select('*').order('orden', { ascending: true }),
       supabase.from('tbl_promociones_banners').select('*').order('id_promocion'),
       supabase.from('tbl_bitacora_auditoria').select('*').order('fecha_registro', { ascending: false }).limit(250),
       supabase.from('tbl_temporadas').select('*').order('fecha_inicio', { ascending: false })
@@ -705,6 +748,14 @@ export default function CatalogoAdminPage() {
         prods.filter(p => p.activo !== false && p.publicado_web === false).map(p => p.id_producto)
       );
       setSeleccionBorradores(prev => prev.filter(id => idsBorradoresVigentes.has(id)));
+    }
+    if (imgs) {
+      const agrupadas = {};
+      imgs.forEach(img => {
+        if (!agrupadas[img.id_producto]) agrupadas[img.id_producto] = [];
+        agrupadas[img.id_producto].push(img);
+      });
+      setImagenesPorProducto(agrupadas);
     }
     if (bans) {
       setBanners(bans);
@@ -1126,43 +1177,62 @@ export default function CatalogoAdminPage() {
     setSubiendoFotoId(prod.id_producto);
 
     try {
-      const urlPublica = await subirArchivoStorageConRespaldo(archivo, 'productos');
+      // Comprime automáticamente a .webp en el navegador y sincroniza portada + tbl_producto_imagenes
+      const subida = await subirImagenProductoWebp(supabase, archivo, {
+        codigoBarras: prod.codigo_barras || String(prod.id_producto),
+        orden: 1,
+        etiquetaVista: 'frente'
+      });
       const ahoraIso = new Date().toISOString();
+      const secundariasPrevias = (imagenesPorProducto[prod.id_producto] || []).slice(1);
+      const nuevaGaleria = [
+        {
+          url: subida.url,
+          storage_path: subida.storage_path,
+          etiqueta_vista: 'frente',
+          orden: 1,
+          es_principal: true,
+          alt_text: `${prod.nombre_dulce} (frente)`
+        },
+        ...secundariasPrevias.map((img, i) => ({
+          ...img,
+          orden: i + 2,
+          es_principal: false
+        }))
+      ];
 
-      const { error } = await supabase
-        .from('tbl_productos')
-        .update({
-          imagen_url: urlPublica,
-          ultima_modificacion_por: usuarioActual.nombre,
-          fecha_ultima_modificacion: ahoraIso
-        })
-        .eq('id_producto', prod.id_producto);
-
-      if (error) throw new Error(error.message);
+      await sincronizarGaleriaProducto(supabase, prod.id_producto, nuevaGaleria, {
+        nombreDulce: prod.nombre_dulce,
+        usuarioNombre: usuarioActual.nombre
+      });
 
       setProductos(prev =>
         prev.map(item =>
           item.id_producto === prod.id_producto
             ? {
                 ...item,
-                imagen_url: urlPublica,
+                imagen_url: subida.url,
                 ultima_modificacion_por: usuarioActual.nombre,
                 fecha_ultima_modificacion: ahoraIso
               }
             : item
         )
       );
+      setImagenesPorProducto(prev => ({
+        ...prev,
+        [prod.id_producto]: nuevaGaleria
+      }));
 
       await registrarEnBitacora({
         tipo_accion: 'EDICION_PRECIO_DATOS',
         id_referencia: prod.codigo_barras || prod.id_producto,
         nombre_referencia: prod.nombre_dulce,
-        descripcion_cambio: 'Subió fotografía rápida desde la bandeja de Borradores',
+        descripcion_cambio: 'Subió fotografía rápida optimizada (.webp) desde la bandeja de Borradores',
         valor_anterior: prod.imagen_url ? 'Fotografía previa' : 'Sin fotografía',
-        valor_nuevo: 'Fotografía cargada'
+        valor_nuevo: 'Fotografía cargada (.webp)'
       });
 
-      notificarExito('Fotografía guardada', `Se actualizó la imagen de "${prod.nombre_dulce}".`);
+      notificarExito('Fotografía guardada', `Se optimizó y actualizó la imagen de "${prod.nombre_dulce}".`);
     } catch (err) {
       notificarError('Error al subir foto', err.message);
     } finally {
@@ -1391,8 +1461,17 @@ export default function CatalogoAdminPage() {
       valoresAntes.push(original.es_transaccional ? 'Checkout en línea' : 'Cotización');
       valoresNuevos.push(prod.es_transaccional ? 'Checkout en línea' : 'Cotización');
     }
-    if ((original.imagen_url || '') !== (prod.imagen_url || '')) {
-      cambiosDetectados.push('Fotografía');
+    const imagenPortada = galeriaInspector[0]?.url || prod.imagen_url || null;
+    const firmaGalOriginal = (imagenesPorProducto[prod.id_producto] || [])
+      .map(g => `${g.url}|${g.etiqueta_vista}|${g.orden}`)
+      .join('||');
+    const firmaGalNueva = galeriaInspector
+      .map((g, idx) => `${g.url}|${g.etiqueta_vista || 'detalle'}|${idx + 1}`)
+      .join('||');
+    const cambioGaleria = firmaGalOriginal !== firmaGalNueva;
+
+    if ((original.imagen_url || '') !== (imagenPortada || '') || cambioGaleria) {
+      cambiosDetectados.push(`Galería (${galeriaInspector.length} foto${galeriaInspector.length === 1 ? '' : 's'})`);
     }
 
     const { error } = await supabase
@@ -1416,17 +1495,29 @@ export default function CatalogoAdminPage() {
         tope_maximo_compra: Number(prod.tope_maximo_compra || 20),
         stock_web: Number(prod.stock_web || 0),
         es_transaccional: prod.es_transaccional,
-        imagen_url: prod.imagen_url || null,
+        imagen_url: imagenPortada,
         ultima_modificacion_por: usuarioActual.nombre,
         fecha_ultima_modificacion: ahoraIso
       })
       .eq('id_producto', prod.id_producto);
+
+    if (!error && cambioGaleria) {
+      try {
+        await sincronizarGaleriaProducto(supabase, prod.id_producto, galeriaInspector, {
+          nombreDulce: prod.nombre_dulce,
+          usuarioNombre: usuarioActual.nombre
+        });
+      } catch (errGal) {
+        notificarError('Aviso en galería', `Los datos se guardaron, pero falló sincronizar las vistas: ${errGal.message}`);
+      }
+    }
 
     setGuardandoDetalle(false);
 
     if (error) {
       notificarError('Error al guardar cambios', error.message);
     } else {
+      publicarPingCatalogo('edicion_producto');
       if (cambiosDetectados.length > 0) {
         await registrarEnBitacora({
           tipo_accion: cambiosDetectados.length === 1 && cambiosDetectados[0] === 'Visibilidad en tienda web'
@@ -1652,8 +1743,164 @@ export default function CatalogoAdminPage() {
   }
 
   /**
+   * Persiste de inmediato la galería de un producto ya existente (desde el inspector lateral)
+   * en `tbl_producto_imagenes` + `tbl_productos.imagen_url`, sincronizando el estado local y
+   * reflejando el cambio en la tienda pública en tiempo real sin necesidad de recargar la página.
+   *
+   * Por qué: evita imágenes rotas al borrar archivos de Storage y garantiza que cargar, reordenar,
+   * cambiar portada, etiquetar o eliminar fotos se refleje al instante en el e-commerce.
+   *
+   * @param {Array<object>} listaNormalizada Lista ordenada de imágenes (posición 0 = portada).
+   * @returns {Promise<void>}
+   */
+  async function persistirGaleriaInspectorEnVivo(listaNormalizada) {
+    if (!prodSeleccionado?.id_producto) return;
+    const idProd = prodSeleccionado.id_producto;
+    const portada = listaNormalizada[0]?.url || null;
+    const ahoraIso = new Date().toISOString();
+
+    try {
+      await sincronizarGaleriaProducto(supabase, idProd, listaNormalizada, {
+        nombreDulce: prodSeleccionado.nombre_dulce || '',
+        usuarioNombre: usuarioActual.nombre
+      });
+      setImagenesPorProducto(prev => ({
+        ...prev,
+        [idProd]: listaNormalizada
+      }));
+      setProductos(prev =>
+        prev.map(item =>
+          item.id_producto === idProd
+            ? {
+                ...item,
+                imagen_url: portada,
+                ultima_modificacion_por: usuarioActual.nombre,
+                fecha_ultima_modificacion: ahoraIso
+              }
+            : item
+        )
+      );
+    } catch (err) {
+      notificarError('Error al sincronizar galería en vivo', err.message);
+    }
+  }
+
+  /**
+   * Comprime y sube uno o varios archivos de imagen a Supabase Storage (`.webp`) para anexarlos
+   * a la galería multi-foto del inspector lateral (con publicación en vivo en tienda) o del
+   * formulario de alta de producto.
+   *
+   * @param {File[]} archivos Lista ordenada de archivos válidos seleccionados por el usuario.
+   * @param {boolean} [esInspector=false] `true` si se invoca desde el inspector de edición.
+   * @returns {Promise<void>}
+   */
+  async function agregarFotosAGaleria(archivos, esInspector = false) {
+    if (!archivos || archivos.length === 0) return;
+    setSubiendoGaleria(true);
+
+    try {
+      const listaActual = esInspector ? galeriaInspector : galeriaNuevoProd;
+      const skuBase = esInspector
+        ? prodSeleccionado?.codigo_barras || String(prodSeleccionado?.id_producto || 'producto')
+        : nuevoProd.codigo_barras || nuevoProd.nombre_dulce || `nuevo-${Date.now()}`;
+
+      const nuevasSubidas = [];
+      for (let i = 0; i < archivos.length; i += 1) {
+        const archivo = archivos[i];
+        const analisis = analizarNombreFotoProducto(archivo.name);
+        const ordenFinal = listaActual.length + i + 1;
+        const vista = analisis.vista || (ordenFinal === 1 ? 'frente' : 'detalle');
+
+        const subida = await subirImagenProductoWebp(supabase, archivo, {
+          codigoBarras: skuBase,
+          orden: ordenFinal,
+          etiquetaVista: vista
+        });
+
+        nuevasSubidas.push({
+          id_local: `img-${Date.now()}-${i}`,
+          url: subida.url,
+          storage_path: subida.storage_path,
+          etiqueta_vista: vista,
+          orden: ordenFinal,
+          es_principal: false,
+          alt_text: `${esInspector ? prodSeleccionado?.nombre_dulce || '' : nuevoProd.nombre_dulce || ''} (${vista})`.trim()
+        });
+      }
+
+      // Si la galería estaba vacía, respetamos el orden natural (frente -> lado -> atrás)
+      const combinada = [...listaActual, ...nuevasSubidas].map((img, idx) => ({
+        ...img,
+        orden: idx + 1,
+        es_principal: idx === 0
+      }));
+
+      await actualizarGaleria(combinada, esInspector);
+      notificarExito(
+        archivos.length === 1 ? 'Fotografía publicada (.webp)' : `${archivos.length} fotografías publicadas (.webp)`,
+        esInspector
+          ? 'Ya se refleja automáticamente en la tienda en línea.'
+          : 'Quedarán vinculadas al guardar el producto.'
+      );
+    } catch (err) {
+      notificarError('Error al subir fotografías', err.message);
+    } finally {
+      setSubiendoGaleria(false);
+    }
+  }
+
+  /**
+   * Actualiza la galería en estado local, mantiene sincronizada la URL de portada (`imagen_url`)
+   * con el primer elemento (`orden === 1`) y, si corresponde a un producto existente en el
+   * inspector, guarda inmediatamente en BD para reflejar el cambio en vivo en la tienda.
+   *
+   * @param {Array<object>} nuevaLista Lista normalizada de fotografías.
+   * @param {boolean} [esInspector=false] `true` para actualizar el inspector lateral.
+   * @returns {Promise<void>}
+   */
+  async function actualizarGaleria(nuevaLista, esInspector = false) {
+    const portada = nuevaLista[0]?.url || '';
+    if (esInspector) {
+      setGaleriaInspector(nuevaLista);
+      setProdSeleccionado(prev => (prev ? { ...prev, imagen_url: portada } : prev));
+      await persistirGaleriaInspectorEnVivo(nuevaLista);
+    } else {
+      setGaleriaNuevoProd(nuevaLista);
+      setNuevoProd(prev => ({ ...prev, imagen_url: portada }));
+    }
+  }
+
+  /**
+   * Quita una fotografía de la galería activa, limpia su objeto en Supabase Storage si existe
+   * `storage_path` y sincroniza en vivo con la tienda si se edita un producto existente.
+   *
+   * @param {object} img Registro de imagen a retirar.
+   * @param {number} indice Índice actual dentro de la galería.
+   * @param {boolean} [esInspector=false] `true` si se invoca desde el inspector lateral.
+   * @returns {Promise<void>}
+   */
+  async function eliminarFotoDeGaleria(img, indice, esInspector = false) {
+    if (img?.storage_path) {
+      await eliminarArchivoStorageProducto(supabase, img.storage_path);
+    }
+    const listaActual = esInspector ? galeriaInspector : galeriaNuevoProd;
+    const restante = listaActual
+      .filter((_, idx) => idx !== indice)
+      .map((item, idx) => ({
+        ...item,
+        orden: idx + 1,
+        es_principal: idx === 0
+      }));
+    await actualizarGaleria(restante, esInspector);
+    if (esInspector) {
+      notificarExito('Fotografía eliminada', 'El cambio ya se reflejó en la tienda en línea.');
+    }
+  }
+
+  /**
    * Registra un nuevo SKU en `tbl_productos` (por defecto en Borradores o publicado en web),
-   * calcula su precio de mayoreo (−5%), programa vigencia de descuento si aplica y audita `ALTA_PRODUCTO`.
+   * sincroniza su galería en `tbl_producto_imagenes`, calcula su precio de mayoreo (−5%),
+   * programa vigencia de descuento si aplica y audita `ALTA_PRODUCTO`.
    *
    * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de alta.
    * @returns {Promise<void>}
@@ -1666,40 +1913,58 @@ export default function CatalogoAdminPage() {
     const tempsArr = normalizarTemporadasArray(nuevoProd.temporadas);
     const publicadoWeb = nuevoProd.publicado_web !== false;
     const ahoraIso = new Date().toISOString();
+    const imagenPortada = galeriaNuevoProd[0]?.url || nuevoProd.imagen_url || null;
 
-    const { error } = await supabase.from('tbl_productos').insert([{
-      codigo_barras: nuevoProd.codigo_barras,
-      nombre_dulce: nuevoProd.nombre_dulce,
-      descripcion: nuevoProd.descripcion,
-      id_categoria: nuevoProd.id_categoria,
-      marca: marcaParaDB(nuevoProd.marca),
-      temporadas: tempsArr,
-      presentacion: nuevoProd.presentacion,
-      piezas_por_paquete: piezasNum,
-      etiqueta_web: nuevoProd.etiqueta_web || 'normal',
-      publicado_web: publicadoWeb,
-      precio_unitario: precioUnit,
-      precio_mayoreo_5_mas: Number((precioUnit * 0.95).toFixed(2)),
-      porcentaje_descuento: pctNum,
-      descuento_inicio: pctNum > 0 && nuevoProd.descuento_inicio ? fechaInputAIso(nuevoProd.descuento_inicio, false) : null,
-      descuento_fin: pctNum > 0 && nuevoProd.descuento_fin ? fechaInputAIso(nuevoProd.descuento_fin, true) : null,
-      tope_maximo_compra: Number(nuevoProd.tope_maximo_compra),
-      stock_web: Number(nuevoProd.stock_web),
-      es_transaccional: nuevoProd.es_transaccional,
-      imagen_url: nuevoProd.imagen_url || null,
-      activo: true,
-      ultima_modificacion_por: usuarioActual.nombre,
-      fecha_ultima_modificacion: ahoraIso
-    }]);
+    const { data: creado, error } = await supabase
+      .from('tbl_productos')
+      .insert([{
+        codigo_barras: nuevoProd.codigo_barras,
+        nombre_dulce: nuevoProd.nombre_dulce,
+        descripcion: nuevoProd.descripcion,
+        id_categoria: nuevoProd.id_categoria,
+        marca: marcaParaDB(nuevoProd.marca),
+        temporadas: tempsArr,
+        presentacion: nuevoProd.presentacion,
+        piezas_por_paquete: piezasNum,
+        etiqueta_web: nuevoProd.etiqueta_web || 'normal',
+        publicado_web: publicadoWeb,
+        precio_unitario: precioUnit,
+        precio_mayoreo_5_mas: Number((precioUnit * 0.95).toFixed(2)),
+        porcentaje_descuento: pctNum,
+        descuento_inicio: pctNum > 0 && nuevoProd.descuento_inicio ? fechaInputAIso(nuevoProd.descuento_inicio, false) : null,
+        descuento_fin: pctNum > 0 && nuevoProd.descuento_fin ? fechaInputAIso(nuevoProd.descuento_fin, true) : null,
+        tope_maximo_compra: Number(nuevoProd.tope_maximo_compra),
+        stock_web: Number(nuevoProd.stock_web),
+        es_transaccional: nuevoProd.es_transaccional,
+        imagen_url: imagenPortada,
+        activo: true,
+        ultima_modificacion_por: usuarioActual.nombre,
+        fecha_ultima_modificacion: ahoraIso
+      }])
+      .select('id_producto')
+      .single();
 
     if (error) {
       notificarError('Error al crear producto', error.message);
     } else {
+      if (creado?.id_producto && galeriaNuevoProd.length > 0) {
+        try {
+          await sincronizarGaleriaProducto(supabase, creado.id_producto, galeriaNuevoProd, {
+            nombreDulce: nuevoProd.nombre_dulce,
+            usuarioNombre: usuarioActual.nombre
+          });
+        } catch (errGal) {
+          notificarError('Aviso en galería', `El producto se creó, pero no se guardaron todas las vistas: ${errGal.message}`);
+        }
+      } else {
+        publicarPingCatalogo('alta_producto');
+      }
+
       await registrarEnBitacora({
         tipo_accion: 'ALTA_PRODUCTO',
         id_referencia: nuevoProd.codigo_barras,
         nombre_referencia: nuevoProd.nombre_dulce,
-        descripcion_cambio: `Registró nuevo producto (${normalizarMarca(nuevoProd.marca)} · ${nuevoProd.presentacion}${tempsArr.length ? ` · Temps: ${tempsArr.join(', ')}` : ''}${publicadoWeb ? ' · Publicado en web' : ' · Borrador Solo SIGE Candy'})`,
+        descripcion_cambio: `Registró nuevo producto (${normalizarMarca(nuevoProd.marca)} · ${nuevoProd.presentacion}${galeriaNuevoProd.length ? ` · ${galeriaNuevoProd.length} foto(s)` : ''}${tempsArr.length ? ` · Temps: ${tempsArr.join(', ')}` : ''}${publicadoWeb ? ' · Publicado en web' : ' · Borrador Solo SIGE Candy'})`,
         valor_anterior: 'Nuevo registro',
         valor_nuevo: `Precio: $${precioUnit.toFixed(2)} · Stock: ${nuevoProd.stock_web}`
       });
@@ -1711,6 +1976,7 @@ export default function CatalogoAdminPage() {
           : `"${nuevoProd.nombre_dulce}" quedó listo en Borradores.`
       );
       setPanelAbierto(null);
+      setGaleriaNuevoProd([]);
       setNuevoProd({
         codigo_barras: '',
         nombre_dulce: '',
@@ -2479,12 +2745,32 @@ export default function CatalogoAdminPage() {
               categorias={categorias}
               productosExistentes={productos}
               usuarioActual={usuarioActual}
+              onPrefijosDetectados={setMapaPrefijosExcel}
               onImportSuccess={() => {
                 cargarDatos();
               }}
               onNotificar={(txt, tipo) =>
                 tipo === 'error' ? notificarError('Error en importación', txt) : notificarExito('Importación completada', txt)
               }
+              onCerrar={() => setPanelAbierto(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* PANEL COMPARTIDO DE SUBIDA MASIVA DE CARPETA DE FOTOS (800+ IMÁGENES) */}
+      {(tab === 'productos' || tab === 'borradores') && (
+        <div className={`erp-collapse ${panelAbierto === 'subida_fotos' ? 'abierto' : ''}`}>
+          <div className="erp-collapse__inner">
+            <ErpSubidaMasivaFotos
+              supabase={supabase}
+              productos={productos}
+              imagenesPorProducto={imagenesPorProducto}
+              usuarioActual={usuarioActual}
+              mapaPrefijosExcel={mapaPrefijosExcel}
+              onCompletado={() => {
+                cargarDatos();
+              }}
               onCerrar={() => setPanelAbierto(null)}
             />
           </div>
@@ -2544,6 +2830,15 @@ export default function CatalogoAdminPage() {
               >
                 <ErpIcon name="clipboard" size={15} />
                 <span>{panelAbierto === 'importar_excel' ? 'Cerrar Importador' : 'Importar Excel'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPanelAbierto(panelAbierto === 'subida_fotos' ? null : 'subida_fotos')}
+                className={`erp-btn ${panelAbierto === 'subida_fotos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+              >
+                <ErpIcon name="image" size={15} />
+                <span>{panelAbierto === 'subida_fotos' ? 'Cerrar Subida de Fotos' : 'Subida Masiva de Fotos'}</span>
               </button>
 
               <button
@@ -2858,13 +3153,14 @@ export default function CatalogoAdminPage() {
                   </div>
 
                   <div style={{ gridColumn: '1 / -1' }}>
-                    <label className="erp-label">Fotografía del Producto</label>
-                    <ErpImageUpload
-                      previewUrl={nuevoProd.imagen_url ? resolverImagenProducto(nuevoProd.imagen_url) : ''}
-                      title="Fotografía para la tienda en línea"
-                      subtitle="Arrastra una imagen aquí o haz clic para seleccionarla · PNG sin fondo o WEBP"
-                      buttonLabel="Subir fotografía"
-                      onFileSelect={archivo => subirFotoProducto(archivo, false)}
+                    <label className="erp-label">Fotografías del Producto (1 o más vistas)</label>
+                    <ErpImageGalleryUpload
+                      imagenes={galeriaNuevoProd}
+                      subiendo={subiendoGaleria}
+                      titulo="Galería del Producto (Frente, Lado, Atrás...)"
+                      onAgregarArchivos={archivos => agregarFotosAGaleria(archivos, false)}
+                      onChange={nuevaLista => actualizarGaleria(nuevaLista, false)}
+                      onEliminarImagen={(img, idx) => eliminarFotoDeGaleria(img, idx, false)}
                     />
                   </div>
                 </div>
@@ -3457,14 +3753,25 @@ export default function CatalogoAdminPage() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setPanelAbierto(panelAbierto === 'importar_excel' ? null : 'importar_excel')}
-                className={`erp-btn ${panelAbierto === 'importar_excel' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
-              >
-                <ErpIcon name="clipboard" size={15} />
-                <span>{panelAbierto === 'importar_excel' ? 'Cerrar Importador' : 'Importar más desde Excel'}</span>
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setPanelAbierto(panelAbierto === 'subida_fotos' ? null : 'subida_fotos')}
+                  className={`erp-btn ${panelAbierto === 'subida_fotos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                >
+                  <ErpIcon name="image" size={15} />
+                  <span>{panelAbierto === 'subida_fotos' ? 'Cerrar Subida de Fotos' : 'Subida Masiva de Fotos'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPanelAbierto(panelAbierto === 'importar_excel' ? null : 'importar_excel')}
+                  className={`erp-btn ${panelAbierto === 'importar_excel' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                >
+                  <ErpIcon name="clipboard" size={15} />
+                  <span>{panelAbierto === 'importar_excel' ? 'Cerrar Importador' : 'Importar más desde Excel'}</span>
+                </button>
+              </div>
             </div>
 
             {borradoresFiltrados.length > 0 && (
@@ -4817,12 +5124,13 @@ export default function CatalogoAdminPage() {
                 </div>
               )}
 
-              <ErpImageUpload
-                previewUrl={tieneFotoReal(prodSeleccionado) ? resolverImagenProducto(prodSeleccionado.imagen_url) : ''}
-                title="Fotografía en Tienda Web"
-                subtitle="Arrastra una nueva foto aquí o haz clic · PNG sin fondo o WEBP"
-                buttonLabel="Reemplazar foto"
-                onFileSelect={archivo => subirFotoProducto(archivo, true)}
+              <ErpImageGalleryUpload
+                imagenes={galeriaInspector}
+                subiendo={subiendoGaleria}
+                titulo="Galería en Tienda Web (Frente, Lado, Atrás...)"
+                onAgregarArchivos={archivos => agregarFotosAGaleria(archivos, true)}
+                onChange={nuevaLista => actualizarGaleria(nuevaLista, true)}
+                onEliminarImagen={(img, idx) => eliminarFotoDeGaleria(img, idx, true)}
               />
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>

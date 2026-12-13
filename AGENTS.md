@@ -30,14 +30,15 @@
 - `src/app/(erp)/login/page.jsx` — Login corporativo (valida contra `tbl_perfiles_usuarios` y bloquea cuentas inactivas/clientes), recuperación de contraseña (`?modo=recuperar`), activación por invitación (`?modo=activar`) y confirmación de cambio de correo (`?modo=correo_confirmado`).
 - `src/app/(erp)/usuarios-admin/page.jsx` — Gestión RBAC de personal interno (solo `admin`).
 - `src/app/(erp)/clientes-admin/page.jsx` — Cartera de clientes web (`admin` y `asesor_crm`): expediente comercial, Candy Plus, Saldo a Favor auditable, CFDI 4.0 y exportación CSV.
-- `src/app/(erp)/catalogo-admin/page.jsx` — Catálogo, borradores, temporadas, banners promocionales y bitácora (archivo muy grande: hacer cambios puntuales).
+- `src/app/(erp)/catalogo-admin/page.jsx` — Catálogo, borradores, galería multi-foto, subida masiva de carpeta de imágenes (`.webp`), importador Excel, temporadas, banners promocionales y bitácora (archivo muy grande: hacer cambios puntuales).
 - `src/app/(erp)/almacen-peps/page.jsx` — Inventario y lotes PEPS.
 - `src/app/(erp)/surtido-picking/`, `entrega-qr/`, `crm-cotizaciones/` — Módulos operativos pendientes / en construcción.
 - `src/app/api/admin/usuarios/route.js` — `GET` / `POST` (invite) / `PATCH` (editar, cambio de correo con confirmación, baja lógica con `ban_duration`, reenvío de verificación) + registro en `tbl_bitacora_auditoria`.
 - `src/app/api/admin/clientes/route.js` — `GET` / `PATCH` para cartera de clientes, expediente CFDI 4.0, movimientos de saldo a favor (`tbl_movimientos_saldo`), suspensión segura y parámetros globales Candy Plus (`tbl_config_clientes`).
 - `src/app/api/clientes/perfil/route.js` — Expediente cliente, direcciones, facturación CFDI 4.0 y `PUT` de listas/favoritos.
 - `src/app/not-found.jsx` y `src/components/EnConstruccion.jsx` — Pantalla corporativa de mantenimiento/construcción (reemplaza 404).
-- `src/components/erp/` — Componentes reutilizables obligatorios: `ErpIcon.jsx`, `ErpSelect.jsx`, `ErpDatePicker.jsx`, `ErpImageUpload.jsx`.
+- `src/components/erp/` — Componentes reutilizables obligatorios: `ErpIcon.jsx`, `ErpSelect.jsx`, `ErpDatePicker.jsx`, `ErpImageUpload.jsx`, `ErpImageGalleryUpload.jsx`, `ErpSubidaMasivaFotos.jsx`, `ErpImportarExcel.jsx`.
+- `src/lib/erp/imagenesProducto.js` — Compresión `.webp` en navegador (preserva transparencia), agrupación por sufijo (`_frente`, `_lado`, `_atras`), emparejamiento inteligente de carpetas (800+ fotos) y sincronización con `tbl_producto_imagenes`.
 - `src/components/ecommerce/` — `TiendaCandy.jsx`, `MiCuentaPanel.jsx`, `TiendaToastHost.jsx`.
 - `src/lib/ecommerce/notificacionesTienda.js` — Sistema global de avisos (`notificarTienda`).
 - **Documentación de referencia externa (`../DulceriasCandy-Docs/`, fuera del repo y solo lectura):** abrir **únicamente** cuando se necesiten detalles de flujos alternos, formatos o prioridades del Gantt:
@@ -58,7 +59,7 @@
    - Columnas: `id_cliente` (uuid PK), `nombre_completo`, `correo` (unique), `telefono`, `acepta_promos_wa`, `direccion_calle`, `direccion_colonia`, `direccion_cp`, `direccion_referencias`, `sucursal_preferida`, `es_miembro_plus` (bool), `saldo_a_favor` (numeric), datos fiscales CFDI (`rfc`, `razon_social`, `regimen_fiscal`, `uso_cfdi`, `cp_fiscal`, `correo_facturacion`), `activo`, `fecha_registro`.
 
 **Otras tablas principales:**
-- Catálogo, temporadas e inventario: `tbl_categorias`, `tbl_productos`, `tbl_temporadas`, `tbl_lotes_peps`, `tbl_promociones_banners`, `tbl_sucursales_pickup`.
+- Catálogo, temporadas e inventario: `tbl_categorias`, `tbl_productos`, `tbl_producto_imagenes` (galería multi-imagen `1..N` sincronizada con `tbl_productos.imagen_url`), `tbl_temporadas`, `tbl_lotes_peps`, `tbl_promociones_banners`, `tbl_sucursales_pickup`.
 - Pedidos y CRM: `tbl_pedidos`, `tbl_detalle_pedidos`, `tbl_cotizaciones_crm`, `tbl_garantias_24h`, `tbl_facturas_clientes`, `tbl_movimientos_saldo`, `tbl_config_clientes`. *(Nota: `tbl_ordenes_compra` y `tbl_detalle_orden` son tablas previas cuya FK `id_cliente` apunta a `tbl_perfiles_usuarios`; no mezclar con `tbl_pedidos` sin verificar).*
 - Listas/Favoritos del cliente: `tbl_listas_cliente` (máx. una con `es_favoritos = true` por cliente) y `tbl_lista_items`.
 - Administración dinámica, analítica web y auditoría: `tbl_modulos_erp`, `tbl_registros_modulos`, `tbl_metricas_web`, `tbl_bitacora_auditoria`.

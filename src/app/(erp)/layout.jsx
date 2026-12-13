@@ -543,19 +543,31 @@ export default function ErpLayout({ children }) {
   return (
     <div className="erp-shell">
       <style>{`
+        /* Por qué: overflow-x: hidden evita que transform: translateX(3px) al hacer hover
+           en .erp-nav__link genere una barra de scroll horizontal blanca en Chromium/Opera;
+           el track transparente y scrollbar-color mantienen el scroll vertical discreto sobre uva. */
         .erp-sidebar__scroll {
           flex: 1;
           min-height: 0;
+          overflow-x: hidden;
           overflow-y: auto;
-          padding-right: 2px;
-          margin-right: -2px;
+          padding-right: 4px;
+          scrollbar-width: thin;
+          scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
         }
         .erp-sidebar__scroll::-webkit-scrollbar {
           width: 4px;
+          height: 0;
+        }
+        .erp-sidebar__scroll::-webkit-scrollbar-track {
+          background: transparent;
         }
         .erp-sidebar__scroll::-webkit-scrollbar-thumb {
-          background: rgba(255, 255, 255, 0.14);
+          background: rgba(255, 255, 255, 0.16);
           border-radius: 4px;
+        }
+        .erp-sidebar__scroll::-webkit-scrollbar-corner {
+          background: transparent;
         }
         .erp-nav__seccion {
           padding-top: 8px;
@@ -591,11 +603,37 @@ export default function ErpLayout({ children }) {
           background: rgba(255, 255, 255, 0.04);
         }
         .erp-nav__chevron {
-          transition: transform 0.18s ease;
+          transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
           opacity: 0.7;
         }
         .erp-nav__chevron--plegado {
           transform: rotate(-90deg);
+        }
+        /* Acordeon suave con grid-template-rows (0fr -> 1fr) + deslizamiento vertical y opacidad
+           para que cada seccion del sidebar se despliegue y contraiga de forma fluida */
+        .erp-nav__collapse {
+          display: grid;
+          grid-template-rows: 1fr;
+          opacity: 1;
+          transition:
+            grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 0.22s ease;
+        }
+        .erp-nav__collapse--plegado {
+          grid-template-rows: 0fr;
+          opacity: 0;
+          pointer-events: none;
+        }
+        .erp-nav__collapse-inner {
+          overflow: hidden;
+          min-height: 0;
+        }
+        .erp-nav__collapse-inner > nav {
+          transform: translateY(0);
+          transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .erp-nav__collapse--plegado .erp-nav__collapse-inner > nav {
+          transform: translateY(-6px);
         }
         .erp-layout-overlay {
           position: fixed;
@@ -661,33 +699,39 @@ export default function ErpLayout({ children }) {
                   />
                 </button>
 
-                {!plegada && (
-                  <nav>
-                    {sec.items.map(m => {
-                      const activo = esModuloActivo(m);
-                      return (
-                        <Link
-                          key={m.id}
-                          href={m.href}
-                          onClick={() => {
-                            if (m.pathnameBase === '/catalogo-admin') {
-                              const destTab = m.tabCatalogo === 'banners' ? 'banners' : 'productos';
-                              setTabCatalogoActivo(destTab);
-                              if (typeof window !== 'undefined') {
-                                window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: destTab }));
+                <div
+                  className={`erp-nav__collapse ${plegada ? 'erp-nav__collapse--plegado' : ''}`}
+                  aria-hidden={plegada}
+                >
+                  <div className="erp-nav__collapse-inner">
+                    <nav>
+                      {sec.items.map(m => {
+                        const activo = esModuloActivo(m);
+                        return (
+                          <Link
+                            key={m.id}
+                            href={m.href}
+                            tabIndex={plegada ? -1 : undefined}
+                            onClick={() => {
+                              if (m.pathnameBase === '/catalogo-admin') {
+                                const destTab = m.tabCatalogo === 'banners' ? 'banners' : 'productos';
+                                setTabCatalogoActivo(destTab);
+                                if (typeof window !== 'undefined') {
+                                  window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: destTab }));
+                                }
                               }
-                            }
-                          }}
-                          className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
-                          style={{ padding: '8px 11px' }}
-                        >
-                          <ErpIcon name={m.icono} size={16} />
-                          <span style={{ flex: 1 }}>{m.nombre}</span>
-                        </Link>
-                      );
-                    })}
-                  </nav>
-                )}
+                            }}
+                            className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
+                            style={{ padding: '8px 11px' }}
+                          >
+                            <ErpIcon name={m.icono} size={16} />
+                            <span style={{ flex: 1 }}>{m.nombre}</span>
+                          </Link>
+                        );
+                      })}
+                    </nav>
+                  </div>
+                </div>
               </div>
             );
           })}
@@ -708,29 +752,35 @@ export default function ErpLayout({ children }) {
                 />
               </button>
 
-              {!seccionesPlegadas.personalizadas && (
-                <nav>
-                  {dinamicosPersonalizados.map(mod => {
-                    const ruta = `/modulo/${mod.slug}`;
-                    const activo = pathname === ruta;
-                    const nombreIcono = ICONOS_VALIDOS_MODULO.includes(mod.icono) ? mod.icono : 'folder';
-                    return (
-                      <Link
-                        key={mod.id_modulo}
-                        href={ruta}
-                        className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
-                        style={{ padding: '8px 11px' }}
-                      >
-                        <ErpIcon name={nombreIcono} size={16} />
-                        <div style={{ flex: 1, lineHeight: 1.25 }}>
-                          <div style={{ fontSize: 13 }}>{mod.nombre_modulo}</div>
-                          <small style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.5)' }}>{mod.area_departamento}</small>
-                        </div>
-                      </Link>
-                    );
-                  })}
-                </nav>
-              )}
+              <div
+                className={`erp-nav__collapse ${seccionesPlegadas.personalizadas ? 'erp-nav__collapse--plegado' : ''}`}
+                aria-hidden={Boolean(seccionesPlegadas.personalizadas)}
+              >
+                <div className="erp-nav__collapse-inner">
+                  <nav>
+                    {dinamicosPersonalizados.map(mod => {
+                      const ruta = `/modulo/${mod.slug}`;
+                      const activo = pathname === ruta;
+                      const nombreIcono = ICONOS_VALIDOS_MODULO.includes(mod.icono) ? mod.icono : 'folder';
+                      return (
+                        <Link
+                          key={mod.id_modulo}
+                          href={ruta}
+                          tabIndex={seccionesPlegadas.personalizadas ? -1 : undefined}
+                          className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
+                          style={{ padding: '8px 11px' }}
+                        >
+                          <ErpIcon name={nombreIcono} size={16} />
+                          <div style={{ flex: 1, lineHeight: 1.25 }}>
+                            <div style={{ fontSize: 13 }}>{mod.nombre_modulo}</div>
+                            <small style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.5)' }}>{mod.area_departamento}</small>
+                          </div>
+                        </Link>
+                      );
+                    })}
+                  </nav>
+                </div>
+              </div>
             </div>
           )}
 

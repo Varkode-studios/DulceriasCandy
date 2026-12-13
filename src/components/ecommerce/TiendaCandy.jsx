@@ -24,12 +24,12 @@
  *      limpieza determinista en StrictMode y cambios de vista sin duplicar handlers.
  * 3. **Sincronización en vivo con SIGE Candy (`useEffect` Realtime):**
  *    - Suscripción `postgres_changes` (`cambios-erp-tienda`) sobre `tbl_productos`,
- *      `tbl_promociones_banners` y `tbl_temporadas`, respaldada por verificación periódica cada
- *      30 s y evento `visibilitychange` para reflejar vigencias y cambios de stock al instante.
+ *      `tbl_producto_imagenes`, `tbl_promociones_banners` y `tbl_temporadas`, respaldada por verificación periódica cada
+ *      30 s y evento `visibilitychange` para reflejar vigencias, galerías y cambios de stock al instante.
  *
  * Tablas de Supabase y APIs consumidas:
- * - Lectura pública / catálogo: `tbl_productos` (join `tbl_categorias`), `vw_mas_vendidos`,
- *   `tbl_temporadas`, `tbl_promociones_banners`, `tbl_config_clientes`.
+ * - Lectura pública / catálogo: `tbl_productos` (join `tbl_categorias`), `tbl_producto_imagenes`,
+ *   `vw_mas_vendidos`, `tbl_temporadas`, `tbl_promociones_banners`, `tbl_config_clientes`.
  * - Compradores y pedidos: `tbl_clientes`, `tbl_pedidos`, `tbl_detalle_pedidos`,
  *   `tbl_movimientos_saldo`, `tbl_metricas_web` (vía `@/lib/ecommerce/metricasWeb`).
  * - Endpoints internos: `POST /api/clientes/registro`, `GET /api/clientes/perfil`,
@@ -62,6 +62,7 @@ import MiCuentaPanel from '@/components/ecommerce/MiCuentaPanel';
 import CandyPlusLanding from '@/components/ecommerce/CandyPlusLanding';
 import TiendaToastHost from '@/components/ecommerce/TiendaToastHost';
 import {
+  CANAL_SYNC_CATALOGO,
   CANAL_SYNC_REABASTECIMIENTO,
   EVENTO_MENSAJES_ACTUALIZADOS,
   limpiarColaToasts,
@@ -2180,6 +2181,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         p.es_transaccional !== false,
         p.etiqueta || '',
         p.img || '',
+        JSON.stringify(p.imagenes || []),
         p.desc || '',
         fav
       ]);
@@ -2228,6 +2230,53 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       const svgTiendaFicha = `<svg class="ficha__meta-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 11.5V20h14v-8.5" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
       const svgTarjetaFicha = `<svg class="ficha__meta-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><line x1="2" y1="10" x2="22" y2="10" stroke-width="1.85"/></svg>`;
 
+      // Prepara la galería multi-imagen del producto (desde `tbl_producto_imagenes`, o portada única)
+      const etiquetasVistaLabel = {
+        frente: 'Frente',
+        lado: 'Costado',
+        atras: 'Atrás',
+        detalle: 'Detalle'
+      };
+      const galeriaFicha = (Array.isArray(p.imagenes) && p.imagenes.length > 0
+        ? p.imagenes
+        : [{ url: imgDe(p), vista: 'frente' }]
+      )
+        .filter(item => item && item.url)
+        .map((item, idx) => {
+          const urlNorm =
+            item.url.startsWith('http') ||
+            item.url.startsWith('data:') ||
+            item.url.startsWith('blob:') ||
+            item.url.startsWith('/')
+              ? item.url
+              : `/${item.url}`;
+          return {
+            url: urlNorm,
+            etiqueta: etiquetasVistaLabel[item.vista] || `Vista ${idx + 1}`
+          };
+        });
+      const tieneMultiFotos = galeriaFicha.length > 1;
+      const htmlMiniaturas = tieneMultiFotos
+        ? `<div class="ficha__thumbs" role="tablist" aria-label="Vistas del producto">
+            ${galeriaFicha
+              .map(
+                (foto, idx) => `<button
+                  type="button"
+                  class="ficha__thumb ${idx === 0 ? 'activo' : ''}"
+                  data-ficha-img-idx="${idx}"
+                  role="tab"
+                  aria-selected="${idx === 0}"
+                  aria-label="Ver ${escapar(foto.etiqueta)} de ${escapar(p.nombre)}"
+                  title="${escapar(foto.etiqueta)}"
+                >
+                  <img src="${escapar(foto.url)}" alt="${escapar(`${p.nombre} — ${foto.etiqueta}`)}" loading="lazy" onerror="this.src='/img/ICONO.png'">
+                  <span class="ficha__thumb-lbl">${escapar(foto.etiqueta)}</span>
+                </button>`
+              )
+              .join('')}
+          </div>`
+        : '';
+
       $('#vista-producto').innerHTML = `
       <div class="ficha">
         <nav class="migas" aria-label="Ubicación">
@@ -2236,8 +2285,21 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           <span aria-hidden="true">›</span><span>${escapar(p.nombre)}</span>
         </nav>
         <div class="ficha__caja">
-          <div class="ficha__galeria">
-            <img src="${escapar(imgDe(p))}" alt="${escapar(p.nombre)}" width="420" height="420" onerror="this.src='/img/ICONO.png'">
+          <div class="ficha__galeria ${tieneMultiFotos ? 'ficha__galeria--multi' : ''}">
+            <div class="ficha__galeria-main">
+              ${
+                tieneMultiFotos
+                  ? `<button type="button" class="ficha__galeria-nav ficha__galeria-nav--prev" id="f-img-prev" aria-label="Foto anterior">‹</button>`
+                  : ''
+              }
+              <img id="f-img-main" src="${escapar(galeriaFicha[0]?.url || imgDe(p))}" alt="${escapar(p.nombre)}" width="420" height="420" onerror="this.src='/img/ICONO.png'">
+              ${
+                tieneMultiFotos
+                  ? `<button type="button" class="ficha__galeria-nav ficha__galeria-nav--next" id="f-img-next" aria-label="Siguiente foto">›</button>`
+                  : ''
+              }
+            </div>
+            ${htmlMiniaturas}
           </div>
           <div class="ficha__info">
             <div class="ficha__top">
@@ -2318,6 +2380,38 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       $('#f-menos').addEventListener('click', ()=>{ if(cantidadFicha>1) cantidadFicha--; nota(); });
       $('#f-mas').addEventListener('click',   ()=>{ if(cantidadFicha < (p.tope || 20)) cantidadFicha++; nota(); });
+
+      // Selector interactivo de galería cuando el producto cuenta con 2 o más fotografías
+      if (tieneMultiFotos) {
+        let idxFotoActiva = 0;
+        const imgPrincipalEl = $('#f-img-main');
+        const botonesThumb = $$('#vista-producto .ficha__thumb');
+
+        const seleccionarFoto = (nuevoIdx) => {
+          const total = galeriaFicha.length;
+          idxFotoActiva = ((nuevoIdx % total) + total) % total;
+          const elegida = galeriaFicha[idxFotoActiva];
+          if (imgPrincipalEl && elegida) {
+            imgPrincipalEl.src = elegida.url;
+            imgPrincipalEl.alt = `${p.nombre} — ${elegida.etiqueta}`;
+          }
+          botonesThumb.forEach((btn, i) => {
+            const esActiva = i === idxFotoActiva;
+            btn.classList.toggle('activo', esActiva);
+            btn.setAttribute('aria-selected', String(esActiva));
+          });
+        };
+
+        botonesThumb.forEach(btn => {
+          btn.addEventListener('click', () => {
+            const i = Number(btn.getAttribute('data-ficha-img-idx'));
+            if (Number.isFinite(i)) seleccionarFoto(i);
+          });
+        });
+
+        $('#f-img-prev')?.addEventListener('click', () => seleccionarFoto(idxFotoActiva - 1));
+        $('#f-img-next')?.addEventListener('click', () => seleccionarFoto(idxFotoActiva + 1));
+      }
 
       const btnAdd = $('#f-add');
       if (btnAdd) {
@@ -5620,15 +5714,23 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
      * - Repinta banners, categorías, estantes, catálogo, buscador React, carrito, piñata y la
      *   ficha de producto si estuviera abierta (preservando la cantidad seleccionada).
      */
+    // Secuencia monotónica para descartar respuestas atrasadas cuando llegan varios eventos Realtime seguidos
+    let secuenciaSyncCatalogo = 0;
+
     async function sincronizarConSupabase() {
+      const miSecuencia = ++secuenciaSyncCatalogo;
       try {
         const ahora = new Date();
 
-        const [{ data: prodsDB }, { data: ventasDB }, { data: tempsDB }] = await Promise.all([
+        const [{ data: prodsDB }, { data: imgsDB }, { data: ventasDB }, { data: tempsDB }] = await Promise.all([
           supabase
             .from('tbl_productos')
             .select('*, tbl_categorias(slug)')
             .order('id_producto'),
+          supabase
+            .from('tbl_producto_imagenes')
+            .select('id_producto, url, etiqueta_vista, orden')
+            .order('orden', { ascending: true }),
           supabase
             .from('vw_mas_vendidos')
             .select('id_producto, codigo_barras, total_vendido'),
@@ -5638,7 +5740,19 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             .order('fecha_inicio', { ascending: false })
         ]);
 
-        if (signal.aborted) return;
+        if (signal.aborted || miSecuencia !== secuenciaSyncCatalogo) return;
+
+        const mapaImagenes = new Map();
+        if (imgsDB) {
+          imgsDB.forEach(img => {
+            if (!img?.id_producto || !img?.url) return;
+            if (!mapaImagenes.has(img.id_producto)) mapaImagenes.set(img.id_producto, []);
+            mapaImagenes.get(img.id_producto).push({
+              url: img.url,
+              vista: img.etiqueta_vista || 'detalle'
+            });
+          });
+        }
 
         if (tempsDB) {
           const mapaTemp = {};
@@ -5705,6 +5819,15 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                 ? db.etiqueta_web
                 : null;
 
+            const imgsProd = mapaImagenes.get(db.id_producto) || [];
+            const portadaFinal = imgsProd[0]?.url || db.imagen_url || null;
+            const galeriaFinal =
+              imgsProd.length > 0
+                ? imgsProd
+                : db.imagen_url
+                  ? [{ url: db.imagen_url, vista: 'frente' }]
+                  : [];
+
             const itemMapeado = {
               id_db: db.id_producto,
               id: idProd,
@@ -5725,7 +5848,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
               stock: db.stock_web,
               tope: db.tope_maximo_compra || 20,
               es_transaccional: db.es_transaccional,
-              img: db.imagen_url || null,
+              img: portadaFinal,
+              imagenes: galeriaFinal,
               desc: db.descripcion || ''
             };
 
@@ -6026,25 +6150,40 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     };
   }, [esVistaCandyPlus, esVistaCuenta, esVistaExterna]);
 
-  // Suscripción Supabase Realtime + respaldo por temporizador (30 s) y `visibilitychange`:
-  // Por qué: refleja casi en tiempo real cambios publicados desde SIGE Candy (precios,
-  // stock PEPS, temporadas, banners) y garantiza la expiración puntual de promociones aun
-  // cuando no haya escritura reciente en BD.
+  // Suscripción Supabase Realtime + BroadcastChannel (mismo navegador) + respaldo por temporizador (30 s):
+  // Por qué: refleja sin recargar la página (F5) cualquier alta, edición, reordenamiento o eliminación
+  // de fotografías, precios, stock PEPS, temporadas o banners publicados desde SIGE Candy.
+  // El debounce de 180 ms agrupa escrituras multi-fila de galerías (DELETE + INSERT 1..N + UPDATE)
+  // en una sola recarga limpia sin parpadeos intermedios.
   useEffect(() => {
     const supabase = createClient();
+    let timerDebounce = null;
+    let canalBroadcast = null;
 
     const dispararSync = () => {
-      if (sincronizarRef.current) sincronizarRef.current();
+      if (timerDebounce) clearTimeout(timerDebounce);
+      timerDebounce = setTimeout(() => {
+        timerDebounce = null;
+        if (sincronizarRef.current) sincronizarRef.current();
+      }, 180);
     };
 
     const canalRealtime = supabase
       .channel('cambios-erp-tienda')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_productos' }, () => dispararSync())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_producto_imagenes' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_promociones_banners' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_temporadas' }, () => dispararSync())
       .subscribe((status) => {
         console.log('[TiendaCandy Realtime]:', status);
       });
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        canalBroadcast = new BroadcastChannel(CANAL_SYNC_CATALOGO);
+        canalBroadcast.onmessage = () => dispararSync();
+      }
+    } catch (_) {}
 
     const verificadorVigenciaTimer = setInterval(dispararSync, 30000);
     const alVolverAPestana = () => {
@@ -6053,8 +6192,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     document.addEventListener('visibilitychange', alVolverAPestana);
 
     return () => {
+      if (timerDebounce) clearTimeout(timerDebounce);
       clearInterval(verificadorVigenciaTimer);
       document.removeEventListener('visibilitychange', alVolverAPestana);
+      try {
+        canalBroadcast?.close();
+      } catch (_) {}
       supabase.removeChannel(canalRealtime);
     };
   }, []);
