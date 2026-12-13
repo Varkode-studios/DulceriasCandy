@@ -7,28 +7,20 @@
  * Infraestructura y seguridad:
  * - Utiliza `nodemailer` contra Hostinger SMTP configurado vía variables de entorno
  *   (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`).
+ * - Reutiliza `construirLayoutCorreo` (`src/lib/email/layoutCorreoBase.js`) en Variante Tienda
+ *   (`cliente`), garantizando compatibilidad en Gmail, Outlook y Apple Mail sin dependencias
+ *   de `localhost` ni SVG en línea.
  * - Escapa todo contenido dinámico antes de interpolarlo en la plantilla HTML para evitar
  *   inyección HTML/XSS en clientes de correo.
  * - Falla de forma controlada (`{ enviado: false, motivo: 'smtp_no_configurado' }`) si las
  *   variables SMTP no existen, evitando bloquear el alta del cliente en desarrollo local.
  */
 import nodemailer from 'nodemailer';
-
-/**
- * Escapa caracteres especiales de HTML para insertar texto dinámico de forma segura en correos.
- *
- * @param {string} [texto=''] - Cadena de entrada potencialmente proporcionada por el usuario.
- * @returns {string} Texto seguro para interpolar en HTML.
- */
-function escaparHtml(texto = '') {
-  return String(texto).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  })[c]);
-}
+import {
+  construirLayoutCorreo,
+  construirPildoraCorreo,
+  escaparHtml,
+} from '@/lib/email/layoutCorreoBase';
 
 /**
  * Crea el transporte SMTP de Nodemailer a partir de las variables de entorno del servidor.
@@ -57,94 +49,56 @@ function obtenerTransporteSmtp() {
 }
 
 /**
- * Construye el documento HTML del correo de bienvenida usando tablas con estilos en línea
- * para garantizar compatibilidad visual en Gmail, Outlook, Apple Mail y clientes móviles.
+ * Construye el documento HTML del correo de bienvenida usando el layout base de la Tienda en Línea
+ * (Variante `cliente`), 100% basado en tablas y estilos en línea compatibles con Gmail, Outlook y Apple Mail.
  *
  * @param {Object} datos - Datos personalizados del destinatario.
  * @param {string} datos.nombre - Nombre completo del cliente (se toma solo el primer nombre para el saludo).
  * @param {string} datos.correo - Correo electrónico registrado de la cuenta.
- * @param {string} datos.urlSitio - URL base pública de la tienda para resolver enlaces y logotipo.
+ * @param {string} datos.urlSitio - URL base pública de la tienda para resolver los enlaces de navegación.
  * @returns {string} Código HTML completo del correo electrónico.
  */
 function construirHtmlBienvenida({ nombre, correo, urlSitio }) {
   const primerNombre = escaparHtml(String(nombre || 'Cliente').trim().split(/\s+/)[0]);
-  const correoSeguro = escaparHtml(correo);
+  const correoPildora = construirPildoraCorreo(correo);
   const base = String(urlSitio || 'https://dulceriascandy.com').replace(/\/$/, '');
 
   const urlCatalogo = `${base}/#catalogo`;
   const urlMiCuenta = `${base}/mi-cuenta`;
   const urlPinata = `${base}/#pinata`;
-  const urlLogo = `${base}/img/LOGO%20CANDY.png`;
 
-  return `<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bienvenido a la Familia Candy</title>
-</head>
-<body style="margin:0;padding:0;background-color:#F6F2FA;font-family:'Segoe UI',Arial,Helvetica,sans-serif;color:#22182C;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#F6F2FA;padding:28px 12px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#FFFFFF;border-radius:16px;overflow:hidden;border:1px solid #E8DFF0;box-shadow:0 8px 24px rgba(60,16,83,0.08);">
-          
-          <!-- Encabezado corporativo -->
-          <tr>
-            <td style="background:linear-gradient(135deg,#3C1053 0%,#6E167A 65%,#EC008C 100%);padding:28px 32px;text-align:center;">
-              <img src="${urlLogo}" alt="Dulcerías Candy" width="140" style="display:block;margin:0 auto 12px;max-width:140px;height:auto;border:0;" />
-              <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#FEDD00;">
-                Tienda en Línea · Puebla
-              </p>
-              <h1 style="margin:8px 0 0;font-size:24px;line-height:1.25;font-weight:800;color:#FFFFFF;">
-                ¡Bienvenido a la Familia Candy!
-              </h1>
-            </td>
-          </tr>
-
-          <!-- Cuerpo principal -->
-          <tr>
-            <td style="padding:32px 32px 24px;">
-              <p style="margin:0 0 14px;font-size:16px;line-height:1.5;color:#22182C;">
+  const cuerpoHtml = `
+              <p style="margin:0 0 12px;font-size:16px;line-height:1.5;color:#22182c;">
                 Hola <strong>${primerNombre}</strong>,
               </p>
-              <p style="margin:0 0 18px;font-size:14.5px;line-height:1.65;color:#4E4658;">
-                Tu cuenta en <strong>Dulcerías Candy</strong> quedó registrada y activa con el correo <strong>${correoSeguro}</strong>. Ya puedes comprar en línea, guardar tus direcciones de entrega y consultar precios actualizados y temporadas cuando quieras.
-              </p>
+              <p style="margin:0 0 16px;font-size:14.5px;line-height:1.65;color:#4f465b;">
+                Tu cuenta en <strong>Dulcerías Candy</strong> ya quedó registrada y activa con el correo ${correoPildora}. Ya puedes hacer tus pedidos en línea, guardar tus dulces favoritos y administrar tus compras cuando quieras.
+              </p>`;
 
-              <!-- Botón principal -->
-              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px auto;">
-                <tr>
-                  <td align="center" style="border-radius:10px;background-color:#EC008C;">
-                    <a href="${urlCatalogo}" target="_blank" style="display:inline-block;padding:13px 28px;font-size:14.5px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:10px;">
-                      Explorar nuestros productos
-                    </a>
-                  </td>
-                </tr>
-              </table>
-
-              <!-- Beneficios de tu cuenta -->
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:10px;background-color:#FAF7FC;border:1px solid #ECE3F3;border-radius:12px;">
+  const bloqueBeneficios = `
+              <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="#faf8fc" style="margin:6px 0 20px;background-color:#faf8fc;border:1px solid #ece6f2;border-radius:14px;">
                 <tr>
                   <td style="padding:18px 20px;">
-                    <p style="margin:0 0 12px;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;color:#3C1053;">
-                      Lo que puedes hacer con tu cuenta
+                    <p style="margin:0 0 12px;font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.9px;color:#2e1038;">
+                      Beneficios de tu cuenta
                     </p>
-
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                    <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
                       <tr>
-                        <td style="padding:6px 0;font-size:13.5px;line-height:1.5;color:#3B3345;">
-                          <strong style="color:#3C1053;">• Pedidos y recolección QR:</strong> consulta tu historial de compras y presenta tu código QR en cualquiera de nuestras 8 sucursales de entrega en Puebla.
+                        <td width="24" valign="top" style="padding:5px 0;font-size:13px;font-weight:800;color:#e6007e;">&#10003;</td>
+                        <td style="padding:5px 0;font-size:13.5px;line-height:1.5;color:#3d3448;">
+                          <strong style="color:#2e1038;">5% de descuento automático</strong> al llevar 5 o más piezas del mismo producto.
                         </td>
                       </tr>
                       <tr>
-                        <td style="padding:6px 0;font-size:13.5px;line-height:1.5;color:#3B3345;">
-                          <strong style="color:#3C1053;">• Ahorro automático:</strong> lleva 5 o más piezas del mismo producto y recibe 5% de descuento directo en esa línea, además de nuestras promociones de temporada.
+                        <td width="24" valign="top" style="padding:5px 0;font-size:13px;font-weight:800;color:#e6007e;">&#10003;</td>
+                        <td style="padding:5px 0;font-size:13.5px;line-height:1.5;color:#3d3448;">
+                          <strong style="color:#2e1038;">Recolección sin costo</strong> en 8 sucursales de Puebla y seguimiento de tus pedidos en línea.
                         </td>
                       </tr>
                       <tr>
-                        <td style="padding:6px 0;font-size:13.5px;line-height:1.5;color:#3B3345;">
-                          <strong style="color:#3C1053;">• Membresía Plus y Saldo a Favor:</strong> acumula compras para desbloquear beneficios de Miembro Plus y administra tu saldo disponible desde tu perfil.
+                        <td width="24" valign="top" style="padding:5px 0;font-size:13px;font-weight:800;color:#e6007e;">&#10003;</td>
+                        <td style="padding:5px 0;font-size:13.5px;line-height:1.5;color:#3d3448;">
+                          <strong style="color:#2e1038;">Membresía Candy Plus y autofacturación CFDI 4.0</strong> disponibles desde <em>Mi cuenta</em>.
                         </td>
                       </tr>
                     </table>
@@ -152,41 +106,37 @@ function construirHtmlBienvenida({ nombre, correo, urlSitio }) {
                 </tr>
               </table>
 
-              <!-- Accesos rápidos -->
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:20px;">
+              <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td align="center" style="font-size:13px;color:#5A5363;">
-                    <a href="${urlMiCuenta}" target="_blank" style="color:#3C1053;font-weight:700;text-decoration:underline;">Ir a Mi Cuenta</a>
-                    &nbsp;&nbsp;·&nbsp;&nbsp;
-                    <a href="${urlPinata}" target="_blank" style="color:#EC008C;font-weight:700;text-decoration:underline;">Armar Piñata o Aguinaldos</a>
+                  <td align="center" style="font-size:13px;line-height:1.5;color:#6b5d7a;">
+                    <a href="${urlMiCuenta}" target="_blank" rel="noopener noreferrer" style="color:#2e1038;font-weight:700;text-decoration:none;">Ir a Mi cuenta</a>
+                    &nbsp;&nbsp;&middot;&nbsp;&nbsp;
+                    <a href="${urlPinata}" target="_blank" rel="noopener noreferrer" style="color:#e6007e;font-weight:700;text-decoration:none;">Llenar Piñata</a>
                   </td>
                 </tr>
-              </table>
-            </td>
-          </tr>
+              </table>`;
 
-          <!-- Pie de correo -->
-          <tr>
-            <td style="background-color:#2C0B3E;padding:20px 32px;text-align:center;">
-              <p style="margin:0 0 6px;font-size:12.5px;font-weight:700;color:#FFFFFF;">
-                Dulcerías Candy · Desde 1974 endulzando Puebla
-              </p>
-              <p style="margin:0 0 8px;font-size:12px;color:#D8CCE2;line-height:1.5;">
-                ¿Tienes dudas o necesitas cotizar mayoreo? Escríbenos por WhatsApp al <strong>221 434 9590</strong><br />
+  const pieExtraHtml = `
+              <p style="margin:0 0 8px;font-family:'Segoe UI',Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#5a4e68;">
+                ¿Tienes dudas o necesitas cotizar mayoreo? Escríbenos por WhatsApp al <strong style="color:#2e1038;">221 434 9590</strong><br />
                 Horario de atención: Lunes a domingo de 9:00 a 19:00 hrs.
-              </p>
-              <p style="margin:0;font-size:11px;color:#A998B8;">
-                Este es un correo informativo enviado porque registraste tu cuenta en dulceriascandy.com.
-              </p>
-            </td>
-          </tr>
+              </p>`;
 
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+  return construirLayoutCorreo({
+    variante: 'cliente',
+    preheader: 'Tu cuenta en Dulcerías Candy ya está lista. Disfruta 5% desde 5 piezas, recolección gratis y Candy Plus.',
+    tituloDocumento: '¡Bienvenido a la Familia Candy!',
+    tituloCabecera: '¡Bienvenido a la Familia Candy!',
+    cuerpoHtml,
+    boton: {
+      href: urlCatalogo,
+      texto: 'Explorar nuestros productos',
+    },
+    bloqueInferiorHtml: bloqueBeneficios,
+    avisoSeguridad: null,
+    pieExtraHtml,
+    notaPie: 'Recibiste este correo automático porque registraste tu cuenta en Dulcerías Candy.',
+  });
 }
 
 /**
