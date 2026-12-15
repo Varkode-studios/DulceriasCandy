@@ -14,6 +14,8 @@
  * Tablas de Supabase que consume/modifica:
  * - `tbl_productos`: consulta códigos y combinaciones nombre+presentación para evitar duplicados, e inserta
  *   nuevos productos mediante `upsert(..., { onConflict: 'codigo_barras', ignoreDuplicates: true })`.
+ * - `tbl_producto_imagenes`: si el Excel incluye columnas opcionales de URLs (`Imagen_1`, `Imagen_2`, `Imagen_3`),
+ *   registra la galería ordenada por vista (`frente`, `lado`, `atras`) vinculada a cada producto nuevo.
  * - `tbl_bitacora_auditoria`: registra el evento `IMPORTACION_EXCEL` con conteos y autor.
  *
  * Reglas de negocio aplicadas:
@@ -26,6 +28,7 @@
 import { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import ErpIcon from '@/components/erp/ErpIcon';
+import { normalizarClaveCompacta } from '@/lib/erp/imagenesProducto';
 
 /** Etiqueta mostrada en la vista previa cuando el producto se guarda sin marca (`marca: null`). */
 const SIN_MARCA_DISPLAY = 'Sin marca / Genérico';
@@ -45,6 +48,34 @@ const COLUMNAS_REQUERIDAS = [
   { nombre: 'Descripcion', detalle: 'Reseña breve visible en la ficha del producto.' },
   { nombre: 'Modalidad', detalle: '"Web" (compra en línea) o "Cotizar" (WhatsApp).' }
 ];
+
+/**
+ * Columnas opcionales para vinculación de fotografías desde Excel o Subida Masiva de Carpeta.
+ * Por qué: son opcionales para conservar 100% de compatibilidad con plantillas previas de 9 columnas.
+ * @type {Array<{ nombre: string, detalle: string }>}
+ */
+const COLUMNAS_OPCIONALES = [
+  { nombre: 'Prefijo_Foto', detalle: '(Opcional) Prefijo exacto de archivo en tu carpeta (ej. bianchi30pzas) para emparejamiento exacto en Subida Masiva.' },
+  { nombre: 'Imagen_1', detalle: '(Opcional) URL pública de la foto principal (Frente).' },
+  { nombre: 'Imagen_2', detalle: '(Opcional) URL pública de la segunda vista (Lado).' },
+  { nombre: 'Imagen_3', detalle: '(Opcional) URL pública de la tercera vista (Atrás).' }
+];
+
+/** Etiquetas de vista asignadas por posición cuando se importan URLs directas en el Excel. */
+const VISTAS_POR_INDICE = ['frente', 'lado', 'atras', 'detalle'];
+
+/**
+ * Valida y limpia una posible URL de imagen escrita en una celda del Excel.
+ *
+ * @param {*} valor - Contenido crudo de celda (`Imagen_1`, `Imagen_2`, etc.).
+ * @returns {string|null} URL válida (`http(s)://...` o `/...`) o `null` si está vacía o no es una URL.
+ */
+function parsearUrlImagen(valor) {
+  const txt = String(valor ?? '').trim();
+  if (!txt) return null;
+  if (/^https?:\/\/\S+/i.test(txt) || txt.startsWith('/')) return txt;
+  return null;
+}
 
 /**
  * Normaliza texto eliminando diacríticos/acentos, pasando a minúsculas y recortando espacios.
@@ -111,6 +142,7 @@ function esSinMarca(texto) {
  * @param {{ id_usuario?: string, nombre?: string, correo?: string, rol?: string }} [props.usuarioActual] - Datos del colaborador autenticado en SIGE Candy para auditoría.
  * @param {() => void} [props.onImportSuccess] - Callback ejecutado al concluir exitosamente la importación (recarga el catálogo padre).
  * @param {(mensaje: string, tipo?: 'exito'|'error') => void} [props.onNotificar] - Función de notificación toast del módulo padre.
+ * @param {(mapaPrefijos: Map<string, string>) => void} [props.onPrefijosDetectados] - Callback opcional que comparte al módulo padre el mapa `prefijoNormalizado -> codigo_barras` leído de la columna `Prefijo_Foto`.
  * @param {() => void} [props.onCerrar] - Callback para cerrar el panel de importación.
  * @returns {JSX.Element} Tarjeta interactiva con pasos guiados, filtros de validación y tabla de vista previa.
  */
@@ -121,6 +153,7 @@ export default function ErpImportarExcel({
   usuarioActual,
   onImportSuccess,
   onNotificar,
+  onPrefijosDetectados,
   onCerrar
 }) {
   const inputRef = useRef(null);
@@ -145,7 +178,10 @@ export default function ErpImportarExcel({
     const primeraCat = categorias[0]?.nombre_categoria || 'Gomitas';
     const segundaCat = categorias[1]?.nombre_categoria || primeraCat;
 
-    const encabezados = COLUMNAS_REQUERIDAS.map(c => c.nombre);
+    const encabezados = [
+      ...COLUMNAS_REQUERIDAS.map(c => c.nombre),
+      ...COLUMNAS_OPCIONALES.map(c => c.nombre)
+    ];
 
     const ejemplos = [
       [
@@ -157,7 +193,11 @@ export default function ErpImportarExcel({
         65.0,
         50,
         'Paletas de caramelo macizo sabores frutales ideales para piñata o aguinaldo.',
-        'Web'
+        'Web',
+        'paletacaramelo50pzas',
+        '',
+        '',
+        ''
       ],
       [
         '750100000002',
@@ -168,7 +208,11 @@ export default function ErpImportarExcel({
         88.0,
         200,
         'Gomitas suaves en cinco sabores clásicos.',
-        'Web'
+        'Web',
+        'gomitasositos1kg',
+        '',
+        '',
+        ''
       ],
       [
         '750100000003',
@@ -179,24 +223,33 @@ export default function ErpImportarExcel({
         180.0,
         0,
         'Piñata artesanal resistente lista para rellenar.',
-        'Cotizar'
+        'Cotizar',
+        '',
+        '',
+        '',
+        ''
       ]
     ];
 
     const hojaProductos = XLSX.utils.aoa_to_sheet([encabezados, ...ejemplos]);
     hojaProductos['!cols'] = [
       { wch: 18 }, { wch: 30 }, { wch: 18 }, { wch: 18 }, { wch: 18 },
-      { wch: 12 }, { wch: 20 }, { wch: 46 }, { wch: 14 }
+      { wch: 12 }, { wch: 20 }, { wch: 46 }, { wch: 14 },
+      { wch: 24 }, { wch: 30 }, { wch: 30 }, { wch: 30 }
     ];
 
     const hojaGuia = XLSX.utils.aoa_to_sheet([
-      ['GUÍA DE LLENADO — SIGE CANDY (9 COLUMNAS OBLIGATORIAS)'],
+      ['GUÍA DE LLENADO — SIGE CANDY (9 COLUMNAS OBLIGATORIAS + 4 OPCIONALES DE FOTOS)'],
       [],
       ['Columna', 'Qué escribir'],
       ...COLUMNAS_REQUERIDAS.map(c => [c.nombre, c.detalle]),
       [],
+      ['COLUMNAS OPCIONALES DE FOTOGRAFÍAS (puedes dejarlas vacías):'],
+      ...COLUMNAS_OPCIONALES.map(c => [c.nombre, c.detalle]),
+      [],
       ['NOTAS IMPORTANTES:'],
       ['• Protección de catálogo', 'Si un código o producto (mismo nombre y presentación) ya está registrado en SIGE Candy, se omite automáticamente y NO se sobrescribe.'],
+      ['• Fotos en carpeta', 'Si tienes fotos locales (ej. bianchi30pzas_frente.png), importa primero este Excel y luego usa el botón "Subida Masiva de Fotos" en SIGE Candy.'],
       ['• Stock', 'Los productos nuevos inician en 0 para cargarse con lote y caducidad en Almacén PEPS.'],
       ['• Tope de compra', 'Se asigna automáticamente en 20 piezas por pedido (editable después en SIGE Candy).'],
       ['• Visibilidad', 'Se elige en pantalla antes de confirmar la importación (Borrador Solo SIGE o Publicado en Tienda).'],
@@ -290,6 +343,14 @@ export default function ErpImportarExcel({
         const modalidadRaw = norm.modalidad ?? norm.venta_en_linea ?? norm.es_transaccional;
         const esTransaccional = parsearModalidad(modalidadRaw);
 
+        // Columnas opcionales de fotografía (retrocompatibles con Excels de 9 columnas)
+        const prefijoFoto = String(norm.prefijo_foto ?? norm.prefijo_imagen ?? norm.foto_prefijo ?? '').trim();
+        const imagenesUrls = [
+          parsearUrlImagen(norm.imagen_1 ?? norm.imagen_url ?? norm.foto_1),
+          parsearUrlImagen(norm.imagen_2 ?? norm.foto_2),
+          parsearUrlImagen(norm.imagen_3 ?? norm.foto_3)
+        ].filter(Boolean);
+
         const errores = [];
         if (!codigo) errores.push('Falta Codigo');
         if (!nombre) errores.push('Falta Nombre');
@@ -347,10 +408,29 @@ export default function ErpImportarExcel({
             precio_mayoreo_5_mas: Number.isFinite(precio) ? Number((precio * 0.95).toFixed(2)) : 0,
             piezas_por_paquete: Number.isFinite(piezasRaw) ? Math.max(0, Math.round(piezasRaw)) : 0,
             descripcion,
-            es_transaccional: esTransaccional ?? true
+            es_transaccional: esTransaccional ?? true,
+            prefijo_foto: prefijoFoto,
+            imagenes_urls: imagenesUrls
           }
         };
       });
+
+      // Si el Excel incluye `Prefijo_Foto`, compartimos el mapa exacto con `catalogo-admin`
+      // para que la herramienta "Subida Masiva de Fotos" empareje al 100% esos prefijos.
+      if (onPrefijosDetectados) {
+        const mapaPrefijos = new Map();
+        analizadas.forEach(fila => {
+          const pref = fila.datos?.prefijo_foto;
+          const sku = fila.datos?.codigo_barras;
+          if (pref && sku) {
+            const clave = normalizarClaveCompacta(pref);
+            if (clave) mapaPrefijos.set(clave, sku);
+          }
+        });
+        if (mapaPrefijos.size > 0) {
+          onPrefijosDetectados(mapaPrefijos);
+        }
+      }
 
       setFilasAnalizadas(analizadas);
     } catch (err) {
@@ -390,8 +470,15 @@ export default function ErpImportarExcel({
     let procesadas = 0;
 
     try {
+      const urlsPorCodigo = new Map();
       const payloadNuevos = filasNuevas.map(f => {
         const d = f.datos;
+        if (d.imagenes_urls?.length > 0) {
+          urlsPorCodigo.set(String(d.codigo_barras).trim(), {
+            urls: d.imagenes_urls,
+            nombre: d.nombre_dulce
+          });
+        }
         return {
           codigo_barras: d.codigo_barras,
           nombre_dulce: d.nombre_dulce,
@@ -408,23 +495,48 @@ export default function ErpImportarExcel({
           stock_web: 0,
           publicado_web: publicarEnWeb,
           activo: true,
-          imagen_url: null,
+          imagen_url: d.imagenes_urls?.[0] || null,
           ultima_modificacion_por: usuarioActual?.nombre || 'Administrador',
           fecha_ultima_modificacion: ahoraIso
         };
       });
 
       // ignoreDuplicates: true asegura a nivel SQL que NUNCA se sobrescriba un código existente
+      const filasGaleriaInsertar = [];
       for (let i = 0; i < payloadNuevos.length; i += tamanoLote) {
         const lote = payloadNuevos.slice(i, i + tamanoLote);
-        const { error } = await supabase
+        const { data: insertados, error } = await supabase
           .from('tbl_productos')
-          .upsert(lote, { onConflict: 'codigo_barras', ignoreDuplicates: true });
+          .upsert(lote, { onConflict: 'codigo_barras', ignoreDuplicates: true })
+          .select('id_producto, codigo_barras, nombre_dulce');
 
         if (error) throw new Error(`Lote ${i + 1}-${i + lote.length}: ${error.message}`);
 
+        // Si alguna fila nueva traía URLs en Imagen_1..Imagen_3, preparamos su registro en tbl_producto_imagenes
+        (insertados || []).forEach(prod => {
+          const infoFotos = urlsPorCodigo.get(String(prod.codigo_barras).trim());
+          if (!infoFotos) return;
+          infoFotos.urls.forEach((url, idxFoto) => {
+            filasGaleriaInsertar.push({
+              id_producto: prod.id_producto,
+              url,
+              storage_path: null,
+              etiqueta_vista: VISTAS_POR_INDICE[idxFoto] || 'detalle',
+              orden: idxFoto + 1,
+              es_principal: idxFoto === 0,
+              alt_text: `${prod.nombre_dulce} (${VISTAS_POR_INDICE[idxFoto] || 'detalle'})`
+            });
+          });
+        });
+
         procesadas += lote.length;
         setProgreso(Math.round((procesadas / payloadNuevos.length) * 100));
+      }
+
+      // Insertamos la galería de los productos nuevos que venían con URLs directas en el Excel
+      for (let i = 0; i < filasGaleriaInsertar.length; i += tamanoLote) {
+        const loteGal = filasGaleriaInsertar.slice(i, i + tamanoLote);
+        await supabase.from('tbl_producto_imagenes').insert(loteGal);
       }
 
       await supabase.from('tbl_bitacora_auditoria').insert([{
@@ -515,7 +627,7 @@ export default function ErpImportarExcel({
               <b style={{ fontSize: 13.5, color: 'var(--texto)' }}>Prepara tu archivo con la plantilla</b>
             </div>
             <p style={{ fontSize: 12, color: 'var(--texto-2)', margin: 0, lineHeight: 1.45 }}>
-              Contiene las <b>9 columnas obligatorias</b>, ejemplos listos y la lista oficial de tus categorías.
+              Contiene las <b>9 columnas obligatorias</b>, 4 columnas opcionales de fotos (<code>Prefijo_Foto</code>, <code>Imagen_1..3</code>) y tus categorías oficiales.
             </p>
           </div>
 
@@ -688,27 +800,30 @@ export default function ErpImportarExcel({
               transition: 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)'
             }}
           >
-            {COLUMNAS_REQUERIDAS.map((col, idx) => (
-              <div
-                key={col.nombre}
-                style={{
-                  fontSize: 12,
-                  lineHeight: 1.4,
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  background: '#fff',
-                  border: '1px solid #ECE7F2'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
-                  <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--tenue)' }}>{idx + 1}.</span>
-                  <code style={{ fontWeight: 700, color: 'var(--uva)', background: '#EFE8F6', padding: '1px 6px', borderRadius: 4 }}>
-                    {col.nombre}
-                  </code>
+            {[...COLUMNAS_REQUERIDAS, ...COLUMNAS_OPCIONALES].map((col, idx) => {
+              const esOpcional = idx >= COLUMNAS_REQUERIDAS.length;
+              return (
+                <div
+                  key={col.nombre}
+                  style={{
+                    fontSize: 12,
+                    lineHeight: 1.4,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: esOpcional ? '#FAF6FD' : '#fff',
+                    border: esOpcional ? '1px dashed #D6C3E8' : '1px solid #ECE7F2'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--tenue)' }}>{idx + 1}.</span>
+                    <code style={{ fontWeight: 700, color: esOpcional ? 'var(--marca)' : 'var(--uva)', background: esOpcional ? '#FDEEF8' : '#EFE8F6', padding: '1px 6px', borderRadius: 4 }}>
+                      {col.nombre}
+                    </code>
+                  </div>
+                  <span style={{ display: 'block', color: 'var(--texto-2)' }}>{col.detalle}</span>
                 </div>
-                <span style={{ display: 'block', color: 'var(--texto-2)' }}>{col.detalle}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
