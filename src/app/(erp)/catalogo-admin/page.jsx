@@ -38,7 +38,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
-import { publicarPingReabastecimiento } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  publicarPingReabastecimiento,
+  publicarPingStock
+} from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
@@ -1445,6 +1448,10 @@ export default function CatalogoAdminPage() {
       // `candy_erp_sesion` como respaldo local cuando otra pestaña de `localhost` usa sesión de cliente web.
       const stockPrevio = Number(original.stock_web || 0);
       const stockNuevo = Number(prod.stock_web || 0);
+      // Cualquier cambio de existencias (baja a 0, reducción o aumento) avisa al instante a pestañas abiertas de la tienda
+      if (stockPrevio !== stockNuevo || Boolean(original.publicado_web) !== Boolean(prod.publicado_web)) {
+        publicarPingStock([prod.id_producto, prod.codigo_barras]);
+      }
       if (stockPrevio <= 0 && stockNuevo > 0) {
         try {
           const headersReab = { 'Content-Type': 'application/json' };
@@ -1542,6 +1549,7 @@ export default function CatalogoAdminPage() {
         valor_nuevo: `Baja (${datosBaja.motivo})`
       });
 
+      publicarPingStock([prod.id_producto, prod.codigo_barras]);
       notificarExito('Producto dado de baja', `"${prod.nombre_dulce}" se movió a Dados de Baja.`);
       cerrarInspector();
       cargarDatos();
@@ -1584,6 +1592,7 @@ export default function CatalogoAdminPage() {
         valor_nuevo: prod.publicado_web === false ? 'Activo en Borradores' : 'Activo en Tienda Web'
       });
 
+      publicarPingStock([prod.id_producto, prod.codigo_barras]);
       notificarExito(
         'Producto reactivado',
         prod.publicado_web === false

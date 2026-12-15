@@ -28,7 +28,10 @@
 
 import { useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { publicarPingReabastecimiento } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  publicarPingReabastecimiento,
+  publicarPingStock
+} from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 
 /**
@@ -253,6 +256,7 @@ export default function AlmacenPepsPage() {
       notificar('Error al registrar lote: ' + error.message, 'error');
     } else {
       const stockPrevio = Number(prodSeleccionado.stock_web || 0);
+      publicarPingStock([prodSeleccionado.id_producto, prodSeleccionado.codigo_barras]);
       if (stockPrevio <= 0 && cant > 0) {
         dispararAvisoReabastecimiento({
           id_producto: prodSeleccionado.id_producto,
@@ -299,6 +303,7 @@ export default function AlmacenPepsPage() {
       notificar('Error al guardar ajuste: ' + error.message, 'error');
     } else {
       const stockPrevio = Number(lote.tbl_productos?.stock_web || 0);
+      publicarPingStock([lote.id_producto, lote.codigo_barras]);
       if (stockPrevio <= 0 && cantNum > 0 && lote.id_producto) {
         dispararAvisoReabastecimiento({
           id_producto: lote.id_producto,
@@ -332,6 +337,7 @@ export default function AlmacenPepsPage() {
     if (error) {
       notificar('Error al reportar merma: ' + error.message, 'error');
     } else {
+      publicarPingStock([lote.id_producto, lote.codigo_barras]);
       notificar(`Lote ${lote.numero_lote} dado de baja por merma · Stock web actualizado`);
       cargarInventarioPeps();
     }

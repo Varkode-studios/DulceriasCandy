@@ -66,8 +66,11 @@ import {
   EVENTO_MENSAJES_ACTUALIZADOS,
   limpiarColaToasts,
   notificarMensajesActualizados,
+  notificarStockActualizado,
   notificarTienda
 } from '@/lib/ecommerce/notificacionesTienda';
+import { calcularRecomendacionesSimilares } from '@/lib/ecommerce/similaresCatalogo';
+import { obtenerEstadoStock } from '@/lib/ecommerce/stockEstado';
 import {
   filtrarReabastecimientosParaToast,
   limpiarEstadoReabastecimientoSesion,
@@ -260,6 +263,7 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
   const productoFichaActivoRef = useRef(null);
   const firmaFichaActivaRef = useRef('');
   const refrescoMensajesEnVueloRef = useRef(false);
+  const stockEnVueloRef = useRef(false);
   const [seccionCuenta, setSeccionCuenta] = useState(() =>
     esVistaCuenta ? normalizarSeccionCuenta(seccionCuentaInicial) : null
   );
@@ -1141,6 +1145,365 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
       }
     }
 
+    /** Intervalo mínimo (ms) entre chequeos pasivos de stock para evitar ráfagas al cambiar de pestaña. */
+    const THROTTLE_STOCK_VIVO_MS = 5000;
+    /** Frecuencia (ms) de sincronización pasiva de stock únicamente con pestaña visible. */
+    const INTERVALO_STOCK_VIVO_MS = 45000;
+
+    let ultimoRefrescoStockTs = 0;
+    let timerStockVivo = null;
+    let ultimoToastStockTs = 0;
+
+    /**
+     * Emite una notificación píldora de alerta de stock evitando duplicados inmediatos (< 1.5 s).
+     *
+     * @param {string} mensaje - Resumen legible de productos agotados o limitados.
+     */
+    function notificarAlertaStockUnica(mensaje) {
+      if (!mensaje) return;
+      const ahora = Date.now();
+      if (ahora - ultimoToastStockTs < 1500) return;
+      ultimoToastStockTs = ahora;
+      notificarTienda({
+        titulo: 'Revisa la disponibilidad de tu carrito',
+        mensaje,
+        tipo: 'alerta',
+        icono: 'alerta',
+        duracion: 5200
+      });
+    }
+
+    /**
+     * Detiene el intervalo pasivo de 45 s de sincronización de stock en vivo.
+     */
+    function detenerIntervaloStock() {
+      if (timerStockVivo) {
+        clearInterval(timerStockVivo);
+        timerStockVivo = null;
+      }
+    }
+
+    /**
+     * Activa el intervalo ligero de 45 s para revalidar existencias relevantes únicamente
+     * mientras la pestaña esté visible (`document.visibilityState === 'visible'`).
+     */
+    function programarIntervaloStock() {
+      detenerIntervaloStock();
+      if (signal.aborted || document.visibilityState !== 'visible') return;
+      timerStockVivo = setInterval(() => {
+        if (signal.aborted || document.visibilityState !== 'visible') {
+          detenerIntervaloStock();
+          return;
+        }
+        sincronizarStockEnVivo();
+      }, INTERVALO_STOCK_VIVO_MS);
+    }
+
+    /**
+     * Recolecta los IDs estrictamente relevantes visibles o en uso (carrito, ficha abierta,
+     * favoritos activos y tarjetas actualmente renderizadas en catálogo/estantes) sin exceder 100.
+     *
+     * @param {Array<string|number>} [extras=[]] - IDs adicionales recibidos desde `BroadcastChannel` o acción directa.
+     * @returns {string[]} Lista única acotada de claves de producto.
+     */
+    function recolectarIdsStockRelevantes(extras = []) {
+      const conjunto = new Set();
+      const agregarClave = (v) => {
+        if (conjunto.size >= 100) return;
+        const limpio = String(v || '').trim();
+        if (limpio) conjunto.add(limpio);
+      };
+
+      (extras || []).forEach(agregarClave);
+      Object.keys(pedido).forEach(agregarClave);
+      if (productoFichaActivoRef.current && !$('#vista-producto')?.hidden) {
+        agregarClave(productoFichaActivoRef.current);
+      }
+      idsFavoritos.forEach(agregarClave);
+
+      if (!esVistaExterna) {
+        $$('[data-prod-card]').forEach(el => agregarClave(el.dataset.prodCard));
+      }
+
+      return Array.from(conjunto);
+    }
+
+    /**
+     * Actualiza en sitio las tarjetas `.prod` ya renderizadas en `#rejilla` o estantes cuando
+     * cambia su disponibilidad (`stock === 0` <-> `stock > 0`), sin reconstruir el catálogo,
+     * sin mover `window.scrollY` y sin interrumpir la barra de búsqueda.
+     *
+     * @param {Set<string>} clavesModificadas - Claves (`p.id`) cuyo estado de stock o precio cambió.
+     */
+    function actualizarTarjetasVisiblesStock(clavesModificadas) {
+      if (!clavesModificadas || clavesModificadas.size === 0 || esVistaExterna) return;
+      const tarjetas = $$('[data-prod-card]');
+      for (const card of tarjetas) {
+        const idCard = String(card.dataset.prodCard || '');
+        if (!clavesModificadas.has(idCard)) continue;
+        const p = PRODUCTOS.find(x => String(x.id) === idCard);
+        if (!p) continue;
+
+        const agotado = p.activoWeb === false || (p.stock !== undefined && Number(p.stock) <= 0);
+        const estStock = obtenerEstadoStock(agotado ? 0 : p.stock);
+        const soloCotizar = p.es_transaccional === false;
+        const off = pctOff(p);
+
+        card.classList.toggle('prod--agotado', agotado);
+
+        const badgePrev = $('.prod__badge', card);
+        const selloHtml = agotado
+          ? `<span class="prod__badge prod__badge--agotado">Agotado</span>`
+          : off
+          ? `<span class="prod__badge prod__badge--off"><svg class="prod__badge-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg><span>Rebaja</span></span>`
+          : p.etiqueta === 'nuevo'
+          ? `<span class="prod__badge prod__badge--nuevo">Nuevo</span>`
+          : '';
+
+        if (badgePrev) badgePrev.remove();
+        if (selloHtml) card.insertAdjacentHTML('afterbegin', selloHtml);
+
+        const fotoWrap = $('.prod__foto', card);
+        if (fotoWrap) {
+          const stockBajoPrev = $('.prod__stock-bajo', fotoWrap);
+          if (estStock.esBajo && !agotado) {
+            const htmlBajo = `<span class="prod__stock-bajo"><i class="stock-bajo-dot" aria-hidden="true"></i><span>${escapar(estStock.etiquetaCorta)}</span></span>`;
+            if (stockBajoPrev) {
+              stockBajoPrev.outerHTML = htmlBajo;
+            } else {
+              fotoWrap.insertAdjacentHTML('beforeend', htmlBajo);
+            }
+          } else if (stockBajoPrev) {
+            stockBajoPrev.remove();
+          }
+        }
+
+        const ctaWrap = $('.prod__cta', card);
+        if (ctaWrap) {
+          ctaWrap.innerHTML = agotado
+            ? `<button type="button" class="btn btn--fantasma btn--bloque btn--sm" disabled>Agotado</button>`
+            : soloCotizar
+            ? `<a class="btn btn--wa btn--bloque btn--sm" data-wa-cotizar="${p.id}" href="${waLink(`¡Hola! Quiero cotizar por mayoreo: ${p.nombre}`)}" target="_blank" rel="noopener">Cotizar por WhatsApp</a>`
+            : `<button type="button" class="btn btn--secundario btn--bloque btn--sm btn-add prod__add" data-add="${p.id}">${capasBotonAgregar('Agregar')}</button>`;
+        }
+      }
+    }
+
+    /**
+     * Consulta en vivo `GET /api/productos/stock?ids=...` para los productos relevantes (carrito,
+     * ficha abierta, favoritos y tarjetas visibles), actualiza `PRODUCTOS` en memoria, sincroniza
+     * en sitio las vistas sin recargar (`F5`) ni mover `window.scrollY`, y propaga el mapa hacia
+     * `MiCuentaPanel` vía `EVENTO_STOCK_ACTUALIZADO`.
+     *
+     * @param {Array<string|number>} [idsSolicitados] - IDs específicos a validar; si se omite, recolecta los activos.
+     * @param {{ forzar?: boolean, emitirEvento?: boolean }} [opciones]
+     * @returns {Promise<{ ok: boolean, productos: Array<Object> }>} Resultado del chequeo de stock.
+     */
+    async function sincronizarStockEnVivo(idsSolicitados, { forzar = false, emitirEvento = true } = {}) {
+      if (signal.aborted) return { ok: false, productos: [] };
+
+      const ids = Array.isArray(idsSolicitados) && idsSolicitados.length > 0
+        ? Array.from(new Set(idsSolicitados.map(x => String(x || '').trim()).filter(Boolean))).slice(0, 100)
+        : recolectarIdsStockRelevantes();
+
+      if (ids.length === 0) return { ok: true, productos: [] };
+
+      const ahora = Date.now();
+      if (!forzar && (stockEnVueloRef.current || ahora - ultimoRefrescoStockTs < THROTTLE_STOCK_VIVO_MS)) {
+        return { ok: true, productos: [] };
+      }
+
+      // Si una llamada forzada (ej. Ir a pagar) llega mientras hay una pasiva en vuelo, esperar brevemente
+      if (forzar && stockEnVueloRef.current) {
+        let intentos = 0;
+        while (stockEnVueloRef.current && intentos < 25) {
+          await new Promise(r => setTimeout(r, 80));
+          intentos += 1;
+        }
+      }
+
+      stockEnVueloRef.current = true;
+      ultimoRefrescoStockTs = Date.now();
+
+      try {
+        const res = await fetch(`/api/productos/stock?ids=${encodeURIComponent(ids.join(','))}`, {
+          cache: 'no-store'
+        });
+        if (!res.ok || signal.aborted) return { ok: false, productos: [] };
+
+        const payload = await res.json().catch(() => ({}));
+        const listaStock = Array.isArray(payload.productos) ? payload.productos : [];
+        const porClave = payload.porClave || {};
+        const clavesModificadas = new Set();
+
+        for (const p of PRODUCTOS) {
+          const hit =
+            porClave[String(p.id)] ||
+            (p.id_db ? porClave[String(p.id_db)] : null);
+          if (!hit) continue;
+
+          const nuevoStock = hit.disponible ? Number(hit.stock_web || 0) : 0;
+          const cambioStock = Number(p.stock ?? 0) !== nuevoStock;
+          const cambioActivo = (p.activoWeb !== false) !== Boolean(hit.activo && hit.publicado_web);
+          const cambioPrecio = Number(p.precio || 0) !== Number(hit.precio_unitario || 0);
+
+          p.stock = nuevoStock;
+          p.activoWeb = Boolean(hit.activo && hit.publicado_web);
+          p.es_transaccional = hit.es_transaccional !== false;
+          p.tope = Number(hit.tope_maximo_compra || p.tope || 20);
+          if (Number(hit.precio_unitario || 0) > 0) {
+            p.precio = Number(hit.precio_unitario);
+            p.antes = hit.precio_antes ?? null;
+            p.descuentoPct = Number(hit.descuento_pct || 0);
+          }
+
+          if (cambioStock || cambioActivo || cambioPrecio) {
+            clavesModificadas.add(String(p.id));
+          }
+        }
+
+        if (clavesModificadas.size > 0) {
+          actualizarTarjetasVisiblesStock(clavesModificadas);
+          // Actualiza referencias de stock en el buscador en vivo sin interrumpir el texto ni cerrar el desplegable
+          setDatosBusqueda(prev => ({
+            ...prev,
+            productos: [...PRODUCTOS]
+          }));
+
+          // Actualiza ficha de producto si está abierta para uno de los artículos modificados (sin mover scroll)
+          if (
+            !esVistaExterna &&
+            !$('#vista-producto')?.hidden &&
+            productoFichaActivoRef.current &&
+            clavesModificadas.has(String(productoFichaActivoRef.current))
+          ) {
+            const prodFicha = PRODUCTOS.find(x => String(x.id) === String(productoFichaActivoRef.current));
+            if (prodFicha) {
+              pintarFicha(prodFicha, { preservarEstado: true });
+            }
+          }
+
+          // Refresca carrito y resumen de checkout si contienen alguno de los productos afectados
+          const afectaCarrito = Object.keys(pedido).some(k => clavesModificadas.has(String(k)));
+          if (afectaCarrito) {
+            pintarCarrito();
+            if ($('#pago')?.open) {
+              pintarResumen();
+            }
+          }
+        }
+
+        if (emitirEvento && listaStock.length > 0) {
+          notificarStockActualizado(listaStock);
+        }
+
+        return { ok: true, productos: listaStock };
+      } catch (_) {
+        return { ok: false, productos: [] };
+      } finally {
+        stockEnVueloRef.current = false;
+      }
+    }
+
+    /** Contexto activo del modal ligero de sustitución de un producto agotado en el carrito. */
+    let contextoSustitucion = null;
+
+    /**
+     * Cierra el modal de sustitución del carrito (`<dialog id="sustituir-modal">`) preservando
+     * los datos del formulario de entrega si se abrió desde `Finalizar compra`.
+     */
+    function cerrarModalSustituirCarrito() {
+      const modalSust = $('#sustituir-modal');
+      contextoSustitucion = null;
+      if (modalSust?.open) modalSust.close();
+      if (!carritoAbierto() && !$('#pago')?.open && !$('#cuenta')?.open) {
+        document.body.style.overflow = '';
+      }
+    }
+
+    /**
+     * Abre el modal de sustitución explícita para reemplazar un producto agotado directamente en el
+     * carrito (sin cerrar ni perder los datos de `Finalizar compra` si se invoca desde el resumen).
+     * Calcula hasta 3 alternativas disponibles en `O(n)` usando `calcularRecomendacionesSimilares`.
+     *
+     * @param {string} idAgotado - Clave `p.id` del producto sin stock en `pedido`.
+     * @param {{ desdeCheckout?: boolean }} [opciones]
+     */
+    function abrirModalSustituirCarrito(idAgotado, { desdeCheckout = false } = {}) {
+      const prodAgotado = PRODUCTOS.find(x => String(x.id) === String(idAgotado));
+      const modalSust = $('#sustituir-modal');
+      if (!prodAgotado || !modalSust) return;
+
+      const excluidos = new Set();
+      Object.keys(pedido).forEach(k => {
+        const pr = PRODUCTOS.find(x => String(x.id) === String(k));
+        excluidos.add(String(k).trim().toLowerCase());
+        if (pr?.nombre) excluidos.add(String(pr.nombre).trim().toLowerCase());
+      });
+
+      const sugerencias = calcularRecomendacionesSimilares(
+        PRODUCTOS,
+        prodAgotado,
+        prodAgotado.nombre,
+        excluidos,
+        Number(prodAgotado.precio || 0)
+      );
+
+      contextoSustitucion = {
+        idAgotado: String(prodAgotado.id),
+        cantidadPrevia: Math.max(1, Number(pedido[prodAgotado.id] || 1)),
+        desdeCheckout
+      };
+
+      const subEl = $('#sust-sub');
+      if (subEl) {
+        subEl.textContent = `Reemplaza "${prodAgotado.nombre}" por una opción disponible con existencia real hoy:`;
+      }
+
+      const listaEl = $('#sust-lista');
+      if (listaEl) {
+        if (sugerencias.length === 0) {
+          listaEl.innerHTML = `<p class="sust-vacio">Por ahora no encontramos alternativas disponibles similares. Puedes quitar este artículo de tu carrito para continuar.</p>`;
+        } else {
+          listaEl.innerHTML = sugerencias.map(s => {
+            const stockS = Math.max(1, Number(s.stock || 1));
+            const estSust = obtenerEstadoStock(stockS);
+            const cantSug = Math.min(contextoSustitucion.cantidadPrevia, s.tope || 20, stockS);
+            const badgeDisp = estSust.esBajo
+              ? `<span class="sust-card__disp sust-card__disp--bajo"><i class="stock-bajo-dot" aria-hidden="true"></i>${escapar(estSust.etiquetaCorta)}</span>`
+              : `<span class="sust-card__disp">Disponible</span>`;
+            return `
+            <article class="sust-card">
+              <div class="sust-card__foto">
+                <img src="${escapar(imgDe(s))}" alt="${escapar(s.nombre)}" loading="lazy" onerror="this.src='/img/ICONO.png'">
+              </div>
+              <div class="sust-card__info">
+                <div class="sust-card__top">
+                  <b class="sust-card__precio">${dinero(s.precio)}</b>
+                  ${badgeDisp}
+                </div>
+                <p class="sust-card__nom">${escapar(s.nombre)}</p>
+                <p class="sust-card__uni">${escapar(s.unidad || 'Pieza')}${s.marca ? ` · ${escapar(s.marca)}` : ''}</p>
+                <button
+                  type="button"
+                  class="btn btn--primario btn--sm sust-card__btn"
+                  data-elegir-sustituto="${s.id}"
+                  data-sust-cant="${cantSug}"
+                >
+                  Sustituir (${cantSug} ${cantSug === 1 ? 'pza' : 'pzas'})
+                </button>
+              </div>
+            </article>`;
+          }).join('');
+        }
+      }
+
+      if (!modalSust.open) {
+        modalSust.showModal();
+        document.body.style.overflow = 'hidden';
+      }
+    }
+
     /**
      * Reconstruye el `Set` de códigos/nombres favoritos en memoria a partir de `localStorage`
      * y actualiza el badge del encabezado (con rebote visual cuando fue acción directa del usuario).
@@ -1446,13 +1809,19 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     function tarjeta(p){
       const off = pctOff(p);
       const cinco = p.precio * (1 - CONFIG.descuentoPorProducto);
-      const agotado = p.stock !== undefined && p.stock <= 0;
+      const agotado = p.activoWeb === false || (p.stock !== undefined && p.stock <= 0);
+      const estStock = obtenerEstadoStock(agotado ? 0 : p.stock);
       const soloCotizar = p.es_transaccional === false;
       const fav = esProductoFavorito(p);
 
       const sello = agotado ? `<span class="prod__badge prod__badge--agotado">Agotado</span>`
                   : off ? `<span class="prod__badge prod__badge--off"><svg class="prod__badge-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg><span>Rebaja</span></span>`
                   : p.etiqueta==='nuevo' ? `<span class="prod__badge prod__badge--nuevo">Nuevo</span>` : '';
+
+      // Micro-píldora ámbar dentro del área de imagen (esquina inferior izquierda) para NO alterar la altura de la tarjeta
+      const pillStockBajo = estStock.esBajo && !agotado
+        ? `<span class="prod__stock-bajo"><i class="stock-bajo-dot" aria-hidden="true"></i><span>${escapar(estStock.etiquetaCorta)}</span></span>`
+        : '';
 
       const botonAccion = agotado
         ? `<button type="button" class="btn btn--fantasma btn--bloque btn--sm" disabled>Agotado</button>`
@@ -1461,7 +1830,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         : `<button type="button" class="btn btn--secundario btn--bloque btn--sm btn-add prod__add" data-add="${p.id}">${capasBotonAgregar('Agregar')}</button>`;
 
       return `
-      <article class="prod${agotado ? ' prod--agotado' : ''}" style="--c:${colorCat(p.cat)}">
+      <article class="prod${agotado ? ' prod--agotado' : ''}" data-prod-card="${p.id}" style="--c:${colorCat(p.cat)}">
         ${sello}
         <button
           type="button"
@@ -1475,6 +1844,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         </button>
         <button class="prod__foto" data-ficha="${p.id}" aria-label="Ver ${escapar(p.nombre)}">
           <img src="${escapar(imgDe(p))}" alt="${escapar(p.nombre)}" loading="lazy" width="180" height="180" onerror="this.src='/img/ICONO.png'">
+          ${pillStockBajo}
         </button>
         <div class="prod__cuerpo">
           <p class="prod__cat">${nombreCat(p.cat)}${p.marca ? ` · ${escapar(p.marca)}` : ''}</p>
@@ -2196,7 +2566,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       const off = pctOff(p);
       const conDesc = p.precio * CONFIG.piezasParaDescuento * (1-CONFIG.descuentoPorProducto);
-      const agotado = p.stock !== undefined && p.stock <= 0;
+      const agotado = p.activoWeb === false || (p.stock !== undefined && p.stock <= 0);
+      const estStockFicha = obtenerEstadoStock(agotado ? 0 : p.stock);
       const soloCotizar = p.es_transaccional === false;
       const descripcionFinal = p.desc && p.desc.trim()
         ? p.desc
@@ -2260,7 +2631,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <h1 class="ficha__nom">${escapar(p.nombre)}</h1>
             ${p.antes?`<p class="ficha__antes">${dinero(p.antes)}</p>`:''}
             <p class="ficha__precio"><span>${dinero(p.precio)}</span>${off?`<span class="ficha__off">${off}% OFF</span>`:''}</p>
-            <p class="ficha__unidad">Presentación: <b>${escapar(p.unidad)}</b></p>
+            <div class="ficha__unidad-fila">
+              <p class="ficha__unidad">Presentación: <b>${escapar(p.unidad)}</b></p>
+              ${estStockFicha.esBajo && !agotado
+                ? `<span class="ficha__stock-bajo"><i class="stock-bajo-dot" aria-hidden="true"></i><span>${escapar(estStockFicha.etiquetaLarga)}</span></span>`
+                : ''}
+            </div>
             <p class="ficha__envio">
               <span class="ficha__envio-ico" aria-hidden="true">${svgCamionFicha}</span>
               <span>Envío a domicilio en Puebla por ${dinero(CONFIG.costoEnvio)} · recoge gratis en sucursal</span>
@@ -2314,10 +2690,24 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         const fill = $('#f-prog-fill');
         if (fill) fill.style.width = `${pct}%`;
       };
+      const limiteFicha = Math.max(
+        1,
+        Math.min(p.tope || 20, p.stock !== undefined ? Math.max(1, Number(p.stock)) : 99)
+      );
+      if (cantidadFicha > limiteFicha) cantidadFicha = limiteFicha;
       nota();
 
       $('#f-menos').addEventListener('click', ()=>{ if(cantidadFicha>1) cantidadFicha--; nota(); });
-      $('#f-mas').addEventListener('click',   ()=>{ if(cantidadFicha < (p.tope || 20)) cantidadFicha++; nota(); });
+      $('#f-mas').addEventListener('click',   ()=>{
+        if (agotado) return;
+        const maxActual = Math.max(1, Math.min(p.tope || 20, p.stock !== undefined ? Number(p.stock) : 99));
+        if (cantidadFicha < maxActual) {
+          cantidadFicha++;
+          nota();
+        } else if (p.stock !== undefined && Number(p.stock) < (p.tope || 20)) {
+          avisar(`Solo quedan ${p.stock} ${Number(p.stock) === 1 ? 'pieza disponible' : 'piezas disponibles'}`, '⚠️');
+        }
+      });
 
       const btnAdd = $('#f-add');
       if (btnAdd) {
@@ -2599,13 +2989,31 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     function agregar(id, cant=1, callado=false, origen='catalogo'){
       const p = PRODUCTOS.find(x=>String(x.id)===String(id));
       if(!p) return false;
-      const maxTope = p.tope || 20;
-      if ((pedido[id] || 0) + cant > maxTope) {
-        avisar(`Máximo ${maxTope} piezas por pedido de este artículo`, '⚠️');
+      const stockDisp = p.stock !== undefined ? Math.max(0, Number(p.stock)) : Infinity;
+      if (stockDisp <= 0) {
+        avisar(`"${p.nombre}" está agotado por el momento`, '⚠️');
         return false;
       }
+      const maxTope = p.tope || 20;
+      const limiteReal = Math.min(maxTope, stockDisp);
+      if ((pedido[id] || 0) + cant > limiteReal) {
+        if (stockDisp < maxTope) {
+          avisar(
+            `Solo quedan ${stockDisp} ${stockDisp === 1 ? 'pieza disponible' : 'piezas disponibles'} de este producto`,
+            '⚠️'
+          );
+        } else {
+          avisar(`Máximo ${maxTope} piezas por pedido de este artículo`, '⚠️');
+        }
+        return false;
+      }
+      const yaEstaba = Boolean(pedido[id]);
       pedido[id] = (pedido[id]||0) + cant;
-      guardarPedido(); pintarCarrito();
+      guardarPedido();
+      pintarCarrito({
+        idModificado: String(id),
+        tipoAccion: yaEstaba ? (origen === 'ajuste_carrito' ? 'sumar' : 'sumar-existente') : 'nuevo'
+      });
       if(!callado) avisar(`${p.nombre} agregado`, '🛒');
 
       if (origen !== 'ajuste_carrito') {
@@ -2628,59 +3036,512 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     const svgTrashItem = `<svg class="item__x-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 11v6M14 11v6" stroke-width="1.9" stroke-linecap="round"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     const svgCheckItem = `<svg class="item__hint-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const svgAlertaStock = `<svg class="stock-alerta__ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="12" y1="9" x2="12" y2="13" stroke-width="2" stroke-linecap="round"/><line x1="12" y1="17" x2="12.01" y2="17" stroke-width="2.4" stroke-linecap="round"/></svg>`;
     const timersEliminarItem = new Set();
+    const timersAnimCarrito = new Set();
+    const timersClasePorNodo = new WeakMap();
+    const estadoValorReel = new WeakMap();
+    let carritoInicializado = false;
 
     /**
-     * Re-renderiza el cajón lateral del carrito, sus barras de progreso hacia el -5% por línea,
-     * los totales del encabezado y la barra inferior fija para móvil (`#movil`).
+     * Cancela el temporizador de limpieza de una animación vertical tipo tarjeta en curso sobre un nodo.
+     *
+     * @param {HTMLElement|null} el - Nodo DOM cuyo reel de valor se desea cancelar.
      */
-    function pintarCarrito(){
-      const { piezas, subtotal, descuento, total, lineas, hayDescuento } = totales();
-      $('#carrito-lista').innerHTML = lineas.map(({p,cant,bruto,aplica,neto,faltan})=>{
-        const pctMeta = Math.min(100, Math.round((cant / CONFIG.piezasParaDescuento) * 100));
-        return `
-        <li class="item" data-item-id="${p.id}">
+    function cancelarValorReel(el) {
+      if (!el) return;
+      const st = estadoValorReel.get(el);
+      if (st?.timer) {
+        clearTimeout(st.timer);
+        timersAnimCarrito.delete(st.timer);
+        st.timer = null;
+      }
+    }
+
+    /**
+     * Actualiza un precio, total o contador de piezas usando una animación vertical direccional
+     * tipo tarjeta 100% CSS GPU (`transform` + `opacity`) con máscara `overflow: hidden`:
+     * - Si `valorNum > previo`: el valor anterior sube y se desvanece (`0 -> -90%`) mientras el nuevo entra desde abajo (`90% -> 0`).
+     * - Si `valorNum < previo`: invierte la dirección (`0 -> 90%` saliente, `-90% -> 0` entrante).
+     * - Sin animación en el primer render, sin cambio real, al abrir el drawer en seco o con `prefers-reduced-motion`.
+     * - Ante clics rápidos consecutivos cancela el temporizador previo y reemplaza el contenido sin encimar montos.
+     *
+     * @param {HTMLElement|null} el - Elemento DOM destino.
+     * @param {number} valorNum - Valor numérico exacto para determinar la dirección (sube o baja).
+     * @param {string} textoNuevo - Cadena ya formateada a mostrar (ej. `$1,558.00` o `88 piezas`).
+     * @param {{ animar?: boolean, alinear?: 'end'|'center' }} [opciones]
+     */
+    function actualizarValorDeslizante(el, valorNum, textoNuevo, { animar = false, alinear = 'end' } = {}) {
+      if (!el) return;
+      const num = Number.isFinite(Number(valorNum)) ? Number(valorNum) : 0;
+      const previo = estadoValorReel.get(el);
+
+      if (
+        !previo ||
+        !animar ||
+        quieto() ||
+        textoNuevo === previo.texto ||
+        Math.abs(num - previo.valor) < 0.005
+      ) {
+        cancelarValorReel(el);
+        estadoValorReel.set(el, { valor: num, texto: textoNuevo, timer: null });
+        if (el.textContent !== textoNuevo || el.childElementCount > 0) {
+          el.textContent = textoNuevo;
+        }
+        return;
+      }
+
+      cancelarValorReel(el);
+
+      const sube = num > previo.valor;
+      const dirClase = sube ? 'valor-reel--sube' : 'valor-reel--baja';
+      const alinClase = alinear === 'center' ? ' valor-reel--centro' : '';
+      const textoPrevio = previo.texto;
+
+      el.innerHTML = `<span class="valor-reel ${dirClase}${alinClase}"><span class="valor-reel__out" aria-hidden="true">${escapar(textoPrevio)}</span><span class="valor-reel__in">${escapar(textoNuevo)}</span></span>`;
+
+      const timer = setTimeout(() => {
+        timersAnimCarrito.delete(timer);
+        const stActual = estadoValorReel.get(el);
+        if (stActual && stActual.timer === timer) {
+          stActual.timer = null;
+          el.textContent = stActual.texto;
+        }
+      }, 225);
+
+      timersAnimCarrito.add(timer);
+      estadoValorReel.set(el, { valor: num, texto: textoNuevo, timer });
+    }
+
+    /**
+     * Aplica una clase CSS de animación temporal de forma 100% interrumpible sobre un nodo DOM,
+     * cancelando cualquier temporizador previo asociado a esa misma clase en el nodo.
+     *
+     * @param {HTMLElement|null} el - Elemento DOM destino.
+     * @param {string} clase - Nombre de la clase CSS animada.
+     * @param {number} duracionMs - Tiempo en milisegundos tras el cual se retira la clase.
+     */
+    function dispararClaseAnimCarrito(el, clase, duracionMs) {
+      if (!el || quieto()) return;
+      let mapaClases = timersClasePorNodo.get(el);
+      if (!mapaClases) {
+        mapaClases = new Map();
+        timersClasePorNodo.set(el, mapaClases);
+      }
+      const previo = mapaClases.get(clase);
+      if (previo) {
+        clearTimeout(previo);
+        timersAnimCarrito.delete(previo);
+      }
+      el.classList.remove(clase);
+      void el.offsetWidth;
+      el.classList.add(clase);
+      const t = setTimeout(() => {
+        timersAnimCarrito.delete(t);
+        mapaClases.delete(clase);
+        el.classList.remove(clase);
+      }, duracionMs);
+      mapaClases.set(clase, t);
+      timersAnimCarrito.add(t);
+    }
+
+    /**
+     * Construye el nodo `<li>` inicial de una línea del carrito con estructura estable para
+     * permitir actualizaciones dirigidas in-place sin destruir el DOM ni perder el scroll.
+     *
+     * @param {Object} linea - Línea calculada por `totales()`.
+     * @param {{ prob: Object|null, estLinea: Object, ratioMeta: number }} estadoLinea - Estado de stock y meta -5%.
+     * @returns {HTMLLIElement} Nodo `<li>` listo para insertarse en `#carrito-lista`.
+     */
+    function crearNodoItemCarrito(linea, { prob, estLinea, ratioMeta }) {
+      const { p, cant, bruto, aplica, neto, faltan } = linea;
+      const esAgotado = prob?.tipo === 'agotado';
+      const esInsuf = prob?.tipo === 'insuficiente';
+      const tpl = document.createElement('template');
+      tpl.innerHTML = `
+        <li class="item${esAgotado ? ' item--agotado' : esInsuf ? ' item--insuficiente' : ''}" data-item-id="${p.id}">
           <div class="item__foto"><img src="${escapar(imgDe(p))}" alt="" loading="lazy" onerror="this.src='/img/ICONO.png'"></div>
           <div class="item__info">
             <p class="item__n">${escapar(p.nombre)}</p>
-            <p class="item__u">${escapar(p.unidad)} · ${dinero(p.precio)} c/u</p>
-            <div class="item__ctrl">
+            <p class="item__u" data-item-u>${escapar(p.unidad)} · ${dinero(p.precio)} c/u</p>
+            <div class="item__stock-slot" data-stock-slot hidden></div>
+            <div class="item__ctrl" data-item-ctrl${esAgotado ? ' hidden' : ''}>
               <div class="item__q">
                 <button type="button" data-menos="${p.id}" aria-label="Quitar uno">−</button>
-                <span>${cant}</span>
-                <button type="button" data-mas="${p.id}" aria-label="Agregar uno">+</button>
+                <span class="item__q-num" data-item-cant>${cant}</span>
+                <button type="button" data-mas="${p.id}" aria-label="Agregar uno"${p.stock !== undefined && cant >= Number(p.stock) ? ' disabled' : ''}>+</button>
+              </div>
+              <span class="item__stock-bajo" data-item-bajo hidden></span>
+            </div>
+            <div class="item__desc-slot" data-desc-slot${esAgotado ? ' hidden' : ''}>
+              <span class="item__hint item__hint--on" data-badge-off${aplica ? '' : ' hidden'}>${svgCheckItem}<span>−5% aplicado</span></span>
+              <div class="item__prog" data-prog-box${aplica ? ' hidden' : ''}>
+                <p class="item__hint" data-prog-txt>Faltan ${faltan} para −5%</p>
+                <span class="item__prog-bar" aria-hidden="true"><i data-prog-fill style="transform:scaleX(${ratioMeta})"></i></span>
               </div>
             </div>
-            ${aplica
-              ? `<span class="item__hint item__hint--on">${svgCheckItem}<span>−5% aplicado</span></span>`
-              : `<div class="item__prog">
-                   <p class="item__hint">Faltan ${faltan} para −5%</p>
-                   <span class="item__prog-bar" aria-hidden="true"><i style="width:${pctMeta}%"></i></span>
-                 </div>`
-            }
           </div>
           <div class="item__der">
             <button type="button" class="item__x" data-borrar="${p.id}" aria-label="Eliminar ${escapar(p.nombre)}">${svgTrashItem}</button>
             <div class="item__precios">
-              ${aplica?`<span class="item__antes">${dinero(bruto)}</span>`:''}
-              <span class="item__p ${aplica?'item__p--off':''}">${dinero(aplica?neto:bruto)}</span>
+              <span class="item__antes${aplica && !esAgotado ? ' item__antes--visible' : ''}" data-precio-antes aria-hidden="${aplica && !esAgotado ? 'false' : 'true'}">${dinero(bruto)}</span>
+              <span class="item__p${aplica && !esAgotado ? ' item__p--off' : ''}" data-precio-neto>${dinero(aplica ? neto : bruto)}</span>
             </div>
           </div>
-        </li>`;
-      }).join('');
+        </li>`.trim();
+      const li = tpl.content.firstElementChild;
+      li.dataset.cantPrev = String(cant);
+      li.dataset.aplicaPrev = aplica ? '1' : '0';
+      li.dataset.stockSig = '';
+      // Inicializa referencia previa del valor deslizante sin animar la primera aparición
+      actualizarValorDeslizante($('[data-precio-neto]', li), aplica ? neto : bruto, dinero(aplica ? neto : bruto), { animar: false });
+      actualizarValorDeslizante($('[data-precio-antes]', li), bruto, dinero(bruto), { animar: false });
+      // Aplica pills iniciales de stock (agotado / insuficiente / bajo)
+      const pillBajo = $('[data-item-bajo]', li);
+      if (pillBajo && !esAgotado && !esInsuf && estLinea.esBajo) {
+        pillBajo.innerHTML = `<i class="stock-bajo-dot" aria-hidden="true"></i>${escapar(estLinea.etiquetaCarrito)}`;
+        pillBajo.hidden = false;
+      }
+      return li;
+    }
 
+    /**
+     * Evalúa todas las líneas actuales del carrito frente a las existencias vigentes en `PRODUCTOS`
+     * para clasificar artículos agotados (`stock <= 0`) o con stock insuficiente (`0 < stock < cant`).
+     *
+     * @returns {{ agotados: Array<Object>, insuficientes: Array<Object>, porId: Map<string, Object>, hayProblemas: boolean }}
+     */
+    function evaluarProblemasStockCarrito() {
+      const { lineas } = totales();
+      const agotados = [];
+      const insuficientes = [];
+      const porId = new Map();
+
+      for (const l of lineas) {
+        const { p, cant } = l;
+        const stockReal = p.stock !== undefined ? Math.max(0, Number(p.stock)) : Infinity;
+        const inactivo = p.activoWeb === false || p.es_transaccional === false;
+        if (inactivo || stockReal <= 0) {
+          const info = { tipo: 'agotado', p, cant, stock: 0 };
+          agotados.push(info);
+          porId.set(String(p.id), info);
+        } else if (cant > stockReal) {
+          const info = { tipo: 'insuficiente', p, cant, stock: stockReal };
+          insuficientes.push(info);
+          porId.set(String(p.id), info);
+        }
+      }
+
+      return {
+        agotados,
+        insuficientes,
+        porId,
+        hayProblemas: agotados.length > 0 || insuficientes.length > 0
+      };
+    }
+
+    /**
+     * Redacta un resumen breve y claro para banners y toasts cuando el carrito tiene
+     * artículos agotados o con existencias insuficientes.
+     *
+     * @param {{ agotados: Array<Object>, insuficientes: Array<Object> }} evalStock
+     * @returns {string} Mensaje conciso en español de México.
+     */
+    function redactarResumenStock(evalStock) {
+      const partes = [];
+      if (evalStock.agotados.length === 1) {
+        partes.push(`"${evalStock.agotados[0].p.nombre}" se agotó`);
+      } else if (evalStock.agotados.length > 1) {
+        partes.push(`${evalStock.agotados.length} productos se agotaron`);
+      }
+      if (evalStock.insuficientes.length === 1) {
+        const it = evalStock.insuficientes[0];
+        partes.push(`de "${it.p.nombre}" solo quedan ${it.stock}`);
+      } else if (evalStock.insuficientes.length > 1) {
+        partes.push(`${evalStock.insuficientes.length} productos exceden el stock disponible`);
+      }
+      return partes.length > 0
+        ? `Actualiza tu carrito para continuar: ${partes.join(' y ')}.`
+        : '';
+    }
+
+    /**
+     * Reconcilia de forma dirigida los nodos del drawer `Mi carrito` (`data-item-id`) sin reconstruir
+     * el `innerHTML` completo, preservando la posición de scroll y habilitando transiciones fluidas
+     * de barra `scaleX`, cambio a `−5% aplicado`, interpolación `requestAnimationFrame` de montos,
+     * micro-deslizamiento de cantidad y entrada/resalte de tarjetas.
+     *
+     * @param {{ idModificado?: string, tipoAccion?: 'nuevo'|'sumar'|'sumar-existente'|'restar'|'ajustar', silencioso?: boolean }} [meta={}]
+     */
+    function pintarCarrito(meta = {}){
+      const { piezas, subtotal, descuento, total, lineas, hayDescuento } = totales();
+      const evalStock = evaluarProblemasStockCarrito();
+      const animarTransicion = carritoInicializado && !meta.silencioso && !quieto();
+
+      const alertaCarrito = $('#carrito-alerta-stock');
+      if (alertaCarrito) {
+        if (evalStock.hayProblemas) {
+          alertaCarrito.innerHTML = `${svgAlertaStock}<span>${escapar(redactarResumenStock(evalStock))}</span>`;
+          alertaCarrito.hidden = false;
+        } else {
+          alertaCarrito.hidden = true;
+          alertaCarrito.innerHTML = '';
+        }
+      }
+
+      const listaEl = $('#carrito-lista');
+      if (listaEl) {
+        const mapaExistentes = new Map();
+        Array.from(listaEl.children).forEach(node => {
+          const idNodo = node.dataset?.itemId;
+          if (idNodo && node.dataset.eliminando !== '1') {
+            mapaExistentes.set(String(idNodo), node);
+          }
+        });
+
+        const idsActivos = new Set(lineas.map(l => String(l.p.id)));
+        // Retira nodos que ya no existen en `pedido` (p. ej. tras vaciar checkout o sustituir)
+        mapaExistentes.forEach((nodo, idNodo) => {
+          if (!idsActivos.has(idNodo)) {
+            cancelarValorReel($('[data-precio-neto]', nodo));
+            cancelarValorReel($('[data-precio-antes]', nodo));
+            nodo.remove();
+            mapaExistentes.delete(idNodo);
+          }
+        });
+
+        lineas.forEach((linea, idx) => {
+          const { p, cant, bruto, aplica, neto, faltan } = linea;
+          const idClave = String(p.id);
+          const ratioMeta = Math.min(1, cant / CONFIG.piezasParaDescuento);
+          const prob = evalStock.porId.get(idClave) || null;
+          const esAgotado = prob?.tipo === 'agotado';
+          const esInsuf = prob?.tipo === 'insuficiente';
+          const estLinea = obtenerEstadoStock(esAgotado ? 0 : p.stock, cant);
+
+          const stockSig = esAgotado
+            ? 'agotado'
+            : esInsuf
+            ? `insuf:${prob.stock}`
+            : '';
+
+          let li = mapaExistentes.get(idClave);
+          const esNuevoNodo = !li;
+
+          if (esNuevoNodo) {
+            li = crearNodoItemCarrito(linea, { prob, estLinea, ratioMeta });
+            listaEl.insertBefore(li, listaEl.children[idx] || null);
+            if (animarTransicion) {
+              dispararClaseAnimCarrito(li, 'item--entrando', 260);
+            }
+          } else {
+            // Reordena únicamente si cambió de índice para no interrumpir foco ni transiciones
+            if (listaEl.children[idx] !== li) {
+              listaEl.insertBefore(li, listaEl.children[idx] || null);
+            }
+          }
+
+          // 1. Clases de estado de stock y bloque inline de acciones (`Sustituir` / `Ajustar a X` / `Quitar`)
+          li.classList.toggle('item--agotado', esAgotado);
+          li.classList.toggle('item--insuficiente', esInsuf);
+
+          if (li.dataset.stockSig !== stockSig) {
+            li.dataset.stockSig = stockSig;
+            const slotStock = $('[data-stock-slot]', li);
+            if (slotStock) {
+              if (esAgotado) {
+                slotStock.innerHTML = `<div class="item__stock-aviso item__stock-aviso--agotado">
+                   <span class="item__stock-pill item__stock-pill--agotado">Agotado</span>
+                   <div class="item__stock-acts">
+                     <button type="button" class="item__act-btn item__act-btn--sust" data-sustituir-carrito="${p.id}">Sustituir</button>
+                     <button type="button" class="item__act-btn item__act-btn--quitar" data-borrar="${p.id}">Quitar</button>
+                   </div>
+                 </div>`;
+                slotStock.hidden = false;
+              } else if (esInsuf) {
+                slotStock.innerHTML = `<div class="item__stock-aviso item__stock-aviso--insuf">
+                   <span class="item__stock-pill item__stock-pill--insuf">Solo quedan ${prob.stock} ${prob.stock === 1 ? 'disponible' : 'disponibles'}</span>
+                   <div class="item__stock-acts">
+                     <button type="button" class="item__act-btn item__act-btn--ajustar" data-ajustar-stock="${p.id}" data-stock-max="${prob.stock}">Ajustar a ${prob.stock}</button>
+                     <button type="button" class="item__act-btn item__act-btn--quitar" data-borrar="${p.id}">Quitar</button>
+                   </div>
+                 </div>`;
+                slotStock.hidden = false;
+              } else {
+                slotStock.innerHTML = '';
+                slotStock.hidden = true;
+              }
+            }
+          }
+
+          // 2. Precio unitario en subtítulo (por si se revalidó precio en vivo)
+          const elUnidad = $('[data-item-u]', li);
+          const txtUnidad = `${p.unidad} · ${dinero(p.precio)} c/u`;
+          if (elUnidad && elUnidad.textContent !== txtUnidad) {
+            elUnidad.textContent = txtUnidad;
+          }
+
+          // 3. Controles `- cantidad +` y micro-píldora ámbar de stock bajo
+          const ctrlEl = $('[data-item-ctrl]', li);
+          if (ctrlEl) ctrlEl.hidden = esAgotado;
+          const descSlot = $('[data-desc-slot]', li);
+          if (descSlot) descSlot.hidden = esAgotado;
+
+          const btnMas = $('[data-mas]', li);
+          if (btnMas) {
+            btnMas.disabled = p.stock !== undefined && cant >= Number(p.stock);
+          }
+
+          const pillBajo = $('[data-item-bajo]', li);
+          if (pillBajo) {
+            if (!esAgotado && !esInsuf && estLinea.esBajo) {
+              const htmlBajo = `<i class="stock-bajo-dot" aria-hidden="true"></i>${escapar(estLinea.etiquetaCarrito)}`;
+              if (pillBajo.innerHTML !== htmlBajo) pillBajo.innerHTML = htmlBajo;
+              pillBajo.hidden = false;
+            } else {
+              pillBajo.hidden = true;
+            }
+          }
+
+          // 4. Actualización dirigida en nodos existentes (sin recrear el `<li>`)
+          const cantPrev = Number(li.dataset.cantPrev || cant);
+          const aplicaPrev = li.dataset.aplicaPrev === '1';
+          const precioActualMostrar = aplica ? neto : bruto;
+
+          if (!esNuevoNodo) {
+            const elCant = $('[data-item-cant]', li);
+            if (elCant && cant !== cantPrev) {
+              elCant.textContent = String(cant);
+              if (animarTransicion) {
+                elCant.classList.remove('item__q-num--up', 'item__q-num--down');
+                dispararClaseAnimCarrito(
+                  elCant,
+                  cant > cantPrev ? 'item__q-num--up' : 'item__q-num--down',
+                  170
+                );
+              }
+            }
+
+            const badgeOff = $('[data-badge-off]', li);
+            const progBox = $('[data-prog-box]', li);
+            const progTxt = $('[data-prog-txt]', li);
+            const progFill = $('[data-prog-fill]', li);
+
+            if (progTxt) {
+              progTxt.textContent = `Faltan ${faltan} para −5%`;
+            }
+
+            if (aplica && !aplicaPrev) {
+              // Alcanzó 5 piezas: transiciona de la barra a la pastilla `✓ −5% aplicado` con micro-pulso único
+              if (progFill) progFill.style.transform = 'scaleX(1)';
+              if (progBox) progBox.hidden = true;
+              if (badgeOff) {
+                badgeOff.hidden = false;
+                if (animarTransicion) {
+                  dispararClaseAnimCarrito(badgeOff, 'item__hint--entrando', 320);
+                }
+              }
+            } else if (!aplica && aplicaPrev) {
+              // Bajó de 5 a 4: regresa suavemente la barra desde 100% hacia el ratio real (80%)
+              if (badgeOff) badgeOff.hidden = true;
+              if (progBox) {
+                progBox.hidden = false;
+                if (animarTransicion) {
+                  dispararClaseAnimCarrito(progBox, 'item__prog--entrando', 240);
+                }
+              }
+              if (progFill) {
+                if (animarTransicion) {
+                  progFill.style.transition = 'none';
+                  progFill.style.transform = 'scaleX(1)';
+                  void progFill.offsetWidth;
+                  progFill.style.transition = '';
+                  requestAnimationFrame(() => {
+                    if (!signal.aborted) progFill.style.transform = `scaleX(${ratioMeta})`;
+                  });
+                } else {
+                  progFill.style.transform = `scaleX(${ratioMeta})`;
+                }
+              }
+            } else if (!aplica && progFill) {
+              // Avance o retroceso continuo 1 <-> 2 <-> 3 <-> 4 vía transform: scaleX(...)
+              progFill.style.transform = `scaleX(${ratioMeta})`;
+            }
+
+            // Precios del producto: deslizamiento vertical direccional tipo tarjeta + color verde suave
+            const elPrecioNeto = $('[data-precio-neto]', li);
+            const elPrecioAntes = $('[data-precio-antes]', li);
+            if (elPrecioNeto) {
+              elPrecioNeto.classList.toggle('item__p--off', aplica && !esAgotado);
+              actualizarValorDeslizante(elPrecioNeto, precioActualMostrar, dinero(precioActualMostrar), {
+                animar: animarTransicion,
+                alinear: 'end'
+              });
+            }
+            if (elPrecioAntes) {
+              const mostrarAntes = aplica && !esAgotado;
+              elPrecioAntes.classList.toggle('item__antes--visible', mostrarAntes);
+              elPrecioAntes.setAttribute('aria-hidden', mostrarAntes ? 'false' : 'true');
+              actualizarValorDeslizante(elPrecioAntes, bruto, dinero(bruto), {
+                animar: animarTransicion && mostrarAntes && aplicaPrev,
+                alinear: 'end'
+              });
+            }
+
+            // Resalte breve y sutil cuando se agregó una pieza desde catálogo/ficha a un producto que ya estaba
+            if (
+              animarTransicion &&
+              meta.tipoAccion === 'sumar-existente' &&
+              String(meta.idModificado) === idClave
+            ) {
+              dispararClaseAnimCarrito(li, 'item--pulso', 380);
+            }
+          }
+
+          li.dataset.cantPrev = String(cant);
+          li.dataset.aplicaPrev = aplica ? '1' : '0';
+        });
+      }
+
+      // Badge superior `XX piezas` con deslizamiento vertical direccional
       const badgePiezas = $('#carrito-piezas-badge');
       if (badgePiezas) {
         badgePiezas.hidden = piezas === 0;
-        badgePiezas.textContent = `${piezas} ${piezas === 1 ? 'pieza' : 'piezas'}`;
+        const txtPiezas = `${piezas} ${piezas === 1 ? 'pieza' : 'piezas'}`;
+        actualizarValorDeslizante(badgePiezas, piezas, txtPiezas, {
+          animar: animarTransicion && piezas > 0,
+          alinear: 'center'
+        });
       }
 
-      $('#carrito-vacio').hidden = piezas>0;
-      $('#c-sub').textContent   = dinero(subtotal);
-      $('#c-off').textContent   = '−'+dinero(descuento);
-      $('#fila-off').hidden     = !hayDescuento;
-      $('#c-total').textContent = dinero(total);
-      $('#pagar').disabled      = piezas===0;
+      // Pie del carrito: `Productos`, fila desplegable `Descuento 5%` y `Total` con deslizamiento vertical
+      $('#carrito-vacio').hidden = piezas > 0;
+      const elSub = $('#c-sub');
+      const elOff = $('#c-off');
+      const filaOff = $('#fila-off');
+      const elTotal = $('#c-total');
+
+      actualizarValorDeslizante(elSub, subtotal, dinero(subtotal), {
+        animar: animarTransicion,
+        alinear: 'end'
+      });
+      actualizarValorDeslizante(elOff, descuento, '−' + dinero(descuento), {
+        animar: animarTransicion && hayDescuento,
+        alinear: 'end'
+      });
+      if (filaOff) {
+        filaOff.hidden = false;
+        filaOff.classList.toggle('fila--off-oculta', !hayDescuento);
+        filaOff.setAttribute('aria-hidden', hayDescuento ? 'false' : 'true');
+      }
+      actualizarValorDeslizante(elTotal, total, dinero(total), {
+        animar: animarTransicion,
+        alinear: 'end'
+      });
+
+      if ($('#pagar')?.dataset.validando !== '1') {
+        $('#pagar').disabled = piezas === 0;
+      }
 
       $('#cart-n').textContent = piezas;
       $('#cart-total-head').textContent = dinero(total);
@@ -2691,6 +3552,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       movil.hidden = piezas===0;
       movil.classList.toggle('on', piezas>0);
       document.body.classList.toggle('con-pedido', piezas>0);
+
+      carritoInicializado = true;
 
       guardarPedido();
     }
@@ -2709,6 +3572,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       abrirVelo();
       document.body.style.overflow = 'hidden';
       $('#carrito-cerrar')?.focus({ preventScroll: true });
+      // Revalida existencias en vivo al abrir el drawer sin bloquear la animación
+      const idsEnCarrito = Object.keys(pedido);
+      if (idsEnCarrito.length > 0) {
+        sincronizarStockEnVivo(idsEnCarrito, { forzar: true });
+      }
     };
     const cerrarCarrito = () => {
       const c = $('#carrito');
@@ -2731,7 +3599,85 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       setTimeout(irArriba, 60);
     }, { signal });
     $('#velo').addEventListener('click', ()=>{ cerrarCarrito(); cerrarFiltros(); }, { signal });
-    $('#pagar').addEventListener('click', ()=>{ cerrarCarrito(); abrirPago(); }, { signal });
+    $('#pagar').addEventListener('click', async ()=>{
+      const btnPagar = $('#pagar');
+      const idsCarrito = Object.keys(pedido);
+      if (idsCarrito.length === 0 || btnPagar?.dataset.validando === '1') return;
+
+      const htmlPrevio = btnPagar.innerHTML;
+      btnPagar.dataset.validando = '1';
+      btnPagar.disabled = true;
+      btnPagar.innerHTML = `<span class="giro" aria-hidden="true"></span><span>Validando existencias…</span>`;
+
+      try {
+        await sincronizarStockEnVivo(idsCarrito, { forzar: true });
+        pintarCarrito();
+        const evalStock = evaluarProblemasStockCarrito();
+        if (evalStock.hayProblemas) {
+          const cuerpoCarrito = $('#carrito .carrito__cuerpo');
+          if (cuerpoCarrito) cuerpoCarrito.scrollTo({ top: 0, behavior: quieto() ? 'auto' : 'smooth' });
+          notificarAlertaStockUnica(redactarResumenStock(evalStock));
+          return;
+        }
+        cerrarCarrito();
+        abrirPago();
+      } finally {
+        btnPagar.dataset.validando = '';
+        btnPagar.innerHTML = htmlPrevio;
+        btnPagar.disabled = totales().piezas === 0;
+      }
+    }, { signal });
+
+    const modalSustituirEl = $('#sustituir-modal');
+    if (modalSustituirEl) {
+      modalSustituirEl.addEventListener('click', e => {
+        if (e.target === modalSustituirEl || e.target.closest('[data-cerrar-sustituir]')) {
+          cerrarModalSustituirCarrito();
+          return;
+        }
+        const btnElegir = e.target.closest('[data-elegir-sustituto]');
+        if (btnElegir && contextoSustitucion) {
+          const idSust = String(btnElegir.dataset.elegirSustituto || '');
+          const sustProd = PRODUCTOS.find(x => String(x.id) === idSust);
+          if (!sustProd || (sustProd.stock !== undefined && Number(sustProd.stock) <= 0)) {
+            notificarAlertaStockUnica('Ese producto ya se agotó. Elige otra alternativa.');
+            return;
+          }
+          const cantNueva = Math.max(
+            1,
+            Math.min(
+              Number(btnElegir.dataset.sustCant || 1),
+              sustProd.tope || 20,
+              sustProd.stock !== undefined ? Number(sustProd.stock) : 99
+            )
+          );
+          delete pedido[contextoSustitucion.idAgotado];
+          pedido[idSust] = cantNueva;
+          const veniaDeCheckout = contextoSustitucion.desdeCheckout;
+          guardarPedido();
+          pintarCarrito();
+          if (veniaDeCheckout || $('#pago')?.open) {
+            pintarResumen();
+            const avisoMet = $('#pago-metodo .cuenta__aviso');
+            if (avisoMet && !evaluarProblemasStockCarrito().hayProblemas) {
+              avisoMet.hidden = true;
+            }
+          }
+          cerrarModalSustituirCarrito();
+          notificarTienda({
+            titulo: 'Producto sustituido',
+            mensaje: `${sustProd.nombre} (${cantNueva} ${cantNueva === 1 ? 'pza' : 'pzas'})`,
+            tipo: 'exito',
+            icono: 'carrito',
+            duracion: 3200
+          });
+        }
+      }, { signal });
+      modalSustituirEl.addEventListener('cancel', e => {
+        e.preventDefault();
+        cerrarModalSustituirCarrito();
+      }, { signal });
+    }
 
     document.addEventListener('keydown', e=>{
       if(e.key!=='Escape') return;
@@ -2851,14 +3797,23 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
         if (filaEl.dataset.eliminando === '1') return;
         filaEl.dataset.eliminando = '1';
+        cancelarValorReel($('[data-precio-neto]', filaEl));
+        cancelarValorReel($('[data-precio-antes]', filaEl));
+        // Fija la altura medida para colapsar suavemente hacia 0 sin provocar saltos en el resto de la lista
+        const altoActual = filaEl.getBoundingClientRect().height;
+        filaEl.style.height = `${altoActual}px`;
+        filaEl.style.overflow = 'hidden';
+        void filaEl.offsetHeight;
         filaEl.classList.add('item--saliendo');
+        filaEl.style.height = '0px';
         const t = setTimeout(() => {
           timersEliminarItem.delete(t);
           if (signal.aborted) return;
+          filaEl.remove();
           delete pedido[id];
           guardarPedido();
           pintarCarrito();
-        }, 165);
+        }, 210);
         timersEliminarItem.add(t);
       };
       const n = e.target.closest('[data-menos]');
@@ -2870,11 +3825,59 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
         pedido[id]--;
         guardarPedido();
-        pintarCarrito();
+        pintarCarrito({ idModificado: String(id), tipoAccion: 'restar' });
         return;
       }
+      const btnAjustarStock = e.target.closest('[data-ajustar-stock]');
+      if (btnAjustarStock) {
+        const idAj = String(btnAjustarStock.dataset.ajustarStock || '');
+        const maxAj = Math.max(1, Number(btnAjustarStock.dataset.stockMax || 1));
+        if (idAj && pedido[idAj]) {
+          pedido[idAj] = maxAj;
+          guardarPedido();
+          pintarCarrito();
+          if ($('#pago')?.open) {
+            pintarResumen();
+            const avisoMet = $('#pago-metodo .cuenta__aviso');
+            if (avisoMet && !evaluarProblemasStockCarrito().hayProblemas) {
+              avisoMet.hidden = true;
+            }
+          }
+          notificarTienda({
+            titulo: 'Cantidad ajustada al stock disponible',
+            mensaje: `Ahora llevas ${maxAj} ${maxAj === 1 ? 'pieza' : 'piezas'}`,
+            tipo: 'exito',
+            icono: 'check',
+            duracion: 2800
+          });
+        }
+        return;
+      }
+
+      const btnSustituir = e.target.closest('[data-sustituir-carrito]');
+      if (btnSustituir) {
+        const idSust = String(btnSustituir.dataset.sustituirCarrito || '');
+        if (idSust) {
+          abrirModalSustituirCarrito(idSust, {
+            desdeCheckout: Boolean(btnSustituir.closest('#pago'))
+          });
+        }
+        return;
+      }
+
       const x = e.target.closest('[data-borrar]');
       if(x){
+        if (x.closest('#pago')) {
+          delete pedido[x.dataset.borrar];
+          guardarPedido();
+          pintarCarrito();
+          pintarResumen();
+          const avisoMet = $('#pago-metodo .cuenta__aviso');
+          if (avisoMet && !evaluarProblemasStockCarrito().hayProblemas) {
+            avisoMet.hidden = true;
+          }
+          return;
+        }
         eliminarItemConAnim(x.dataset.borrar, x.closest('.item'));
         return;
       }
@@ -4744,51 +5747,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     });
 
     /**
-     * Determina el turno operativo de surtido según la regla de corte de Dulcerías Candy:
-     * **16:30:00 hrs** en zona horaria oficial de Puebla (`America/Mexico_City`).
-     * Antes de las 16:30 -> `'mismo_dia'`; a partir de las 16:30 -> `'siguiente_dia'`.
-     *
-     * @returns {'mismo_dia'|'siguiente_dia'} Turno asignado al pedido.
-     */
-    function calcularTurnoSurtido() {
-      const partes = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'America/Mexico_City',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      }).formatToParts(new Date());
-      const hora = Number(partes.find(p => p.type === 'hour')?.value || 0);
-      const min  = Number(partes.find(p => p.type === 'minute')?.value || 0);
-      return (hora > 16 || (hora === 16 && min >= 30)) ? 'siguiente_dia' : 'mismo_dia';
-    }
-
-    /**
-     * Genera el folio comercial (`CND-YYYYMMDD-XXXX`) y el token QR (`QR-<folio>-XXXXXX`)
-     * utilizados para seguimiento y validación de entrega Click & Collect (`RN_05_02`).
-     *
-     * @returns {{ folio: string, codigo_qr: string }} Identificadores únicos del pedido.
-     */
-    function generarFolioYQR() {
-      const fecha = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'America/Mexico_City',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      }).format(new Date()).replace(/-/g, '');
-      const sufijo = Math.random().toString(36).substring(2, 6).toUpperCase();
-      const tokenQR = Math.random().toString(36).substring(2, 8).toUpperCase();
-      const folio = `CND-${fecha}-${sufijo}`;
-      return { folio, codigo_qr: `QR-${folio}-${tokenQR}` };
-    }
-
-    /**
-     * Persiste un pedido confirmado en Supabase (`tbl_pedidos` y `tbl_detalle_pedidos`),
-     * descuenta y audita el Saldo a Favor utilizado (`tbl_clientes` + `tbl_movimientos_saldo`),
-     * guarda la última dirección/sucursal del comprador y evalúa automáticamente si alcanzó
-     * las metas vigentes de **Candy Plus** (`tbl_config_clientes`).
-     *
-     * Por qué (seguridad de tarjeta): nunca se almacena el PAN completo ni el CVV; solo se
-     * guardan `tarjeta_marca` y los últimos 4 dígitos (`tarjeta_ultimos4`).
+     * Envía el pedido al servidor mediante `POST /api/checkout` (validación estricta de stock real,
+     * recálculo íntegro de precios, Candy Plus y `saldo_a_favor`). Si el servidor devuelve `409 Conflict`
+     * por productos agotados o con stock insuficiente, actualiza existencias locales y refresca el
+     * resumen del checkout sin perder los datos de entrega que el cliente ya llenó.
      *
      * @param {{ cliente: Object, metodo: string, resumen: Object, tarjeta?: Object }} params
      * @returns {Promise<{ folio: string, codigo_qr: string, turno_surtido: string, metodoFinal: string, marca: string|null, ultimos: string|null, subioAPlus: boolean }>}
@@ -4798,157 +5760,97 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         throw new Error('Debes iniciar sesión o crear tu cuenta para confirmar el pedido.');
       }
 
-      const { folio, codigo_qr } = generarFolioYQR();
-      const turno_surtido = calcularTurnoSurtido();
-      const cubiertoConSaldo = resumen.aPagar <= 0 && resumen.saldoAplicado > 0;
-      const metodoFinal = cubiertoConSaldo ? 'saldo_a_favor' : metodo;
-      const estadoPagoFinal = (cubiertoConSaldo || metodo === 'tarjeta') ? 'pagado' : 'pendiente';
-
-      const numLimpio = !cubiertoConSaldo && tarjeta ? soloDigitos(tarjeta.num) : '';
-      const marca = !cubiertoConSaldo && tarjeta ? marcaTarjeta(numLimpio) : null;
-      const ultimos = !cubiertoConSaldo && tarjeta ? numLimpio.slice(-4) : null;
-
-      const { data: pedidoCreado, error: errPedido } = await supabase
-        .from('tbl_pedidos')
-        .insert([{
-          folio,
-          codigo_qr,
-          id_cliente: usuario.id_cliente || null,
-          cliente_nombre: cliente.nombre,
-          cliente_correo: cliente.correo,
-          cliente_telefono: cliente.tel,
-          tipo_entrega: cliente.tipo,
-          sucursal_recoleccion: cliente.tipo === 'sucursal' ? cliente.sucursal : null,
-          direccion_calle: cliente.tipo === 'domicilio' ? cliente.calle : null,
-          direccion_colonia: cliente.tipo === 'domicilio' ? cliente.colonia : null,
-          direccion_cp: cliente.tipo === 'domicilio' ? cliente.cp : null,
-          direccion_referencias: cliente.tipo === 'domicilio' ? (cliente.ref || null) : null,
-          metodo_pago: metodoFinal,
-          estado_pago: estadoPagoFinal,
-          tarjeta_marca: marca,
-          tarjeta_ultimos4: ultimos,
-          subtotal: resumen.subtotal,
-          descuento_mayoreo: resumen.descuento,
-          descuento_plus: resumen.descuentoPlus || 0,
-          envio_gratis_plus: Boolean(resumen.aplicaEnvioGratisPlus),
-          saldo_aplicado: resumen.saldoAplicado || 0,
-          costo_envio: resumen.envio,
-          total: resumen.aPagar,
-          estado_pedido: 'recibido',
-          turno_surtido
-        }])
-        .select('id_pedido, folio, codigo_qr')
-        .single();
-
-      if (errPedido) {
-        throw new Error('No pudimos registrar tu pedido: ' + errPedido.message);
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess?.session?.access_token;
+      if (!token) {
+        throw new Error('Tu sesión expiró. Inicia sesión nuevamente para confirmar tu compra.');
       }
 
-      const filasDetalle = resumen.lineas.map(l => ({
-        id_pedido: pedidoCreado.id_pedido,
-        id_producto: l.p.id_db || null,
-        codigo_barras: String(l.p.id),
-        nombre_producto: l.p.nombre,
-        presentacion: l.p.unidad || 'Pieza',
-        cantidad: l.cant,
-        precio_unitario: l.p.precio,
-        aplica_descuento_5: l.aplica,
-        descuento_linea: l.ahorro,
-        subtotal_linea: l.neto,
-        lote_asignado: null
-      }));
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          cliente,
+          metodo,
+          usar_saldo: Boolean(resumen.usarSaldo),
+          tarjeta,
+          lineas: resumen.lineas.map(l => ({
+            id: String(l.p.id),
+            id_db: l.p.id_db || null,
+            codigo_barras: String(l.p.id),
+            nombre: l.p.nombre,
+            unidad: l.p.unidad || 'Pieza',
+            cant: l.cant,
+            precio: l.p.precio
+          }))
+        })
+      });
 
-      const { error: errDetalle } = await supabase
-        .from('tbl_detalle_pedidos')
-        .insert(filasDetalle);
+      const payload = await res.json().catch(() => ({}));
 
-      if (errDetalle) {
-        throw new Error('Tu pedido se creó pero hubo un problema guardando el detalle: ' + errDetalle.message);
-      }
-
-      let subioAPlus = false;
-
-      if (usuario.id_cliente) {
-        const saldoAnterior = Number(usuario.saldo_a_favor || 0);
-        const nuevoSaldo = resumen.saldoAplicado > 0
-          ? Number(Math.max(0, saldoAnterior - resumen.saldoAplicado).toFixed(2))
-          : saldoAnterior;
-
-        const updateCliente = { telefono: cliente.tel };
-        if (cliente.tipo === 'domicilio') {
-          updateCliente.direccion_calle = cliente.calle;
-          updateCliente.direccion_colonia = cliente.colonia;
-          updateCliente.direccion_cp = cliente.cp;
-          updateCliente.direccion_referencias = cliente.ref || null;
-        } else {
-          updateCliente.sucursal_preferida = cliente.sucursal;
-        }
-        if (resumen.saldoAplicado > 0) {
-          updateCliente.saldo_a_favor = nuevoSaldo;
-        }
-
-        if (!usuario.es_miembro_plus) {
-          const { data: historial } = await supabase
-            .from('tbl_pedidos')
-            .select('total, saldo_aplicado, estado_pedido')
-            .eq('id_cliente', usuario.id_cliente);
-
-          const validos = (historial || []).filter(p => {
-            const est = String(p.estado_pedido || '').toLowerCase();
-            return est !== 'cancelado' && est !== 'rechazado';
-          });
-          const totalCompras = validos.length;
-          const montoAcum = validos.reduce(
-            (acc, p) => acc + Number(p.total || 0) + Number(p.saldo_aplicado || 0),
-            0
+      if (res.status === 409) {
+        // Sincroniza de inmediato las existencias devueltas por el servidor en `PRODUCTOS`
+        const ajustes = [
+          ...(Array.isArray(payload.agotados) ? payload.agotados : []),
+          ...(Array.isArray(payload.insuficientes) ? payload.insuficientes : [])
+        ];
+        const clavesAfectadas = new Set();
+        for (const item of ajustes) {
+          const prod = PRODUCTOS.find(
+            x =>
+              String(x.id) === String(item.id) ||
+              String(x.id) === String(item.codigo_barras) ||
+              (item.id_producto && Number(x.id_db) === Number(item.id_producto))
           );
-
-          if (
-            totalCompras >= Number(configPlus.plus_min_pedidos || 10) &&
-            montoAcum >= Number(configPlus.plus_min_monto || 5000)
-          ) {
-            updateCliente.es_miembro_plus = true;
-            subioAPlus = true;
+          if (prod) {
+            prod.stock = Math.max(0, Number(item.stock_disponible ?? 0));
+            clavesAfectadas.add(String(prod.id));
           }
         }
+        actualizarTarjetasVisiblesStock(clavesAfectadas);
+        pintarCarrito();
+        pintarResumen();
+        if ($('#pago-resumen')) $('#pago-resumen').open = true;
+        notificarAlertaStockUnica(
+          payload.error || 'Algunos productos cambiaron de disponibilidad. Revísalos en el resumen.'
+        );
+        const err409 = new Error(
+          payload.error || 'Algunos productos de tu pedido ya no tienen suficiente stock.'
+        );
+        err409.codigo = 'STOCK_CONFLICTO';
+        throw err409;
+      }
 
-        await supabase
-          .from('tbl_clientes')
-          .update(updateCliente)
-          .eq('id_cliente', usuario.id_cliente);
+      if (!res.ok) {
+        throw new Error(payload?.error || 'No pudimos registrar tu pedido. Intenta de nuevo.');
+      }
 
-        if (resumen.saldoAplicado > 0) {
-          await supabase.from('tbl_movimientos_saldo').insert([{
-            id_cliente: usuario.id_cliente,
-            tipo: 'cargo',
-            motivo: 'uso_en_pedido',
-            descripcion: `Aplicado en pedido web ${folio}`,
-            monto: resumen.saldoAplicado,
-            saldo_anterior: saldoAnterior,
-            saldo_nuevo: nuevoSaldo,
-            folio_pedido: folio,
-            registrado_por: 'Cliente Web'
-          }]);
-        }
-
+      if (usuario.id_cliente) {
+        const nuevoSaldo =
+          typeof payload.nuevoSaldo === 'number'
+            ? payload.nuevoSaldo
+            : Number(usuario.saldo_a_favor || 0);
         usuario = {
           ...usuario,
           tel: cliente.tel,
           saldo_a_favor: nuevoSaldo,
-          es_miembro_plus: usuario.es_miembro_plus || subioAPlus
+          es_miembro_plus: usuario.es_miembro_plus || Boolean(payload.subioAPlus)
         };
         guardarJSON(LLAVE_SESION, usuario);
         pintarCuenta();
       }
 
       return {
-        folio: pedidoCreado.folio,
-        codigo_qr: pedidoCreado.codigo_qr,
-        turno_surtido,
-        metodoFinal,
-        marca,
-        ultimos,
-        subioAPlus
+        folio: payload.folio,
+        codigo_qr: payload.codigo_qr,
+        turno_surtido: payload.turno_surtido,
+        metodoFinal: payload.metodoFinal || metodo,
+        marca: payload.marca || null,
+        ultimos: payload.ultimos || null,
+        subioAPlus: Boolean(payload.subioAPlus)
       };
     }
 
@@ -5005,12 +5907,49 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     function pintarResumen(){
       const c = cuentas();
-      $('#pr-lista').innerHTML = c.lineas.map(({p, cant, bruto, aplica, neto}) => `
-        <li class="pr__item">
+      const evalStock = evaluarProblemasStockCarrito();
+
+      const alertaResumen = $('#pr-alerta-stock');
+      if (alertaResumen) {
+        if (evalStock.hayProblemas) {
+          alertaResumen.innerHTML = `${svgAlertaStock}<span>${escapar(redactarResumenStock(evalStock))}</span>`;
+          alertaResumen.hidden = false;
+        } else {
+          alertaResumen.hidden = true;
+          alertaResumen.innerHTML = '';
+        }
+      }
+
+      $('#pr-lista').innerHTML = c.lineas.map(({p, cant, bruto, aplica, neto}) => {
+        const prob = evalStock.porId.get(String(p.id)) || null;
+        const esAg = prob?.tipo === 'agotado';
+        const esIns = prob?.tipo === 'insuficiente';
+        const claseAlerta = esAg ? ' pr__item--agotado' : esIns ? ' pr__item--insuf' : '';
+        const bloqueAccion = esAg
+          ? `<div class="pr__stock-box">
+               <span class="item__stock-pill item__stock-pill--agotado">Agotado</span>
+               <div class="pr__stock-acts">
+                 <button type="button" class="item__act-btn item__act-btn--sust" data-sustituir-carrito="${p.id}">Sustituir</button>
+                 <button type="button" class="item__act-btn item__act-btn--quitar" data-borrar="${p.id}">Quitar</button>
+               </div>
+             </div>`
+          : esIns
+          ? `<div class="pr__stock-box">
+               <span class="item__stock-pill item__stock-pill--insuf">Solo quedan ${prob.stock}</span>
+               <div class="pr__stock-acts">
+                 <button type="button" class="item__act-btn item__act-btn--ajustar" data-ajustar-stock="${p.id}" data-stock-max="${prob.stock}">Ajustar a ${prob.stock}</button>
+                 <button type="button" class="item__act-btn item__act-btn--quitar" data-borrar="${p.id}">Quitar</button>
+               </div>
+             </div>`
+          : '';
+
+        return `
+        <li class="pr__item${claseAlerta}">
           <span class="pr__foto"><img src="${escapar(imgDe(p))}" alt="" loading="lazy" onerror="this.src='/img/ICONO.png'"><b>${cant}</b></span>
-          <span class="pr__n">${escapar(p.nombre)}<small>${escapar(p.unidad)}</small></span>
+          <span class="pr__n">${escapar(p.nombre)}<small>${escapar(p.unidad)}</small>${bloqueAccion}</span>
           <span class="pr__p">${dinero(aplica ? neto : bruto)}</span>
-        </li>`).join('');
+        </li>`;
+      }).join('');
       $('#pr-n').textContent         = `(${c.piezas} ${c.piezas === 1 ? 'pieza' : 'piezas'})`;
       $('#pr-sub').textContent       = dinero(c.subtotal);
       $('#pr-off').textContent       = '−' + dinero(c.descuento);
@@ -5042,6 +5981,9 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
 
       pintarBloqueSaldo(c);
+      if ($('#pago-btn')) {
+        $('#pago-btn').disabled = c.piezas === 0;
+      }
       pintarBotonPago();
     }
 
@@ -5506,27 +6448,54 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     $('#pago-metodo').addEventListener('submit', async e => {
       e.preventDefault();
       const f = e.currentTarget;
-      const c = cuentas();
-      const cubierto100 = c.aPagar <= 0 && c.saldoAplicado > 0;
+      const cInicial = cuentas();
+      if (cInicial.piezas === 0) {
+        const avisoVacio = $('.cuenta__aviso', f);
+        if (avisoVacio) {
+          avisoVacio.textContent = 'Tu carrito quedó vacío. Agrega productos antes de pagar.';
+          avisoVacio.hidden = false;
+        }
+        return;
+      }
+
+      const cubierto100 = cInicial.aPagar <= 0 && cInicial.saldoAplicado > 0;
       const metodo = cubierto100 ? 'saldo_a_favor' : metodoPago();
       const d = validar(f); if (!d) return;
 
-      const datos = {
-        cliente: entregaActual,
-        metodo,
-        resumen: c,
-        tarjeta: !cubierto100 && metodo === 'tarjeta'
-          ? { num: d.num, titular: d.titular, venc: d.venc, cvv: d.cvv }
-          : null
-      };
+      // Pre-validación fresca en servidor justo antes de enviar el pago (sin perder datos de entrega)
+      const r = await conEspera(f, async () => {
+        await sincronizarStockEnVivo(Object.keys(pedido), { forzar: true });
+        pintarResumen();
+        const evalPre = evaluarProblemasStockCarrito();
+        if (evalPre.hayProblemas) {
+          if ($('#pago-resumen')) $('#pago-resumen').open = true;
+          const msgStock = redactarResumenStock(evalPre);
+          notificarAlertaStockUnica(msgStock);
+          const errPre = new Error(msgStock);
+          errPre.codigo = 'STOCK_CONFLICTO';
+          throw errPre;
+        }
 
-      const r = await conEspera(f, () => enviarPedido(datos));
+        const cVigente = cuentas();
+        const datos = {
+          cliente: entregaActual,
+          metodo: cVigente.aPagar <= 0 && cVigente.saldoAplicado > 0 ? 'saldo_a_favor' : metodo,
+          resumen: cVigente,
+          tarjeta: !(cVigente.aPagar <= 0 && cVigente.saldoAplicado > 0) && metodo === 'tarjeta'
+            ? { num: d.num, titular: d.titular, venc: d.venc, cvv: d.cvv }
+            : null
+        };
+        return { pedidoRes: await enviarPedido(datos), resumenFinal: cVigente };
+      });
+
+      if (!r.ok) {
+        pintarBotonPago();
+        return;
+      }
 
       [tNum, tNom, tVen, tCvv].forEach(i => { i.value = ''; i.removeAttribute('aria-invalid'); });
       pintarTarjeta();
-      if (!r.ok){ pintarBotonPago(); return; }
-
-      terminar(r.valor, metodo, c);
+      terminar(r.valor.pedidoRes, r.valor.pedidoRes.metodoFinal || metodo, r.valor.resumenFinal);
     }, { signal });
 
     /**
@@ -5838,9 +6807,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       () => {
         if (document.visibilityState === 'visible') {
           programarIntervaloMensajes();
+          programarIntervaloStock();
           refrescarMensajesSilencioso();
+          sincronizarStockEnVivo();
         } else {
           detenerIntervaloMensajes();
+          detenerIntervaloStock();
         }
       },
       { signal }
@@ -5851,6 +6823,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       () => {
         if (document.visibilityState === 'visible') {
           refrescarMensajesSilencioso();
+          sincronizarStockEnVivo();
         }
       },
       { signal }
@@ -5860,12 +6833,19 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (typeof BroadcastChannel !== 'undefined') {
         canalSyncReabastecimiento = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
         canalSyncReabastecimiento.onmessage = (ev) => {
-          if (ev?.data?.tipo === 'reabastecimiento') {
+          const tipo = ev?.data?.tipo;
+          if (tipo === 'reabastecimiento') {
             refrescarMensajesSilencioso({ forzar: true });
+            sincronizarStockEnVivo(recolectarIdsStockRelevantes(), { forzar: true });
+          } else if (tipo === 'stock_actualizado') {
+            const idsPing = Array.isArray(ev?.data?.ids) ? ev.data.ids : [];
+            sincronizarStockEnVivo(recolectarIdsStockRelevantes(idsPing), { forzar: true });
           }
         };
       }
     } catch (_) {}
+
+    programarIntervaloStock();
 
     llenarSucursales();
     pintarTarjeta();
@@ -5877,7 +6857,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     pintarEstantes();
     pintarMarcas();
     cargarPedido();
-    pintarCarrito();
+    pintarCarrito({ silencioso: true });
     pintarCuenta();
 
     const qsInicial = new URLSearchParams(window.location.search);
@@ -6014,9 +6994,14 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       timersAgregarTarjeta.clear();
       timersEliminarItem.forEach(t => clearTimeout(t));
       timersEliminarItem.clear();
+      timersAnimCarrito.forEach(t => clearTimeout(t));
+      timersAnimCarrito.clear();
       detenerIntervaloMensajes();
+      detenerIntervaloStock();
       mensajesDiferidosPorPago = null;
+      contextoSustitucion = null;
       refrescoMensajesEnVueloRef.current = false;
+      stockEnVueloRef.current = false;
       try {
         canalSyncReabastecimiento?.close();
       } catch (_) {}
@@ -6349,7 +7334,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                           const optId = `sug-opt-prod-${idx}`;
                           const optIdx = resultadoSugerencias.opcionesTeclado.findIndex(o => o.id === optId);
                           const activo = optIdx >= 0 && sugIndiceActivo === optIdx;
-                          const agotado = p.stock !== undefined && p.stock <= 0;
+                          const agotado = p.activoWeb === false || (p.stock !== undefined && p.stock <= 0);
+                          const estSug = obtenerEstadoStock(agotado ? 0 : p.stock);
                           const tieneRebaja = !agotado && Boolean(p.antes && p.antes > p.precio);
                           const meta = [p.marca || resultadoSugerencias.obtenerNombreCat(p.cat), p.unidad]
                             .filter(Boolean)
@@ -6390,6 +7376,11 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                                 <span className="sug__p">{formatearPrecioBusqueda(p.precio)}</span>
                                 {agotado ? (
                                   <span className="sug__badge sug__badge--agotado">Agotado</span>
+                                ) : estSug.esBajo ? (
+                                  <span className="sug__badge sug__badge--bajo">
+                                    <i className="stock-bajo-dot" aria-hidden="true" />
+                                    {estSug.etiquetaCorta}
+                                  </span>
                                 ) : tieneRebaja ? (
                                   <span className="sug__badge sug__badge--off">Rebaja</span>
                                 ) : null}
@@ -7420,6 +8411,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           </button>
         </header>
         <div className="carrito__cuerpo">
+          <div className="carrito__alerta-stock" id="carrito-alerta-stock" role="alert" hidden></div>
           <ul className="carrito__lista" id="carrito-lista"></ul>
           <div className="carrito__vacio" id="carrito-vacio">
             <div className="carrito__vacio-ico" aria-hidden="true">
@@ -7436,7 +8428,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         </div>
         <footer className="carrito__pie">
           <div className="fila"><span>Productos</span><span id="c-sub">$0.00</span></div>
-          <div className="fila fila--off" id="fila-off" hidden><span>Descuento 5%</span><span id="c-off">−$0.00</span></div>
+          <div className="fila fila--off fila--off-oculta" id="fila-off" aria-hidden="true"><span>Descuento 5%</span><span id="c-off">−$0.00</span></div>
           <div className="fila fila--total"><span>Total</span><span id="c-total">$0.00</span></div>
           <p className="carrito__nota">Envío a domicilio o recoger gratis en sucursal: lo eliges en el siguiente paso.</p>
           <p className="carrito__cuenta" id="carrito-cuenta"></p>
@@ -7465,6 +8457,29 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       </a>
 
       <TiendaToastHost />
+
+      {/* ══════════ MODAL: SUSTITUIR PRODUCTO AGOTADO EN CARRITO / CHECKOUT ══════════ */}
+      <dialog className="sust-modal" id="sustituir-modal" aria-labelledby="sust-t">
+        <div className="sust-modal__caja">
+          <header className="sust-modal__head">
+            <div>
+              <span className="sust-modal__eyebrow">Opciones con stock hoy</span>
+              <h3 id="sust-t">Sustituir producto agotado</h3>
+              <p className="sust-modal__sub" id="sust-sub"></p>
+            </div>
+            <button type="button" className="carrito__cerrar" data-cerrar-sustituir aria-label="Cerrar sugerencias">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+                <line x1="6" y1="6" x2="18" y2="18" strokeWidth="2.1" strokeLinecap="round" />
+              </svg>
+            </button>
+          </header>
+          <div className="sust-modal__grid" id="sust-lista"></div>
+          <footer className="sust-modal__pie">
+            <button type="button" className="btn btn--fantasma" data-cerrar-sustituir>Cerrar</button>
+          </footer>
+        </div>
+      </dialog>
 
       {/* ══════════ MODAL: MI CUENTA (SUPABASE AUTH + tbl_clientes) ══════════ */}
       <dialog className="cuenta" id="cuenta" aria-labelledby="cuenta-t">
@@ -7951,6 +8966,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
             <div className="pago__grid">
               <details className="pago__resumen" id="pago-resumen">
                 <summary><span>Tu carrito <small id="pr-n"></small></span><b id="pr-total-sum"></b></summary>
+                <div className="pr__alerta-stock" id="pr-alerta-stock" role="alert" hidden></div>
                 <ul className="pr__lista" id="pr-lista"></ul>
                 <div className="pr__filas">
                   <div className="fila"><span>Productos</span><span id="pr-sub"></span></div>

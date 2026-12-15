@@ -62,176 +62,22 @@ import {
 } from '@/lib/ecommerce/listasCliente';
 import { CONFIG_PLUS_BASE, normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
 import {
+  CANAL_SYNC_REABASTECIMIENTO,
   EVENTO_MENSAJES_ACTUALIZADOS,
+  EVENTO_STOCK_ACTUALIZADO,
   notificarMensajesActualizados,
   notificarTienda
 } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  calcularRecomendacionesSimilares,
+  normalizarTextoSimilares
+} from '@/lib/ecommerce/similaresCatalogo';
+import { obtenerEstadoStock } from '@/lib/ecommerce/stockEstado';
 
 const WHATSAPP_TIENDA = '522214349590';
 const LLAVE_ENTREGA = 'candy_entrega_v1';
 const LLAVE_PINATA = 'candy_pinata_v2';
 const LLAVE_BOLSA = 'candy_aguinaldo_v1';
-
-/** Palabras vacías o de empaque excluidas al puntuar similitud por nombre en un catálogo de 500+ productos. */
-const STOPWORDS_DULCERIA = new Set([
-  'de', 'la', 'el', 'los', 'las', 'del', 'con', 'sin', 'para', 'por', 'una', 'uno', 'unos', 'unas',
-  'en', 'al', 'y', 'o', 'a', 'su', 'sus',
-  'gigante', 'mini', 'chico', 'chica', 'grande', 'mediano', 'mediana', 'extra',
-  'bolsa', 'caja', 'paquete', 'display', 'exhibidor', 'bote', 'frasco', 'tarro', 'tira',
-  'pieza', 'piezas', 'pza', 'pzas', 'gr', 'grs', 'kg', 'ml', 'lt',
-  'surtido', 'surtidos', 'surtida', 'surtidas', 'clasico', 'clasicos', 'clasica', 'clasicas',
-  'original', 'originales', 'tradicional', 'dulce', 'dulces', 'marca', 'tipo', 'sabor'
-]);
-
-/**
- * Normaliza un texto de producto para comparación rápida en `O(n)`:
- * minúsculas, sin acentos/diacríticos ni signos, y espacios colapsados.
- *
- * @param {string} [texto=''] - Cadena original del producto o marca.
- * @returns {string} Texto normalizado sin diacríticos.
- */
-function normalizarTextoSimilares(texto = '') {
-  return String(texto)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Extrae palabras clave significativas (`>= 3` caracteres, sin stopwords ni números puros)
- * del nombre de un dulce para priorizar coincidencias reales (p. ej. "mazapan" sobre "de la rosa").
- *
- * @param {string} [nombre=''] - Nombre del producto agotado.
- * @returns {string[]} Lista única de palabras clave normalizadas (conservando el orden de aparición).
- */
-function extraerPalabrasClave(nombre = '') {
-  const norm = normalizarTextoSimilares(nombre);
-  if (!norm) return [];
-  const vistas = new Set();
-  const resultado = [];
-  for (const token of norm.split(' ')) {
-    if (token.length < 3 || /^\d+$/.test(token) || STOPWORDS_DULCERIA.has(token)) continue;
-    // Normaliza plural simple en español para empatar "gomitas" <-> "gomita" o "mazapanes" <-> "mazapan"
-    const raiz = token.length > 4 && token.endsWith('es')
-      ? token.slice(0, -2)
-      : token.length > 3 && token.endsWith('s')
-      ? token.slice(0, -1)
-      : token;
-    if (!vistas.has(raiz)) {
-      vistas.add(raiz);
-      resultado.push(raiz);
-    }
-  }
-  return resultado;
-}
-
-/**
- * Selecciona hasta 3 sustitutos disponibles mediante un recorrido lineal rápido `O(n)`
- * (sin Levenshtein) optimizado para catálogos de 500+ productos (`RN_S08`).
- *
- * Prioridad de relevancia:
- * 1. Coincidencia de palabras clave significativas en el nombre normalizado (con bono al sustantivo principal).
- * 2. Misma marca + misma categoría.
- * 3. Misma categoría + menor diferencia de precio respecto al producto agotado.
- *
- * @param {Object[]} catalogo - Snapshot vigente de productos con stock (`catalogoStock`).
- * @param {Object|null} prodCatalogo - Registro en catálogo del producto agotado (si existe).
- * @param {string} nombreOriginal - Nombre del producto agotado.
- * @param {Set<string>} [excluidosSet] - Códigos/nombres ya presentes en la lista o pedido para evitar duplicados.
- * @param {number} [precioRef=0] - Precio de referencia si el agotado no existía en catálogo.
- * @returns {Object[]} Arreglo de hasta 3 productos sustitutos con `stock_web > 0`.
- */
-function calcularRecomendacionesSimilares(
-  catalogo,
-  prodCatalogo,
-  nombreOriginal,
-  excluidosSet = null,
-  precioRef = 0
-) {
-  if (!Array.isArray(catalogo) || catalogo.length === 0) return [];
-
-  const idExcluido = prodCatalogo?.id_producto ?? null;
-  const codExcluido = String(prodCatalogo?.codigo_barras || '').trim().toLowerCase();
-  const nomExcluidoNorm = normalizarTextoSimilares(nombreOriginal || prodCatalogo?.nombre_dulce || '');
-  const catObjetivo = prodCatalogo?.id_categoria ?? null;
-  const marcaObjetivo = normalizarTextoSimilares(prodCatalogo?.marca || '');
-  const precioBase = Number(prodCatalogo?.precio_unitario ?? precioRef ?? 0);
-  const palabrasClave = extraerPalabrasClave(nombreOriginal || prodCatalogo?.nombre_dulce || '');
-  const palabraPrincipal = palabrasClave[0] || '';
-
-  // Top-3 en un solo barrido O(n) sin ordenar todo el catálogo cuando escala a 500+ productos
-  const top3 = [];
-
-  for (let i = 0; i < catalogo.length; i += 1) {
-    const p = catalogo[i];
-    if (!p || p.disponible === false || Number(p.stock_web || 0) <= 0) continue;
-
-    if (idExcluido !== null && p.id_producto === idExcluido) continue;
-    const codCand = String(p.codigo_barras || '').trim().toLowerCase();
-    if (codExcluido && codCand === codExcluido) continue;
-
-    const nomCandNorm = normalizarTextoSimilares(p.nombre_dulce || '');
-    if (nomExcluidoNorm && nomCandNorm === nomExcluidoNorm) continue;
-
-    if (excluidosSet && ((codCand && excluidosSet.has(codCand)) || (nomCandNorm && excluidosSet.has(nomCandNorm)))) {
-      continue;
-    }
-
-    let score = 0;
-
-    // 1. Coincidencia de palabras clave significativas en el nombre
-    if (palabrasClave.length > 0 && nomCandNorm) {
-      let hits = 0;
-      for (let k = 0; k < palabrasClave.length; k += 1) {
-        if (nomCandNorm.includes(palabrasClave[k])) hits += 1;
-      }
-      if (hits > 0) {
-        score += hits * 1000;
-        if (palabraPrincipal && nomCandNorm.includes(palabraPrincipal)) {
-          score += 350;
-        }
-      }
-    }
-
-    // 2. Misma marca + misma categoría
-    const mismaCat = catObjetivo !== null && p.id_categoria === catObjetivo;
-    const marcaCand = normalizarTextoSimilares(p.marca || '');
-    const mismaMarca = Boolean(marcaObjetivo && marcaCand && marcaCand === marcaObjetivo);
-
-    if (mismaMarca && mismaCat) {
-      score += 460;
-    } else if (mismaMarca) {
-      score += 200;
-    }
-
-    // 3. Misma categoría + menor diferencia de precio
-    const diffPrecio = precioBase > 0 ? Math.abs(Number(p.precio_unitario || 0) - precioBase) : 0;
-    if (mismaCat) {
-      score += 240 + Math.max(0, 80 - Math.min(80, Math.round(diffPrecio / 4)));
-    } else if (precioBase > 0) {
-      score += Math.max(0, 25 - Math.min(25, Math.round(diffPrecio / 10)));
-    }
-
-    const entrada = { prod: p, score, diffPrecio };
-
-    // Inserción ordenada en buffer fijo de tamaño 3
-    if (top3.length < 3) {
-      top3.push(entrada);
-      top3.sort((a, b) => (b.score - a.score) || (a.diffPrecio - b.diffPrecio));
-    } else {
-      const ultimo = top3[2];
-      if (entrada.score > ultimo.score || (entrada.score === ultimo.score && entrada.diffPrecio < ultimo.diffPrecio)) {
-        top3[2] = entrada;
-        top3.sort((a, b) => (b.score - a.score) || (a.diffPrecio - b.diffPrecio));
-      }
-    }
-  }
-
-  return top3.map(item => item.prod);
-}
 
 const SUCURSALES = [
   { zona: 'Central de Abasto', lista: ['Corporativo Candy'] },
@@ -860,6 +706,160 @@ export default function MiCuentaPanel({
       window.removeEventListener('storage', sincronizar);
     };
   }, [cliente?.id_cliente]);
+
+  const stockListasEnVueloRef = useRef(false);
+  const ultimoSyncStockListasRef = useRef(0);
+  const listasClienteRef = useRef(listasCliente);
+
+  useEffect(() => {
+    listasClienteRef.current = listasCliente;
+  }, [listasCliente]);
+
+  /**
+   * Fusiona en sitio los registros actualizados provenientes de `GET /api/productos/stock`
+   * dentro de `catalogoStock` sin reiniciar el scroll ni perder el estado de Favoritos/Listas.
+   *
+   * @param {Array<Object>} [productosStock=[]] - Productos con `stock_web`, `disponible` y `precio_unitario`.
+   */
+  const aplicarActualizacionStock = useCallback((productosStock = []) => {
+    if (!Array.isArray(productosStock) || productosStock.length === 0) return;
+
+    const porId = new Map();
+    const porCod = new Map();
+    productosStock.forEach(p => {
+      if (p.id_producto != null) porId.set(Number(p.id_producto), p);
+      if (p.codigo_barras) porCod.set(String(p.codigo_barras).trim().toLowerCase(), p);
+    });
+
+    setCatalogoStock(prev => {
+      if (!Array.isArray(prev) || prev.length === 0) return prev;
+      let huboCambio = false;
+      const siguiente = prev.map(item => {
+        const hit =
+          porId.get(Number(item.id_producto)) ||
+          porCod.get(String(item.codigo_barras || '').trim().toLowerCase());
+        if (!hit) return item;
+
+        const nuevoStock = Math.max(0, Number(hit.stock_web || 0));
+        const nuevaDisp = Boolean(hit.disponible);
+        const nuevoPrecio = Number(hit.precio_unitario ?? item.precio_unitario ?? 0);
+
+        if (
+          Number(item.stock_web || 0) === nuevoStock &&
+          Boolean(item.disponible) === nuevaDisp &&
+          Number(item.precio_unitario || 0) === nuevoPrecio
+        ) {
+          return item;
+        }
+        huboCambio = true;
+        return {
+          ...item,
+          stock_web: nuevoStock,
+          disponible: nuevaDisp,
+          precio_unitario: nuevoPrecio,
+          imagen_url: hit.imagen_url || item.imagen_url
+        };
+      });
+      return huboCambio ? siguiente : prev;
+    });
+  }, []);
+
+  /**
+   * Revalida de forma ligera (`GET /api/productos/stock?ids=...`) únicamente las existencias de los
+   * productos presentes en Favoritos y Listas personalizadas del cliente para que el estado
+   * `Disponible` <-> `Agotado` ("Ver similares") se actualice sin refrescar (`F5`).
+   *
+   * @param {{ forzar?: boolean, idsExtra?: Array<string|number> }} [opciones]
+   * @returns {Promise<void>}
+   */
+  const revalidarStockListasEnVivo = useCallback(async ({ forzar = false, idsExtra = [] } = {}) => {
+    if (stockListasEnVueloRef.current) return;
+    const ahora = Date.now();
+    if (!forzar && ahora - ultimoSyncStockListasRef.current < 5000) return;
+
+    const idsSet = new Set();
+    (idsExtra || []).forEach(v => {
+      const s = String(v || '').trim();
+      if (s && idsSet.size < 100) idsSet.add(s);
+    });
+    (listasClienteRef.current || []).forEach(l => {
+      (l.items || []).forEach(it => {
+        if (idsSet.size >= 100) return;
+        const clave = String(it.codigo_barras || it.id_producto || '').trim();
+        if (clave) idsSet.add(clave);
+      });
+    });
+
+    if (idsSet.size === 0) return;
+
+    stockListasEnVueloRef.current = true;
+    ultimoSyncStockListasRef.current = ahora;
+
+    try {
+      const res = await fetch(
+        `/api/productos/stock?ids=${encodeURIComponent(Array.from(idsSet).join(','))}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) return;
+      const payload = await res.json().catch(() => ({}));
+      if (Array.isArray(payload.productos) && payload.productos.length > 0) {
+        aplicarActualizacionStock(payload.productos);
+      }
+    } catch (_) {
+      // Silencioso: no interrumpe la navegación en Mi cuenta
+    } finally {
+      stockListasEnVueloRef.current = false;
+    }
+  }, [aplicarActualizacionStock]);
+
+  // Al entrar a Favoritos/Listas o Volver a pedir, valida stock fresco de inmediato sin F5
+  useEffect(() => {
+    if (seccionActiva !== 'listas' && seccionActiva !== 'reordenar') return;
+    const timer = setTimeout(() => {
+      revalidarStockListasEnVivo({ forzar: true });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [seccionActiva, revalidarStockListasEnVivo]);
+
+  // Escucha existencias actualizadas desde TiendaCandy, cambio de visibilidad y pings de SIGE Candy
+  useEffect(() => {
+    const manejarEventoStock = (e) => {
+      const lista = e?.detail?.productos;
+      if (Array.isArray(lista) && lista.length > 0) {
+        aplicarActualizacionStock(lista);
+      }
+    };
+    const manejarVisibilidad = () => {
+      if (document.visibilityState === 'visible') {
+        revalidarStockListasEnVivo();
+      }
+    };
+
+    window.addEventListener(EVENTO_STOCK_ACTUALIZADO, manejarEventoStock);
+    document.addEventListener('visibilitychange', manejarVisibilidad);
+
+    let canal = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        canal = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
+        canal.onmessage = (ev) => {
+          const tipo = ev?.data?.tipo;
+          if (tipo === 'stock_actualizado' || tipo === 'reabastecimiento') {
+            const idsPing = Array.isArray(ev?.data?.ids) ? ev.data.ids : [];
+            revalidarStockListasEnVivo({ forzar: true, idsExtra: idsPing });
+          }
+        };
+      }
+    } catch (_) {}
+
+    return () => {
+      window.removeEventListener(EVENTO_STOCK_ACTUALIZADO, manejarEventoStock);
+      document.removeEventListener('visibilitychange', manejarVisibilidad);
+      try {
+        canal?.close();
+      } catch (_) {}
+    };
+  }, [aplicarActualizacionStock, revalidarStockListasEnVivo]);
 
   /* ─────────── REORDEN INTELIGENTE Y RECOMENDACIONES ANTE AGOTADOS ─────────── */
 
@@ -4328,16 +4328,29 @@ export default function MiCuentaPanel({
                                   <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
                                     {dineroMX(prod.precio)}
                                   </span>
-                                  <span
-                                    className="wmc-badge"
-                                    style={{
-                                      background: prod.disponible ? '#E8F7EF' : '#FDECE8',
-                                      color: prod.disponible ? '#007A3B' : '#C8320A',
-                                      fontSize: 10.5
-                                    }}
-                                  >
-                                    {prod.disponible ? 'Disponible' : 'Agotado'}
-                                  </span>
+                                  {(() => {
+                                    const estProd = obtenerEstadoStock(prod.disponible ? prod.stock : 0);
+                                    if (estProd.esBajo) {
+                                      return (
+                                        <span className="wmc-badge wmc-badge--stock-bajo">
+                                          <i className="stock-bajo-dot" aria-hidden="true" />
+                                          {estProd.etiquetaCorta}
+                                        </span>
+                                      );
+                                    }
+                                    return (
+                                      <span
+                                        className="wmc-badge"
+                                        style={{
+                                          background: prod.disponible ? '#E8F7EF' : '#FDECE8',
+                                          color: prod.disponible ? '#007A3B' : '#C8320A',
+                                          fontSize: 10.5
+                                        }}
+                                      >
+                                        {prod.disponible ? 'Disponible' : 'Agotado'}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
 
                                 <h3 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>
@@ -4596,6 +4609,9 @@ export default function MiCuentaPanel({
                           {listaSeleccionada.items.map(it => {
                             const enCat = buscarProductoEnCatalogo(it.codigo_barras, it.nombre_dulce);
                             const disponible = catalogoStock.length === 0 ? true : Boolean(enCat?.disponible);
+                            const estItemLista = obtenerEstadoStock(
+                              catalogoStock.length === 0 ? undefined : (disponible ? enCat?.stock_web : 0)
+                            );
                             const precioActual = enCat ? Number(enCat.precio_unitario || 0) : Number(it.precio_unitario || 0);
                             const imgActual = enCat?.imagen_url || it.imagen_url;
                             const clave = it.codigo_barras || it.nombre_dulce;
@@ -4625,16 +4641,23 @@ export default function MiCuentaPanel({
                                     <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
                                       {dineroMX(precioActual)}
                                     </span>
-                                    <span
-                                      className="wmc-badge"
-                                      style={{
-                                        background: disponible ? '#E8F7EF' : '#FDECE8',
-                                        color: disponible ? '#007A3B' : '#C8320A',
-                                        fontSize: 10.5
-                                      }}
-                                    >
-                                      {disponible ? 'Disponible' : 'Agotado'}
-                                    </span>
+                                    {estItemLista.esBajo ? (
+                                      <span className="wmc-badge wmc-badge--stock-bajo">
+                                        <i className="stock-bajo-dot" aria-hidden="true" />
+                                        {estItemLista.etiquetaCorta}
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className="wmc-badge"
+                                        style={{
+                                          background: disponible ? '#E8F7EF' : '#FDECE8',
+                                          color: disponible ? '#007A3B' : '#C8320A',
+                                          fontSize: 10.5
+                                        }}
+                                      >
+                                        {disponible ? 'Disponible' : 'Agotado'}
+                                      </span>
+                                    )}
                                   </div>
 
                                   <h4 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>
@@ -5661,7 +5684,18 @@ export default function MiCuentaPanel({
                                   <span style={{ fontSize: 17, fontWeight: 900, color: '#22182C' }}>
                                     {dineroMX(rec.precio_unitario)}
                                   </span>
-                                  <span className="wmc-reorden-badge-ok">Disponible</span>
+                                  {(() => {
+                                    const estRec = obtenerEstadoStock(rec.stock_web);
+                                    if (estRec.esBajo) {
+                                      return (
+                                        <span className="wmc-badge wmc-badge--stock-bajo">
+                                          <i className="stock-bajo-dot" aria-hidden="true" />
+                                          {estRec.etiquetaCorta}
+                                        </span>
+                                      );
+                                    }
+                                    return <span className="wmc-reorden-badge-ok">Disponible</span>;
+                                  })()}
                                 </div>
 
                                 <h4 style={{ margin: '0 0 4px', fontSize: 13.5, fontWeight: 800, color: '#22182C', lineHeight: 1.35 }}>

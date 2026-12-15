@@ -24,7 +24,10 @@ export const EVENTO_MENSAJES_ACTUALIZADOS = 'candy-mensajes-actualizados';
 /** Evento ligero emitido al cerrar sesión para vaciar la cola de toasts pendientes (ej. reabastecimiento). */
 export const EVENTO_LIMPIAR_TOASTS = 'candy-tienda-limpiar-toasts';
 
-/** Canal `BroadcastChannel` del mismo origen usado por SIGE Candy para avisar reabastecimientos en vivo sin WebSockets. */
+/** Evento ligero emitido cuando se reciben existencias actualizadas desde `/api/productos/stock` para sincronizar vistas sin `F5`. */
+export const EVENTO_STOCK_ACTUALIZADO = 'candy-stock-actualizado';
+
+/** Canal `BroadcastChannel` del mismo origen usado por SIGE Candy para avisar reabastecimientos y cambios de stock en vivo sin WebSockets. */
 export const CANAL_SYNC_REABASTECIMIENTO = 'candy_reabastecimiento_sync';
 
 /** Clave de `sessionStorage` usada para conservar un aviso durante cambios de ruta inmediatos. */
@@ -151,4 +154,38 @@ export function publicarPingReabastecimiento() {
     canal.postMessage({ tipo: 'reabastecimiento', ts: Date.now() });
     canal.close();
   } catch (_) {}
+}
+
+/**
+ * Emite un ping ligero por `BroadcastChannel` en el mismo origen ante **cualquier** cambio de
+ * existencias o disponibilidad web en SIGE Candy (reducción, agotado `0`, reactivación o entrada PEPS),
+ * permitiendo que las pestañas abiertas de la tienda revaliden `/api/productos/stock` al instante.
+ *
+ * @param {Array<string|number>} [idsAfectados=[]] - IDs o códigos de barras afectados (opcional).
+ * @returns {void}
+ */
+export function publicarPingStock(idsAfectados = []) {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const ids = (Array.isArray(idsAfectados) ? idsAfectados : [idsAfectados])
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    const canal = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
+    canal.postMessage({ tipo: 'stock_actualizado', ids, ts: Date.now() });
+    canal.close();
+  } catch (_) {}
+}
+
+/**
+ * Emite en `window` el mapa de existencias más reciente obtenido desde `GET /api/productos/stock`
+ * para mantener sincronizados en vivo `TiendaCandy` y `MiCuentaPanel` sin recargar ni mover scroll.
+ *
+ * @param {Array<Object>} [productos=[]] - Arreglo de registros mínimos devueltos por `/api/productos/stock`.
+ * @returns {void}
+ */
+export function notificarStockActualizado(productos = []) {
+  if (typeof window === 'undefined' || !Array.isArray(productos) || productos.length === 0) return;
+  window.dispatchEvent(
+    new CustomEvent(EVENTO_STOCK_ACTUALIZADO, { detail: { productos } })
+  );
 }
