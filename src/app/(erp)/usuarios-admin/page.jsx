@@ -24,8 +24,10 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 
@@ -87,8 +89,9 @@ const FORM_INICIAL = {
 
 /**
  * Pantalla de gestión RBAC de personal interno de SIGE Candy (exclusiva para `admin`).
- * Incluye KPIs de personal, filtros por búsqueda/rol/estatus, directorio con estado de
- * verificación de correo y modales de alta/edición y baja lógica/reactivación.
+ * Incluye KPIs de personal, barra de filtros `.erp-workbar`, directorio en tabla `.erp-tabla`
+ * con estado de activación por correo y 3 paneles laterales (drawers vía `createPortal`)
+ * para alta, edición y baja lógica/reactivación.
  *
  * @returns {JSX.Element} Interfaz administrativa de usuarios internos.
  */
@@ -101,22 +104,23 @@ export default function UsuariosAdminPage() {
   const [adminActualId, setAdminActualId] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [errorGeneral, setErrorGeneral] = useState('');
-  const [mensajeExito, setMensajeExito] = useState('');
 
   // Filtros
   const [busqueda, setBusqueda] = useState('');
   const [filtroRol, setFiltroRol] = useState('todos');
   const [filtroEstatus, setFiltroEstatus] = useState('todos');
 
-  // Modal de Alta / Edición
+  // Drawer de Alta / Edición
   const [modalAbierto, setModalAbierto] = useState(false);
+  const [cerrandoDrawerForm, setCerrandoDrawerForm] = useState(false);
   const [modoEdicion, setModoEdicion] = useState(false);
   const [form, setForm] = useState(FORM_INICIAL);
   const [guardando, setGuardando] = useState(false);
   const [errorForm, setErrorForm] = useState('');
 
-  // Modal de Baja / Reactivación
+  // Drawer de Baja / Reactivación
   const [usuarioBaja, setUsuarioBaja] = useState(null);
+  const [cerrandoDrawerEstatus, setCerrandoDrawerEstatus] = useState(false);
   const [motivoBaja, setMotivoBaja] = useState('');
   const [procesandoEstatus, setProcesandoEstatus] = useState(false);
   const [reenviandoId, setReenviandoId] = useState(null);
@@ -185,6 +189,7 @@ export default function UsuariosAdminPage() {
       setAdminActualId(data.admin_actual_id || null);
     } catch (err) {
       setErrorGeneral(err.message);
+      notificarError('Error al cargar usuarios', err.message);
     } finally {
       setCargando(false);
     }
@@ -205,7 +210,10 @@ export default function UsuariosAdminPage() {
       }
     }
 
-    cargarDatos();
+    const rafCarga = requestAnimationFrame(() => {
+      cargarDatos();
+    });
+    return () => cancelAnimationFrame(rafCarga);
   }, []);
 
   /* ─────────── OPCIONES DE SELECTORES, FILTRADO Y KPIs ─────────── */
@@ -309,10 +317,10 @@ export default function UsuariosAdminPage() {
     return { total, activos, pendientes, inactivos };
   }, [usuarios]);
 
-  /* ─────────── MANEJADORES DE MODALES Y OPERACIONES CRUD ─────────── */
+  /* ─────────── MANEJADORES DE DRAWERS Y OPERACIONES CRUD ─────────── */
 
   /**
-   * Abre el modal en modo creación reiniciando el formulario a sus valores predeterminados.
+   * Abre el drawer en modo creación reiniciando el formulario a sus valores predeterminados.
    *
    * @returns {void}
    */
@@ -320,11 +328,12 @@ export default function UsuariosAdminPage() {
     setModoEdicion(false);
     setForm(FORM_INICIAL);
     setErrorForm('');
+    setCerrandoDrawerForm(false);
     setModalAbierto(true);
   }
 
   /**
-   * Abre el modal en modo edición precargando los datos actuales del colaborador seleccionado.
+   * Abre el drawer en modo edición precargando los datos actuales del colaborador seleccionado.
    * Conserva `email_original` para alertar si el administrador cambia el correo electrónico.
    *
    * @param {object} u Registro del colaborador proveniente de `/api/admin/usuarios`.
@@ -342,8 +351,72 @@ export default function UsuariosAdminPage() {
       sucursal_asignada: u.sucursal_asignada || '',
     });
     setErrorForm('');
+    setCerrandoDrawerForm(false);
     setModalAbierto(true);
   }
+
+  /**
+   * Cierra el drawer de Alta/Edición respetando la transición CSS de salida (200 ms)
+   * y evitando cierres accidentales mientras se guarda en `/api/admin/usuarios`.
+   *
+   * @returns {void}
+   */
+  function cerrarDrawerForm() {
+    if (cerrandoDrawerForm || guardando) return;
+    setCerrandoDrawerForm(true);
+    setTimeout(() => {
+      setModalAbierto(false);
+      setCerrandoDrawerForm(false);
+    }, 200);
+  }
+
+  /**
+   * Abre el drawer de confirmación para baja lógica o reactivación del colaborador.
+   *
+   * @param {object} u Colaborador sobre el que se aplicará el cambio de estatus.
+   * @returns {void}
+   */
+  function abrirDrawerEstatus(u) {
+    setCerrandoDrawerEstatus(false);
+    setMotivoBaja('');
+    setUsuarioBaja(u);
+  }
+
+  /**
+   * Cierra el drawer de Baja/Reactivación respetando su transición de salida (200 ms).
+   *
+   * @returns {void}
+   */
+  function cerrarDrawerEstatus() {
+    if (cerrandoDrawerEstatus || procesandoEstatus) return;
+    setCerrandoDrawerEstatus(true);
+    setTimeout(() => {
+      setUsuarioBaja(null);
+      setCerrandoDrawerEstatus(false);
+    }, 200);
+  }
+
+  // Bloqueo de scroll del body y cierre por tecla Escape para ambos drawers portaleados
+  useEffect(() => {
+    if (modalAbierto || usuarioBaja) {
+      document.body.style.overflow = 'hidden';
+      const alEscape = e => {
+        if (e.key !== 'Escape') return;
+        if (usuarioBaja) {
+          cerrarDrawerEstatus();
+        } else if (modalAbierto) {
+          cerrarDrawerForm();
+        }
+      };
+      document.addEventListener('keydown', alEscape);
+      return () => {
+        document.body.style.overflow = '';
+        document.removeEventListener('keydown', alEscape);
+      };
+    }
+    document.body.style.overflow = '';
+    return undefined;
+  }, [modalAbierto, usuarioBaja]);
 
   /**
    * Actualiza el rol seleccionado en el modal y preasigna automáticamente `Sucursal 2 Norte`
@@ -377,7 +450,6 @@ export default function UsuariosAdminPage() {
   async function manejarSubmit(e) {
     e.preventDefault();
     setErrorForm('');
-    setMensajeExito('');
 
     if (!form.rol) {
       setErrorForm('Debes seleccionar un rol del sistema.');
@@ -426,15 +498,17 @@ export default function UsuariosAdminPage() {
       }
 
       setModalAbierto(false);
-      setMensajeExito(
+      notificarExito(
+        modoEdicion ? 'Usuario actualizado' : 'Usuario registrado',
         data.mensaje ||
           (modoEdicion
-            ? 'Usuario actualizado correctamente.'
-            : 'Invitación enviada correctamente.')
+            ? 'Los cambios del colaborador se guardaron correctamente.'
+            : 'Se envió el enlace de activación al correo capturado.')
       );
       await cargarDatos();
     } catch (err) {
       setErrorForm(err.message);
+      notificarError(modoEdicion ? 'No se pudo actualizar' : 'No se pudo registrar', err.message);
     } finally {
       setGuardando(false);
     }
@@ -453,7 +527,6 @@ export default function UsuariosAdminPage() {
 
     setProcesandoEstatus(true);
     setErrorGeneral('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -482,10 +555,13 @@ export default function UsuariosAdminPage() {
 
       setUsuarioBaja(null);
       setMotivoBaja('');
-      setMensajeExito(data.mensaje);
+      notificarExito(
+        nuevoActivo ? 'Usuario reactivado' : 'Usuario dado de baja',
+        data.mensaje
+      );
       await cargarDatos();
     } catch (err) {
-      setErrorGeneral(err.message);
+      notificarError('No se pudo actualizar el estatus', err.message);
     } finally {
       setProcesandoEstatus(false);
     }
@@ -501,7 +577,6 @@ export default function UsuariosAdminPage() {
   async function reenviarVerificacion(u) {
     setReenviandoId(u.id_usuario);
     setErrorGeneral('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -524,9 +599,9 @@ export default function UsuariosAdminPage() {
         throw new Error(data.error || 'No se pudo reenviar el correo.');
       }
 
-      setMensajeExito(data.mensaje);
+      notificarExito('Enlace reenviado', data.mensaje);
     } catch (err) {
-      setErrorGeneral(err.message);
+      notificarError('No se pudo reenviar el correo', err.message);
     } finally {
       setReenviandoId(null);
     }
@@ -567,496 +642,487 @@ export default function UsuariosAdminPage() {
     modoEdicion &&
     form.email.trim().toLowerCase() !== form.email_original.trim().toLowerCase();
 
+  const hayFiltrosActivos =
+    Boolean(busqueda.trim()) || filtroRol !== 'todos' || filtroEstatus !== 'todos';
+
+  /**
+   * Restablece únicamente los filtros visuales del directorio usando los setters existentes.
+   *
+   * @returns {void}
+   */
+  function limpiarFiltros() {
+    setBusqueda('');
+    setFiltroRol('todos');
+    setFiltroEstatus('todos');
+  }
+
+  /**
+   * Extrae hasta dos iniciales limpias del nombre completo para mostrar en el avatar corporativo.
+   *
+   * @param {string|null|undefined} nombre Nombre completo del colaborador.
+   * @returns {string} Iniciales en mayúsculas o `'?'` si no hay nombre.
+   */
+  function obtenerIniciales(nombre) {
+    const partes = String(nombre || '').trim().split(/\s+/).filter(Boolean);
+    if (partes.length === 0) return '?';
+    if (partes.length === 1) return partes[0].charAt(0).toUpperCase();
+    return `${partes[0].charAt(0)}${partes[1].charAt(0)}`.toUpperCase();
+  }
+
+  const etiquetaRolActivo =
+    ROLES_SIGE.find(r => r.value === filtroRol)?.label || filtroRol;
+  const etiquetaEstatusActivo =
+    opcionesFiltroEstatus.find(o => o.value === filtroEstatus)?.label || filtroEstatus;
+
   return (
     <div style={{ display: 'grid', gap: 18 }}>
-      {/* Encabezado */}
-      <div
-        className="erp-card"
-        style={{
-          margin: 0,
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 14,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            style={{
-              width: 42,
-              height: 42,
-              borderRadius: 10,
-              background: 'var(--uva)',
-              color: 'var(--amarillo)',
-              display: 'grid',
-              placeItems: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <ErpIcon name="shield" size={20} />
-          </div>
-          <div>
-            <h1 style={{ fontSize: 18, fontWeight: 700, color: 'var(--texto)', margin: 0 }}>
-              Usuarios de SIGE Candy (RBAC)
-            </h1>
-            <p style={{ fontSize: 12.5, color: 'var(--texto-2)', margin: '2px 0 0' }}>
-              Administra accesos del personal, valida correos por activación y gestiona altas o bajas de cuentas.
-            </p>
-          </div>
+      {/* Encabezado ejecutivo corporativo */}
+      <div className="erp-page-header erp-anim-1" style={{ alignItems: 'flex-end', gap: 12 }}>
+        <div>
+          <h1 className="erp-page-title">Usuarios y Accesos</h1>
+          <p className="erp-page-subtitle">
+            Administra las cuentas del personal, su activación por correo y permisos de acceso.
+          </p>
         </div>
 
-        <button onClick={abrirModalCrear} className="erp-btn erp-btn--primario">
-          <ErpIcon name="plus" size={16} />
+        <button
+          type="button"
+          onClick={abrirModalCrear}
+          className="erp-btn erp-btn--primario erp-btn--pill"
+        >
+          <ErpIcon name="plus" size={15} />
           <span>Registrar Usuario</span>
         </button>
       </div>
 
-      {/* Alertas */}
-      {mensajeExito && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: 10,
-            background: '#ECFDF5',
-            border: '1px solid #A7F3D0',
-            color: '#065F46',
-            fontSize: 13,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
-          <span>{mensajeExito}</span>
-          <button
-            type="button"
-            onClick={() => setMensajeExito('')}
-            style={{ background: 'none', border: 'none', color: '#065F46', fontWeight: 700, cursor: 'pointer' }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
+      {/* Alerta crítica solo si falla la carga inicial del directorio */}
       {errorGeneral && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: 10,
-            background: '#FDECE8',
-            border: '1px solid #F7C5B8',
-            color: '#C8320A',
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            fontWeight: 600,
-          }}
-        >
-          <ErpIcon name="alert" size={16} />
-          <span>{errorGeneral}</span>
+        <div className="erp-users-alert erp-users-alert--error" role="alert">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ErpIcon name="alert" size={16} />
+            <span>{errorGeneral}</span>
+          </div>
         </div>
       )}
 
-      {/* Tarjetas KPI */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14 }}>
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Total Personal
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--texto)', marginTop: 4 }}>
+      {/* 4 Tarjetas KPI homogéneas --erp-* (ceros siempre en gris neutro) */}
+      <div className="erp-user-kpi-grid erp-anim-2">
+        <div className="erp-user-kpi">
+          <span className="erp-user-kpi__label">Total de personal</span>
+          <div className={`erp-user-kpi__value ${metricas.total === 0 ? 'erp-user-kpi__value--neutro' : ''}`}>
             {metricas.total}
           </div>
         </div>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Cuentas Activas
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: '#047857', marginTop: 4 }}>
+        <div className="erp-user-kpi">
+          <span className="erp-user-kpi__label">Cuentas activas</span>
+          <div className={`erp-user-kpi__value ${metricas.activos > 0 ? 'erp-user-kpi__value--exito' : 'erp-user-kpi__value--neutro'}`}>
             {metricas.activos}
           </div>
         </div>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Pendientes de Verificar
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: '#B45309', marginTop: 4 }}>
+        <div className="erp-user-kpi">
+          <span className="erp-user-kpi__label">Pendientes por activar</span>
+          <div className={`erp-user-kpi__value ${metricas.pendientes > 0 ? 'erp-user-kpi__value--alerta' : 'erp-user-kpi__value--neutro'}`}>
             {metricas.pendientes}
           </div>
         </div>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Inactivos / Baja
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: '#C8320A', marginTop: 4 }}>
+        <div className="erp-user-kpi">
+          <span className="erp-user-kpi__label">Dados de baja</span>
+          <div className={`erp-user-kpi__value ${metricas.inactivos > 0 ? 'erp-user-kpi__value--peligro' : 'erp-user-kpi__value--neutro'}`}>
             {metricas.inactivos}
           </div>
         </div>
       </div>
 
-      {/* Directorio y filtros */}
-      <div className="erp-card" style={{ margin: 0 }}>
-        <div className="erp-card__header" style={{ flexWrap: 'wrap', gap: 12 }}>
-          <div className="erp-card__title">
-            <ErpIcon name="users" size={18} style={{ color: 'var(--marca)' }} />
-            <span>Personal Registrado ({usuariosFiltrados.length})</span>
+      {/* Barra moderna de búsqueda y filtros (.erp-workbar) */}
+      <div className="erp-workbar erp-anim-3" style={{ marginBottom: 0 }}>
+        <div className="erp-workbar__filters" style={{ justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, flexWrap: 'wrap', minWidth: 260 }}>
+            <div className="erp-workbar__search" style={{ maxWidth: 380 }}>
+              <input
+                type="text"
+                className="erp-input"
+                style={{ paddingRight: busqueda ? 34 : 14 }}
+                placeholder="Buscar por nombre, correo o teléfono..."
+                value={busqueda}
+                onChange={e => setBusqueda(e.target.value)}
+                aria-label="Buscar usuarios por nombre, correo o teléfono"
+              />
+              <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)', pointerEvents: 'none', display: 'inline-flex' }}>
+                <ErpIcon name="search" size={15} />
+              </span>
+              {busqueda && (
+                <button
+                  type="button"
+                  className="erp-workbar__search-clear"
+                  onClick={() => setBusqueda('')}
+                  aria-label="Limpiar búsqueda"
+                  title="Limpiar búsqueda"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
+            <div className="erp-workbar__select" style={{ width: 225 }}>
+              <ErpSelect
+                compact
+                value={filtroRol}
+                onChange={setFiltroRol}
+                options={opcionesFiltroRol}
+                placeholder="Todos los roles"
+                searchable={false}
+              />
+            </div>
+
+            <div className="erp-workbar__select" style={{ width: 215 }}>
+              <ErpSelect
+                compact
+                value={filtroEstatus}
+                onChange={setFiltroEstatus}
+                options={opcionesFiltroEstatus}
+                placeholder="Todos los estatus"
+                searchable={false}
+              />
+            </div>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-            <input
-              type="text"
-              className="erp-input"
-              style={{ width: 220, margin: 0 }}
-              placeholder="Buscar nombre, correo..."
-              value={busqueda}
-              onChange={e => setBusqueda(e.target.value)}
-            />
-            <ErpSelect
-              value={filtroRol}
-              onChange={setFiltroRol}
-              options={opcionesFiltroRol}
-              placeholder="Filtrar por rol..."
-              searchable={false}
-              style={{ width: 215 }}
-            />
-            <ErpSelect
-              value={filtroEstatus}
-              onChange={setFiltroEstatus}
-              options={opcionesFiltroEstatus}
-              placeholder="Estatus..."
-              searchable={false}
-              style={{ width: 205 }}
-            />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--erp-text-muted)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+              {usuariosFiltrados.length} {usuariosFiltrados.length === 1 ? 'registro' : 'registros'}
+            </span>
             <button
               type="button"
               onClick={cargarDatos}
-              className="erp-btn erp-btn--secundario"
+              disabled={cargando}
+              className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
             >
-              Actualizar
+              <ErpIcon name="refresh" size={14} className={cargando ? 'erp-spin' : ''} />
+              <span>Actualizar</span>
             </button>
           </div>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid var(--linea)', textAlign: 'left', color: 'var(--tenue)', fontSize: 11.5, textTransform: 'uppercase' }}>
-                <th style={{ padding: '12px 10px' }}>Usuario</th>
-                <th style={{ padding: '12px 10px' }}>Rol / Sucursal</th>
-                <th style={{ padding: '12px 10px' }}>Verificación Correo</th>
-                <th style={{ padding: '12px 10px' }}>Estatus</th>
-                <th style={{ padding: '12px 10px' }}>Alta</th>
-                <th style={{ padding: '12px 10px', textAlign: 'right' }}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cargando ? (
-                <tr>
-                  <td colSpan={6} style={{ padding: 36, textAlign: 'center', color: 'var(--tenue)' }}>
-                    Cargando usuarios de SIGE Candy...
-                  </td>
-                </tr>
-              ) : usuariosFiltrados.length === 0 ? (
-                <tr>
-                  <td colSpan={6} style={{ padding: 36, textAlign: 'center', color: 'var(--tenue)' }}>
-                    No se encontraron usuarios con los filtros actuales.
-                  </td>
-                </tr>
-              ) : (
-                usuariosFiltrados.map(u => {
-                  const rolInfo = obtenerInfoRol(u.rol);
-                  const esAdminActual = adminActualId && adminActualId === u.id_usuario;
-                  const requiereReenvio = u.activo && (!u.email_confirmado || Boolean(u.correo_pendiente));
-
-                  return (
-                    <tr
-                      key={u.id_usuario}
-                      style={{
-                        borderBottom: '1px solid var(--linea)',
-                        opacity: u.activo ? 1 : 0.65,
-                      }}
-                    >
-                      {/* Usuario */}
-                      <td style={{ padding: '12px 10px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <div
-                            style={{
-                              width: 34,
-                              height: 34,
-                              borderRadius: 8,
-                              background: u.activo ? 'var(--uva)' : '#94A3B8',
-                              color: u.activo ? 'var(--amarillo)' : '#fff',
-                              display: 'grid',
-                              placeItems: 'center',
-                              fontWeight: 700,
-                              fontSize: 12,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {u.nombre_completo?.charAt(0).toUpperCase() || '?'}
-                          </div>
-                          <div>
-                            <div style={{ fontWeight: 700, color: 'var(--texto)' }}>
-                              {u.nombre_completo}
-                              {esAdminActual && (
-                                <span style={{ marginLeft: 6, fontSize: 10.5, color: 'var(--marca)', fontWeight: 700 }}>
-                                  (Tú)
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--tenue)' }}>
-                              {u.email} · {u.telefono || 'Sin tel.'}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Rol y sucursal */}
-                      <td style={{ padding: '12px 10px' }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            padding: '3px 9px',
-                            borderRadius: 999,
-                            fontSize: 11.5,
-                            fontWeight: 700,
-                            background: rolInfo.bg,
-                            color: rolInfo.color,
-                          }}
-                        >
-                          {rolInfo.label}
-                        </span>
-                        <div style={{ fontSize: 11.5, color: 'var(--tenue)', marginTop: 4 }}>
-                          {u.sucursal_asignada || 'Corporativo / General'}
-                        </div>
-                      </td>
-
-                      {/* Verificación de correo */}
-                      <td style={{ padding: '12px 10px' }}>
-                        {!u.email_confirmado ? (
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 5,
-                              padding: '3px 9px',
-                              borderRadius: 999,
-                              fontSize: 11.5,
-                              fontWeight: 700,
-                              background: '#FEF3C7',
-                              color: '#92400E',
-                            }}
-                          >
-                            <ErpIcon name="clock" size={12} />
-                            Pendiente de activar
-                          </span>
-                        ) : u.correo_pendiente ? (
-                          <div>
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 5,
-                                padding: '3px 9px',
-                                borderRadius: 999,
-                                fontSize: 11.5,
-                                fontWeight: 700,
-                                background: '#DBEAFE',
-                                color: '#1E40AF',
-                              }}
-                            >
-                              <ErpIcon name="mail" size={12} />
-                              Cambio pendiente
-                            </span>
-                            <div style={{ fontSize: 11, color: '#1E40AF', marginTop: 3 }}>
-                              → {u.correo_pendiente}
-                            </div>
-                          </div>
-                        ) : (
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 5,
-                              padding: '3px 9px',
-                              borderRadius: 999,
-                              fontSize: 11.5,
-                              fontWeight: 700,
-                              background: '#E8F7EF',
-                              color: '#007A3B',
-                            }}
-                          >
-                            <ErpIcon name="check" size={12} />
-                            Verificado
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Estatus Activo / Inactivo */}
-                      <td style={{ padding: '12px 10px' }}>
-                        {u.activo ? (
-                          <span className="erp-badge erp-badge--verde">
-                            <span className="erp-badge__dot" />
-                            Activo
-                          </span>
-                        ) : (
-                          <div>
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                padding: '3px 9px',
-                                borderRadius: 999,
-                                fontSize: 11.5,
-                                fontWeight: 700,
-                                background: '#FDECE8',
-                                color: '#C8320A',
-                              }}
-                            >
-                              Inactivo / Baja
-                            </span>
-                            {u.motivo_baja && (
-                              <div style={{ fontSize: 11, color: 'var(--tenue)', marginTop: 3, maxWidth: 160 }}>
-                                {u.motivo_baja}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Fecha */}
-                      <td style={{ padding: '12px 10px', color: 'var(--tenue)' }}>
-                        {formatearFecha(u.fecha_registro)}
-                      </td>
-
-                      {/* Acciones */}
-                      <td style={{ padding: '12px 10px', textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                          {requiereReenvio && (
-                            <button
-                              type="button"
-                              disabled={reenviandoId === u.id_usuario}
-                              onClick={() => reenviarVerificacion(u)}
-                              className="erp-btn erp-btn--secundario"
-                              style={{ padding: '5px 10px', fontSize: 11.5 }}
-                              title="Reenviar enlace de verificación por correo"
-                            >
-                              <ErpIcon name="mail" size={13} />
-                              <span>{reenviandoId === u.id_usuario ? 'Enviando...' : 'Reenviar'}</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => abrirModalEditar(u)}
-                            className="erp-btn erp-btn--secundario"
-                            style={{ padding: '5px 10px', fontSize: 11.5 }}
-                          >
-                            Editar
-                          </button>
-
-                          {!esAdminActual && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setUsuarioBaja(u);
-                                setMotivoBaja('');
-                              }}
-                              className="erp-btn erp-btn--secundario"
-                              style={{
-                                padding: '5px 10px',
-                                fontSize: 11.5,
-                                color: u.activo ? '#C8320A' : '#007A3B',
-                                borderColor: u.activo ? '#F7C5B8' : '#A7F3D0',
-                              }}
-                            >
-                              {u.activo ? 'Dar de baja' : 'Reactivar'}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+        {hayFiltrosActivos && (
+          <div className="erp-workbar__active-strip">
+            <div className="erp-filter-chips">
+              {busqueda.trim() && (
+                <button
+                  type="button"
+                  className="erp-filter-chip"
+                  onClick={() => setBusqueda('')}
+                >
+                  <span>Búsqueda: &ldquo;{busqueda.trim()}&rdquo;</span>
+                  <span aria-hidden="true">×</span>
+                </button>
               )}
-            </tbody>
-          </table>
-        </div>
+              {filtroRol !== 'todos' && (
+                <button
+                  type="button"
+                  className="erp-filter-chip"
+                  onClick={() => setFiltroRol('todos')}
+                >
+                  <span>Rol: {etiquetaRolActivo}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+              {filtroEstatus !== 'todos' && (
+                <button
+                  type="button"
+                  className="erp-filter-chip"
+                  onClick={() => setFiltroEstatus('todos')}
+                >
+                  <span>Estatus: {etiquetaEstatusActivo}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={limpiarFiltros}
+              className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+            >
+              Limpiar filtros
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Modal: Registrar / Editar Usuario */}
-      {modalAbierto && (
+      {/* Directorio en tabla corporativa .erp-tabla */}
+      <div
+        key={`usuarios-tabla-${filtroRol}-${filtroEstatus}`}
+        className="erp-tabla-wrap erp-view-switch"
+      >
+        <table className="erp-tabla">
+          <thead>
+            <tr>
+              <th>Usuario</th>
+              <th>Rol y sucursal</th>
+              <th>Activación</th>
+              <th>Estatus</th>
+              <th>Alta</th>
+              <th style={{ textAlign: 'right' }}>Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cargando ? (
+              <tr>
+                <td colSpan={6} style={{ padding: 44, textAlign: 'center', color: 'var(--erp-text-muted)' }}>
+                  Cargando personal de SIGE Candy...
+                </td>
+              </tr>
+            ) : usuariosFiltrados.length === 0 ? (
+              <tr>
+                <td colSpan={6} style={{ padding: 44, textAlign: 'center', color: 'var(--erp-text-muted)' }}>
+                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 600, color: 'var(--erp-text)' }}>
+                      No se encontraron colaboradores con los filtros actuales.
+                    </span>
+                    {hayFiltrosActivos && (
+                      <button
+                        type="button"
+                        onClick={limpiarFiltros}
+                        className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                      >
+                        Limpiar filtros
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              usuariosFiltrados.map(u => {
+                const rolInfo = obtenerInfoRol(u.rol);
+                const esAdminActual = adminActualId && adminActualId === u.id_usuario;
+                const requiereReenvio = u.activo && (!u.email_confirmado || Boolean(u.correo_pendiente));
+
+                return (
+                  <tr
+                    key={u.id_usuario}
+                    style={{ opacity: u.activo ? 1 : 0.68 }}
+                  >
+                    {/* Usuario */}
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+                        <div className={`erp-user-avatar ${!u.activo ? 'erp-user-avatar--inactivo' : ''}`}>
+                          {obtenerIniciales(u.nombre_completo)}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, color: 'var(--erp-text)', fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span>{u.nombre_completo}</span>
+                            {esAdminActual && (
+                              <span className="erp-badge erp-badge--marca" style={{ fontSize: 10, padding: '1px 7px' }}>
+                                Tú
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--erp-text-muted)', marginTop: 2 }}>
+                            {u.email}
+                            {u.telefono ? (
+                              <span style={{ fontVariantNumeric: 'tabular-nums' }}> · {u.telefono}</span>
+                            ) : (
+                              ' · Sin teléfono'
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Rol y sucursal */}
+                    <td>
+                      <span
+                        className="erp-badge"
+                        style={{
+                          background: rolInfo.bg,
+                          color: rolInfo.color,
+                        }}
+                      >
+                        {rolInfo.label}
+                      </span>
+                      <div style={{ fontSize: 12, color: 'var(--erp-text-muted)', marginTop: 4 }}>
+                        {u.sucursal_asignada || 'Corporativo / General'}
+                      </div>
+                    </td>
+
+                    {/* Activación / Verificación de correo */}
+                    <td>
+                      {!u.email_confirmado ? (
+                        <span className="erp-badge erp-badge--alerta">
+                          <ErpIcon name="clock" size={12} />
+                          <span>Pendiente</span>
+                        </span>
+                      ) : u.correo_pendiente ? (
+                        <div>
+                          <span
+                            className="erp-badge"
+                            style={{ background: '#DBEAFE', color: '#1E40AF' }}
+                          >
+                            <ErpIcon name="mail" size={12} />
+                            <span>Cambio pendiente</span>
+                          </span>
+                          <div style={{ fontSize: 11, color: '#1E40AF', marginTop: 3 }}>
+                            → {u.correo_pendiente}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="erp-badge erp-badge--exito">
+                          <ErpIcon name="check" size={12} />
+                          <span>Verificado</span>
+                        </span>
+                      )}
+                    </td>
+
+                    {/* Estatus */}
+                    <td>
+                      {u.activo ? (
+                        <span className="erp-badge erp-user-status-activo">
+                          <span className="erp-badge__dot" />
+                          <span>Activo</span>
+                        </span>
+                      ) : (
+                        <div>
+                          <span className="erp-badge">
+                            <span className="erp-badge__dot" />
+                            <span>Inactivo</span>
+                          </span>
+                          {u.motivo_baja && (
+                            <div style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 3, maxWidth: 180 }}>
+                              {u.motivo_baja}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </td>
+
+                    {/* Fecha de alta */}
+                    <td style={{ color: 'var(--erp-text-2)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                      {formatearFecha(u.fecha_registro)}
+                    </td>
+
+                    {/* Acciones */}
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {requiereReenvio && (
+                          <button
+                            type="button"
+                            disabled={reenviandoId === u.id_usuario}
+                            onClick={() => reenviarVerificacion(u)}
+                            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                            title="Reenviar enlace de verificación por correo"
+                          >
+                            <ErpIcon name="mail" size={13} />
+                            <span>{reenviandoId === u.id_usuario ? 'Enviando...' : 'Reenviar'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => abrirModalEditar(u)}
+                          className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-btn-user-editar"
+                        >
+                          Editar
+                        </button>
+
+                        {!esAdminActual && (
+                          <button
+                            type="button"
+                            onClick={() => abrirDrawerEstatus(u)}
+                            className={`erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill ${
+                              u.activo ? 'erp-btn-user-baja' : 'erp-btn-user-reactivar'
+                            }`}
+                          >
+                            {u.activo ? 'Dar de baja' : 'Reactivar'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* ══════════ DRAWER LATERAL 1 & 2: REGISTRAR / EDITAR USUARIO (PORTAL) ══════════ */}
+      {modalAbierto && typeof document !== 'undefined' && createPortal(
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(24, 10, 34, 0.55)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 100,
-            display: 'grid',
-            placeItems: 'center',
-            padding: 16,
-          }}
+          className={`erp-drawer-backdrop ${cerrandoDrawerForm ? 'cerrando' : ''}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="erp-drawer-usuario-titulo"
+          onClick={cerrarDrawerForm}
         >
           <form
             onSubmit={manejarSubmit}
-            className="erp-card erp-anim-1"
-            style={{ width: 'min(540px, 100%)', margin: 0 }}
+            onClick={e => e.stopPropagation()}
+            className={`erp-drawer erp-drawer--md ${cerrandoDrawerForm ? 'cerrando' : ''}`}
           >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon name={modoEdicion ? 'users' : 'plus'} size={18} style={{ color: 'var(--marca)' }} />
-                <span>{modoEdicion ? 'Editar Usuario de SIGE Candy' : 'Registrar Nuevo Usuario'}</span>
+            <header className="erp-drawer__head">
+              <div style={{ minWidth: 0 }}>
+                <span className="erp-badge erp-badge--uva">
+                  {modoEdicion ? 'Editar colaborador' : 'Nuevo colaborador'}
+                </span>
+                <h2
+                  id="erp-drawer-usuario-titulo"
+                  style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--erp-text)', margin: '5px 0 2px', lineHeight: 1.25 }}
+                >
+                  {modoEdicion ? 'Editar Usuario' : 'Registrar Nuevo Usuario'}
+                </h2>
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--erp-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {modoEdicion
+                    ? `${form.nombre_completo || 'Colaborador'} · ${form.email_original || form.email}`
+                    : 'Crea una cuenta interna y envía el enlace de activación por correo.'}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setModalAbierto(false)}
-                className="cerrar"
+                disabled={guardando}
+                onClick={cerrarDrawerForm}
+                className="erp-modal__close"
+                aria-label="Cerrar panel de usuario"
               >
-                ✕
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
               </button>
-            </div>
+            </header>
 
-            {errorForm && (
-              <div
-                style={{
-                  marginBottom: 14,
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  background: '#FDECE8',
-                  border: '1px solid #F7C5B8',
-                  color: '#C8320A',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <ErpIcon name="alert" size={16} />
-                <span>{errorForm}</span>
-              </div>
-            )}
+            <div className="erp-drawer__body">
+              {errorForm && (
+                <div className="erp-user-callout erp-user-callout--danger" role="alert">
+                  <ErpIcon name="alert" size={16} style={{ marginTop: 1, flexShrink: 0 }} />
+                  <span style={{ fontWeight: 600 }}>{errorForm}</span>
+                </div>
+              )}
 
-            <div style={{ display: 'grid', gap: 14 }}>
-              <div>
-                <label className="erp-label">Nombre Completo *</label>
-                <input
-                  type="text"
-                  required
-                  className="erp-input"
-                  placeholder="Ej. Israel Fernández Carrera"
-                  value={form.nombre_completo}
-                  onChange={e => setForm({ ...form, nombre_completo: e.target.value })}
-                />
-              </div>
+              {/* SECCIÓN 01 — DATOS DEL COLABORADOR */}
+              <section className="erp-form-section">
+                <div className="erp-form-section__head">
+                  <span className="erp-form-section__num">01</span>
+                  <h3 className="erp-form-section__title">Datos del colaborador</h3>
+                  <span className="erp-form-section__rule" aria-hidden="true" />
+                </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div>
+                  <label className="erp-label">Nombre Completo *</label>
+                  <input
+                    type="text"
+                    required
+                    className="erp-input"
+                    placeholder="Ej. Israel Fernández Carrera"
+                    value={form.nombre_completo}
+                    onChange={e => setForm({ ...form, nombre_completo: e.target.value })}
+                  />
+                </div>
+
                 <div>
                   <label className="erp-label">Correo Electrónico *</label>
                   <div style={{ position: 'relative' }}>
@@ -1064,17 +1130,18 @@ export default function UsuariosAdminPage() {
                       type="email"
                       required
                       className="erp-input"
-                      style={{ paddingLeft: 34 }}
+                      style={{ paddingLeft: 36 }}
                       placeholder="colaborador@dulceriascandy.com"
                       value={form.email}
                       onChange={e => setForm({ ...form, email: e.target.value })}
                     />
-                    <span style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
+                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)', pointerEvents: 'none', display: 'inline-flex' }}>
                       <ErpIcon name="mail" size={15} />
                     </span>
                   </div>
                 </div>
-                <div>
+
+                <div style={{ maxWidth: 280 }}>
                   <label className="erp-label">Teléfono *</label>
                   <input
                     type="tel"
@@ -1085,220 +1152,231 @@ export default function UsuariosAdminPage() {
                     onChange={e => setForm({ ...form, telefono: e.target.value })}
                   />
                 </div>
-              </div>
 
-              {/* Aviso contextual de validación de correo */}
-              {!modoEdicion && (
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    background: '#F5F0FA',
-                    border: '1px solid #E3D4F1',
-                    color: 'var(--uva)',
-                    fontSize: 12,
-                    lineHeight: 1.5,
-                    display: 'flex',
-                    gap: 8,
-                    alignItems: 'flex-start',
-                  }}
-                >
-                  <ErpIcon name="mail" size={15} style={{ marginTop: 2, flexShrink: 0 }} />
-                  <span>
-                    Al registrar al usuario, <b>SIGE Candy enviará un enlace de activación</b> a ese correo. El colaborador deberá abrirlo para validar que el correo es real y crear su propia contraseña.
-                  </span>
-                </div>
-              )}
+                {/* Aviso corporativo de activación por correo */}
+                {!modoEdicion && (
+                  <div className="erp-user-callout">
+                    <ErpIcon name="mail" size={16} style={{ marginTop: 2, flexShrink: 0, color: 'var(--erp-uva)' }} />
+                    <span>
+                      Al registrar al usuario, <strong>SIGE Candy enviará un enlace de activación</strong> al correo capturado. El colaborador deberá abrirlo para validar su cuenta y crear su propia contraseña.
+                    </span>
+                  </div>
+                )}
 
-              {correoCambioEnModal && (
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    background: '#EFF6FF',
-                    border: '1px solid #BFDBFE',
-                    color: '#1E40AF',
-                    fontSize: 12,
-                    lineHeight: 1.5,
-                    display: 'flex',
-                    gap: 8,
-                    alignItems: 'flex-start',
-                  }}
-                >
-                  <ErpIcon name="mail" size={15} style={{ marginTop: 2, flexShrink: 0 }} />
-                  <span>
-                    Detectamos un cambio de correo. Al guardar, se enviará un enlace de confirmación a <b>{form.email}</b> para verificar que exista antes de reemplazar el correo actual.
-                  </span>
-                </div>
-              )}
+                {correoCambioEnModal && (
+                  <div className="erp-user-callout erp-user-callout--info">
+                    <ErpIcon name="mail" size={16} style={{ marginTop: 2, flexShrink: 0 }} />
+                    <span>
+                      Detectamos un cambio de correo. Al guardar, se enviará un enlace de confirmación a <strong>{form.email}</strong> para verificar que exista antes de reemplazar el correo actual.
+                    </span>
+                  </div>
+                )}
+              </section>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="erp-label">Rol en SIGE Candy *</label>
-                  <ErpSelect
-                    value={form.rol}
-                    onChange={manejarCambioRol}
-                    options={opcionesRolModal}
-                    placeholder="Seleccionar rol..."
-                    searchable={false}
-                    style={{ width: '100%' }}
-                  />
+              {/* SECCIÓN 02 — ROL Y SUCURSAL ASIGNADA */}
+              <section className="erp-form-section">
+                <div className="erp-form-section__head">
+                  <span className="erp-form-section__num">02</span>
+                  <h3 className="erp-form-section__title">Rol y sucursal asignada</h3>
+                  <span className="erp-form-section__rule" aria-hidden="true" />
                 </div>
 
-                <div>
-                  <label className="erp-label">Sucursal Asignada</label>
-                  <ErpSelect
-                    value={form.sucursal_asignada}
-                    onChange={valor => setForm({ ...form, sucursal_asignada: valor })}
-                    options={opcionesSucursalesModal}
-                    placeholder="Seleccionar sucursal..."
-                    searchPlaceholder="Buscar sucursal..."
-                    searchable={opcionesSucursalesModal.length >= 6}
-                    style={{ width: '100%' }}
-                  />
+                <div className="erp-form-row-2">
+                  <div>
+                    <label className="erp-label">Rol en SIGE Candy *</label>
+                    <ErpSelect
+                      value={form.rol}
+                      onChange={manejarCambioRol}
+                      options={opcionesRolModal}
+                      placeholder="Seleccionar rol..."
+                      searchable={false}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="erp-label">Sucursal Asignada</label>
+                    <ErpSelect
+                      value={form.sucursal_asignada}
+                      onChange={valor => setForm({ ...form, sucursal_asignada: valor })}
+                      options={opcionesSucursalesModal}
+                      placeholder="Seleccionar sucursal..."
+                      searchPlaceholder="Buscar sucursal..."
+                      searchable={opcionesSucursalesModal.length >= 6}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
                 </div>
-              </div>
+              </section>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 10,
-                marginTop: 22,
-                paddingTop: 14,
-                borderTop: '1px solid var(--linea)',
-              }}
-            >
+            <footer className="erp-drawer__foot">
               <button
                 type="button"
-                onClick={() => setModalAbierto(false)}
-                className="erp-btn erp-btn--secundario"
+                disabled={guardando}
+                onClick={cerrarDrawerForm}
+                className="erp-btn erp-btn--secundario erp-btn--pill"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={guardando}
-                className="erp-btn erp-btn--primario"
+                className="erp-btn erp-btn--primario erp-btn--pill"
               >
-                <ErpIcon name={modoEdicion ? 'check' : 'mail'} size={16} />
+                <ErpIcon name={modoEdicion ? 'check' : 'mail'} size={15} />
                 <span>
                   {guardando
                     ? 'Procesando...'
                     : modoEdicion
-                    ? 'Guardar Cambios'
-                    : 'Enviar Activación y Registrar'}
+                    ? 'Guardar cambios'
+                    : 'Registrar y enviar activación'}
                 </span>
               </button>
-            </div>
+            </footer>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* Modal: Confirmar Baja o Reactivación */}
-      {usuarioBaja && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(24, 10, 34, 0.55)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 100,
-            display: 'grid',
-            placeItems: 'center',
-            padding: 16,
-          }}
-        >
-          <form
-            onSubmit={confirmarCambioEstatus}
-            className="erp-card erp-anim-1"
-            style={{ width: 'min(460px, 100%)', margin: 0 }}
+      {/* ══════════ DRAWER LATERAL 3: DAR DE BAJA / REACTIVAR USUARIO (PORTAL) ══════════ */}
+      {usuarioBaja && typeof document !== 'undefined' && createPortal((() => {
+        const esBaja = Boolean(usuarioBaja.activo);
+        const rolInfoBaja = obtenerInfoRol(usuarioBaja.rol);
+
+        return (
+          <div
+            className={`erp-drawer-backdrop ${cerrandoDrawerEstatus ? 'cerrando' : ''}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="erp-drawer-baja-titulo"
+            onClick={cerrarDrawerEstatus}
           >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon
-                  name={usuarioBaja.activo ? 'alert' : 'check'}
-                  size={18}
-                  style={{ color: usuarioBaja.activo ? '#C8320A' : '#007A3B' }}
-                />
-                <span>
-                  {usuarioBaja.activo ? 'Dar de baja usuario' : 'Reactivar usuario'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setUsuarioBaja(null)}
-                className="cerrar"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p style={{ fontSize: 13.5, color: 'var(--texto-2)', lineHeight: 1.55, margin: '0 0 14px' }}>
-              {usuarioBaja.activo ? (
-                <>
-                  Al dar de baja a <b>{usuarioBaja.nombre_completo}</b> ({usuarioBaja.email}), su acceso a <b>SIGE Candy</b> quedará bloqueado de inmediato, conservando su historial en auditoría y registros.
-                </>
-              ) : (
-                <>
-                  Al reactivar a <b>{usuarioBaja.nombre_completo}</b> ({usuarioBaja.email}), podrá iniciar sesión nuevamente en <b>SIGE Candy</b> con su rol asignado.
-                </>
-              )}
-            </p>
-
-            {usuarioBaja.activo && (
-              <div style={{ marginBottom: 14 }}>
-                <label className="erp-label">Motivo de la baja (opcional)</label>
-                <input
-                  type="text"
-                  className="erp-input"
-                  placeholder="Ej. Baja laboral, cambio de puesto, suspensión temporal..."
-                  value={motivoBaja}
-                  onChange={e => setMotivoBaja(e.target.value)}
-                />
-              </div>
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 10,
-                paddingTop: 14,
-                borderTop: '1px solid var(--linea)',
-              }}
+            <form
+              onSubmit={confirmarCambioEstatus}
+              onClick={e => e.stopPropagation()}
+              className={`erp-drawer erp-drawer--sm ${esBaja ? 'erp-drawer--uva' : ''} ${cerrandoDrawerEstatus ? 'cerrando' : ''}`}
             >
-              <button
-                type="button"
-                onClick={() => setUsuarioBaja(null)}
-                className="erp-btn erp-btn--secundario"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={procesandoEstatus}
-                className="erp-btn erp-btn--primario"
-                style={
-                  usuarioBaja.activo
-                    ? { background: '#C8320A', borderColor: '#C8320A' }
-                    : { background: '#007A3B', borderColor: '#007A3B' }
-                }
-              >
-                <ErpIcon name="check" size={16} />
-                <span>
-                  {procesandoEstatus
-                    ? 'Aplicando...'
-                    : usuarioBaja.activo
-                    ? 'Confirmar Baja'
-                    : 'Confirmar Reactivación'}
-                </span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <header className="erp-drawer__head">
+                <div style={{ minWidth: 0 }}>
+                  <span className={`erp-badge ${esBaja ? 'erp-badge--uva' : 'erp-badge--marca'}`}>
+                    {esBaja ? 'Baja de acceso' : 'Reactivación de acceso'}
+                  </span>
+                  <h2
+                    id="erp-drawer-baja-titulo"
+                    style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--erp-text)', margin: '5px 0 0', lineHeight: 1.25 }}
+                  >
+                    {esBaja ? 'Dar de baja usuario' : 'Reactivar usuario'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={procesandoEstatus}
+                  onClick={cerrarDrawerEstatus}
+                  className="erp-modal__close"
+                  aria-label="Cerrar confirmación de estatus"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </header>
+
+              <div className="erp-drawer__body">
+                {/* Tarjeta compacta de resumen del colaborador */}
+                <div className="erp-user-summary-card">
+                  <div className={`erp-user-avatar ${!esBaja ? 'erp-user-avatar--inactivo' : ''}`}>
+                    {obtenerIniciales(usuarioBaja.nombre_completo)}
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--erp-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {usuarioBaja.nombre_completo}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--erp-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
+                      {usuarioBaja.email}
+                    </div>
+                    <div style={{ marginTop: 6 }}>
+                      <span
+                        className="erp-badge"
+                        style={{ background: rolInfoBaja.bg, color: rolInfoBaja.color }}
+                      >
+                        {rolInfoBaja.label}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bloque informativo de impacto (amarillo cálido para baja / lavanda limpio para reactivación) */}
+                {esBaja ? (
+                  <div className="erp-user-callout erp-user-callout--warm">
+                    <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
+                      <ErpIcon name="alert" size={15} />
+                    </span>
+                    <span>
+                      El acceso de <strong>{usuarioBaja.nombre_completo}</strong> a <strong>SIGE Candy</strong> se bloqueará de inmediato. Su historial en la bitácora y registros permanecerá intacto.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="erp-user-callout">
+                    <span className="erp-user-callout__ico erp-user-callout__ico--uva" aria-hidden="true">
+                      <ErpIcon name="check" size={15} />
+                    </span>
+                    <span>
+                      Al confirmar, se restablecerá el acceso de <strong>{usuarioBaja.nombre_completo}</strong> a <strong>SIGE Candy</strong> con su rol asignado, manteniendo su historial intacto.
+                    </span>
+                  </div>
+                )}
+
+                {esBaja && (
+                  <section className="erp-form-section">
+                    <div className="erp-form-section__head">
+                      <span className="erp-form-section__num">01</span>
+                      <h3 className="erp-form-section__title">Registro de motivo</h3>
+                      <span className="erp-form-section__rule" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <label className="erp-label">Motivo de la baja (opcional)</label>
+                      <input
+                        type="text"
+                        className="erp-input"
+                        placeholder="Ej. Baja laboral, cambio de puesto, suspensión temporal..."
+                        value={motivoBaja}
+                        onChange={e => setMotivoBaja(e.target.value)}
+                      />
+                    </div>
+                  </section>
+                )}
+              </div>
+
+              <footer className="erp-drawer__foot">
+                <button
+                  type="button"
+                  disabled={procesandoEstatus}
+                  onClick={cerrarDrawerEstatus}
+                  className="erp-btn erp-btn--secundario erp-btn--pill"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={procesandoEstatus}
+                  className={`erp-btn erp-btn--pill ${esBaja ? 'erp-btn-user-confirm-baja' : 'erp-btn--primario'}`}
+                >
+                  <ErpIcon name="check" size={15} />
+                  <span>
+                    {procesandoEstatus
+                      ? 'Aplicando...'
+                      : esBaja
+                      ? 'Confirmar baja'
+                      : 'Confirmar reactivación'}
+                  </span>
+                </button>
+              </footer>
+            </form>
+          </div>
+        );
+      })(), document.body)}
     </div>
   );
 }

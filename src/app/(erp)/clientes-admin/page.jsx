@@ -30,8 +30,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 
@@ -197,22 +199,23 @@ export default function ClientesAdminPage() {
 
   const [cargando, setCargando] = useState(true);
   const [errorGeneral, setErrorGeneral] = useState('');
-  const [mensajeExito, setMensajeExito] = useState('');
 
   // Filtros de Cartera
   const [busqueda, setBusqueda] = useState('');
   const [filtroSegmento, setFiltroSegmento] = useState('todos');
   const [filtroEstatus, setFiltroEstatus] = useState('todos');
 
-  // Modal Expediente Completo
+  // Drawer Expediente Completo
   const [clienteExpediente, setClienteExpediente] = useState(null);
+  const [cerrandoExpediente, setCerrandoExpediente] = useState(false);
   const [tabExpediente, setTabExpediente] = useState('perfil');
   const [formExpediente, setFormExpediente] = useState(FORM_EXPEDIENTE_INICIAL);
   const [guardandoExpediente, setGuardandoExpediente] = useState(false);
   const [errorExpediente, setErrorExpediente] = useState('');
 
-  // Modal Ajuste de Saldo a Favor (Cero Efectivo)
+  // Drawer Ajuste de Saldo a Favor (Cero Efectivo)
   const [clienteSaldo, setClienteSaldo] = useState(null);
+  const [cerrandoSaldo, setCerrandoSaldo] = useState(false);
   const [formSaldo, setFormSaldo] = useState({
     tipo: 'abono',
     monto: '',
@@ -223,14 +226,16 @@ export default function ClientesAdminPage() {
   const [procesandoSaldo, setProcesandoSaldo] = useState(false);
   const [errorSaldo, setErrorSaldo] = useState('');
 
-  // Modal Suspensión / Reactivación
+  // Drawer Suspensión / Reactivación
   const [clienteBaja, setClienteBaja] = useState(null);
+  const [cerrandoBaja, setCerrandoBaja] = useState(false);
   const [motivoBaja, setMotivoBaja] = useState('');
   const [procesandoEstatus, setProcesandoEstatus] = useState(false);
   const [reenviandoId, setReenviandoId] = useState(null);
 
-  // Modal Reglas Globales Candy Plus
+  // Drawer Reglas Globales Candy Plus
   const [modalConfigPlus, setModalConfigPlus] = useState(false);
+  const [cerrandoConfigPlus, setCerrandoConfigPlus] = useState(false);
   const [formConfigPlus, setFormConfigPlus] = useState({
     plus_min_pedidos: 10,
     plus_min_monto: 5000,
@@ -316,6 +321,7 @@ export default function ClientesAdminPage() {
       }
     } catch (err) {
       setErrorGeneral(err.message);
+      notificarError('Error al cargar cartera', err.message);
     } finally {
       setCargando(false);
     }
@@ -486,17 +492,18 @@ export default function ClientesAdminPage() {
     });
   }, [clientes, busqueda, filtroSegmento, filtroEstatus]);
 
-  /* ─────────── MANEJADORES DE MODALES Y OPERACIONES PATCH ─────────── */
+  /* ─────────── MANEJADORES DE DRAWERS Y OPERACIONES PATCH ─────────── */
 
   /**
-   * Abre el modal de expediente completo precargando datos comerciales, dirección,
+   * Abre el drawer de expediente completo precargando datos comerciales, dirección,
    * membresía Candy Plus, datos fiscales CFDI 4.0 y notas internas del cliente.
    *
    * @param {object} c Registro enriquecido del cliente.
-   * @param {'perfil'|'fiscal'|'saldo'} [tabInicial='perfil'] Pestaña inicial a mostrar.
+   * @param {'perfil'|'logistica_cfdi'|'actividad'} [tabInicial='perfil'] Pestaña inicial a mostrar.
    * @returns {void}
    */
   function abrirExpediente(c, tabInicial = 'perfil') {
+    setCerrandoExpediente(false);
     setClienteExpediente(c);
     setTabExpediente(tabInicial);
     setErrorExpediente('');
@@ -526,12 +533,27 @@ export default function ClientesAdminPage() {
   }
 
   /**
-   * Abre el modal de abono/cargo de Saldo a Favor bajo la política cero efectivo (`RN_03_03`).
+   * Cierra el drawer de expediente respetando su animación de salida (200 ms).
+   *
+   * @returns {void}
+   */
+  function cerrarExpediente() {
+    if (cerrandoExpediente || guardandoExpediente) return;
+    setCerrandoExpediente(true);
+    setTimeout(() => {
+      setClienteExpediente(null);
+      setCerrandoExpediente(false);
+    }, 200);
+  }
+
+  /**
+   * Abre el drawer de abono/cargo de Saldo a Favor bajo la política cero efectivo (`RN_03_03`).
    *
    * @param {object} c Cliente objetivo del movimiento de saldo.
    * @returns {void}
    */
   function abrirModalSaldo(c) {
+    setCerrandoSaldo(false);
     setClienteSaldo(c);
     setErrorSaldo('');
     setFormSaldo({
@@ -544,6 +566,99 @@ export default function ClientesAdminPage() {
   }
 
   /**
+   * Cierra el drawer de Saldo a Favor respetando su animación de salida (200 ms).
+   *
+   * @returns {void}
+   */
+  function cerrarModalSaldo() {
+    if (cerrandoSaldo || procesandoSaldo) return;
+    setCerrandoSaldo(true);
+    setTimeout(() => {
+      setClienteSaldo(null);
+      setCerrandoSaldo(false);
+    }, 200);
+  }
+
+  /**
+   * Abre el drawer de suspensión o reactivación de la cuenta web de un cliente.
+   *
+   * @param {object} c Cliente objetivo del cambio de estatus.
+   * @returns {void}
+   */
+  function abrirDrawerBaja(c) {
+    setCerrandoBaja(false);
+    setMotivoBaja('');
+    setClienteBaja(c);
+  }
+
+  /**
+   * Cierra el drawer de suspensión/reactivación respetando su animación de salida (200 ms).
+   *
+   * @returns {void}
+   */
+  function cerrarDrawerBaja() {
+    if (cerrandoBaja || procesandoEstatus) return;
+    setCerrandoBaja(true);
+    setTimeout(() => {
+      setClienteBaja(null);
+      setCerrandoBaja(false);
+    }, 200);
+  }
+
+  /**
+   * Abre el drawer de parámetros globales Candy Plus (`tbl_config_clientes`).
+   *
+   * @returns {void}
+   */
+  function abrirDrawerConfigPlus() {
+    setCerrandoConfigPlus(false);
+    setModalConfigPlus(true);
+  }
+
+  /**
+   * Cierra el drawer de parámetros Candy Plus respetando su animación de salida (200 ms).
+   *
+   * @returns {void}
+   */
+  function cerrarDrawerConfigPlus() {
+    if (cerrandoConfigPlus || guardandoConfigPlus) return;
+    setCerrandoConfigPlus(true);
+    setTimeout(() => {
+      setModalConfigPlus(false);
+      setCerrandoConfigPlus(false);
+    }, 200);
+  }
+
+  // Bloqueo seguro de scroll del body y cierre por tecla Escape para los 4 drawers portaleados
+  useEffect(() => {
+    const hayDrawer = Boolean(
+      clienteExpediente || clienteSaldo || clienteBaja || modalConfigPlus
+    );
+    if (hayDrawer) {
+      document.body.style.overflow = 'hidden';
+      const alEscape = e => {
+        if (e.key !== 'Escape') return;
+        if (clienteBaja) {
+          cerrarDrawerBaja();
+        } else if (clienteSaldo) {
+          cerrarModalSaldo();
+        } else if (modalConfigPlus) {
+          cerrarDrawerConfigPlus();
+        } else if (clienteExpediente) {
+          cerrarExpediente();
+        }
+      };
+      document.addEventListener('keydown', alEscape);
+      return () => {
+        document.body.style.overflow = '';
+        document.removeEventListener('keydown', alEscape);
+      };
+    }
+    document.body.style.overflow = '';
+    return undefined;
+  }, [clienteExpediente, clienteSaldo, clienteBaja, modalConfigPlus]);
+
+  /**
    * Persiste los cambios del expediente del cliente (perfil comercial, domicilio, Candy Plus
    * y datos CFDI 4.0) mediante `PATCH /api/admin/clientes` (`accion: 'editar_expediente'`).
    *
@@ -554,7 +669,6 @@ export default function ClientesAdminPage() {
     e.preventDefault();
     setGuardandoExpediente(true);
     setErrorExpediente('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -575,11 +689,13 @@ export default function ClientesAdminPage() {
         throw new Error(data.error || 'No se pudo actualizar el expediente del cliente.');
       }
 
-      setMensajeExito(data.mensaje);
+      notificarExito('Expediente actualizado', data.mensaje);
       setClienteExpediente(null);
+      setCerrandoExpediente(false);
       await cargarCartera();
     } catch (err) {
       setErrorExpediente(err.message);
+      notificarError('Error al guardar expediente', err.message);
     } finally {
       setGuardandoExpediente(false);
     }
@@ -597,7 +713,6 @@ export default function ClientesAdminPage() {
     if (!clienteSaldo) return;
     setProcesandoSaldo(true);
     setErrorSaldo('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -619,11 +734,16 @@ export default function ClientesAdminPage() {
         throw new Error(data.error || 'No se pudo registrar el movimiento de saldo.');
       }
 
-      setMensajeExito(data.mensaje);
+      notificarExito(
+        formSaldo.tipo === 'abono' ? 'Abono registrado' : 'Cargo aplicado',
+        data.mensaje
+      );
       setClienteSaldo(null);
+      setCerrandoSaldo(false);
       await cargarCartera();
     } catch (err) {
       setErrorSaldo(err.message);
+      notificarError('No se pudo aplicar el movimiento', err.message);
     } finally {
       setProcesandoSaldo(false);
     }
@@ -640,13 +760,11 @@ export default function ClientesAdminPage() {
     const activar = !clienteBaja.activo;
 
     if (!activar && !motivoBaja.trim()) {
-      setErrorGeneral('Indica el motivo de suspensión de la cuenta del cliente.');
+      notificarError('Motivo requerido', 'Indica el motivo de suspensión de la cuenta del cliente.');
       return;
     }
 
     setProcesandoEstatus(true);
-    setErrorGeneral('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -669,12 +787,16 @@ export default function ClientesAdminPage() {
         throw new Error(data.error || 'No se pudo cambiar el estatus del cliente.');
       }
 
-      setMensajeExito(data.mensaje);
+      notificarExito(
+        activar ? 'Cuenta reactivada' : 'Cuenta suspendida',
+        data.mensaje
+      );
       setClienteBaja(null);
+      setCerrandoBaja(false);
       setMotivoBaja('');
       await cargarCartera();
     } catch (err) {
-      setErrorGeneral(err.message);
+      notificarError('No se pudo actualizar el estatus', err.message);
     } finally {
       setProcesandoEstatus(false);
     }
@@ -689,8 +811,6 @@ export default function ClientesAdminPage() {
    */
   async function reenviarCorreoConfirmacion(c) {
     setReenviandoId(c.id_cliente);
-    setErrorGeneral('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -711,9 +831,9 @@ export default function ClientesAdminPage() {
         throw new Error(data.error || 'No se pudo reenviar el correo de verificación.');
       }
 
-      setMensajeExito(data.mensaje);
+      notificarExito('Correo reenviado', data.mensaje);
     } catch (err) {
-      setErrorGeneral(err.message);
+      notificarError('No se pudo reenviar el correo', err.message);
     } finally {
       setReenviandoId(null);
     }
@@ -723,14 +843,12 @@ export default function ClientesAdminPage() {
    * Actualiza los parámetros globales del programa Candy Plus en `tbl_config_clientes`
    * (exclusivo para `admin`) mediante `PATCH /api/admin/clientes` (`accion: 'guardar_config_plus'`).
    *
-   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del modal de reglas Candy Plus.
+   * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del drawer de reglas Candy Plus.
    * @returns {Promise<void>}
    */
   async function guardarReglasCandyPlus(e) {
     e.preventDefault();
     setGuardandoConfigPlus(true);
-    setErrorGeneral('');
-    setMensajeExito('');
 
     try {
       const authHeaders = await obtenerHeadersAuth();
@@ -752,10 +870,11 @@ export default function ClientesAdminPage() {
       }
 
       if (data.config_plus) setConfigPlus(data.config_plus);
-      setMensajeExito(data.mensaje);
+      notificarExito('Reglas Candy Plus guardadas', data.mensaje);
       setModalConfigPlus(false);
+      setCerrandoConfigPlus(false);
     } catch (err) {
-      setErrorGeneral(err.message);
+      notificarError('No se pudieron guardar las reglas', err.message);
     } finally {
       setGuardandoConfigPlus(false);
     }
@@ -832,55 +951,74 @@ export default function ClientesAdminPage() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    notificarExito(
+      'Cartera exportada',
+      `Se descargó el archivo CSV con ${clientesFiltrados.length} ${clientesFiltrados.length === 1 ? 'cliente' : 'clientes'}.`
+    );
   }
+
+  /**
+   * Copia un dato de contacto (correo o teléfono) al portapapeles y confirma con toast flotante.
+   *
+   * @param {string} texto Valor a copiar.
+   * @param {string} etiqueta Nombre amigable del dato copiado.
+   * @returns {void}
+   */
+  function copiarDatoContacto(texto, etiqueta) {
+    const valor = String(texto || '').trim();
+    if (!valor || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    navigator.clipboard.writeText(valor).then(
+      () => notificarExito(`${etiqueta} copiado`, valor),
+      () => notificarError('No se pudo copiar', 'Tu navegador bloqueó el acceso al portapapeles.')
+    );
+  }
+
+  /**
+   * Extrae hasta dos iniciales limpias del nombre del cliente para su avatar corporativo.
+   *
+   * @param {string|null|undefined} nombre Nombre completo del comprador.
+   * @returns {string} Iniciales en mayúsculas o `'?'`.
+   */
+  function obtenerIniciales(nombre) {
+    const partes = String(nombre || '').trim().split(/\s+/).filter(Boolean);
+    if (partes.length === 0) return '?';
+    if (partes.length === 1) return partes[0].charAt(0).toUpperCase();
+    return `${partes[0].charAt(0)}${partes[1].charAt(0)}`.toUpperCase();
+  }
+
+  const hayFiltrosActivos =
+    Boolean(busqueda.trim()) || filtroSegmento !== 'todos' || filtroEstatus !== 'todos';
+
+  const limpiarFiltros = () => {
+    setBusqueda('');
+    setFiltroSegmento('todos');
+    setFiltroEstatus('todos');
+  };
+
+  const etiquetaSegmentoActivo =
+    opcionesSegmento.find(o => o.value === filtroSegmento)?.label || filtroSegmento;
+  const etiquetaEstatusActivo =
+    opcionesEstatus.find(o => o.value === filtroEstatus)?.label || filtroEstatus;
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
-      {/* Encabezado Principal */}
-      <div
-        className="erp-card"
-        style={{
-          margin: 0,
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 14,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            style={{
-              width: 42,
-              height: 42,
-              borderRadius: 10,
-              background: 'var(--uva)',
-              color: 'var(--amarillo)',
-              display: 'grid',
-              placeItems: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <ErpIcon name="users" size={20} />
-          </div>
-          <div>
-            <h1 style={{ fontSize: 18, fontWeight: 700, color: 'var(--texto)', margin: 0 }}>
-              Cartera de Clientes — Tienda en Línea
-            </h1>
-            <p style={{ fontSize: 12.5, color: 'var(--texto-2)', margin: '2px 0 0' }}>
-              Expediente de compradores registrados, programa Candy Plus, saldo a favor y datos de facturación CFDI 4.0.
-            </p>
-          </div>
+      {/* Encabezado Ejecutivo Corporativo */}
+      <div className="erp-page-header erp-anim-1" style={{ alignItems: 'flex-end', gap: 12 }}>
+        <div>
+          <h1 className="erp-page-title">Cartera de Clientes</h1>
+          <p className="erp-page-subtitle">
+            Expediente de compradores de la tienda, programa Candy Plus, saldo a favor y datos fiscales CFDI 4.0.
+          </p>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
           {operadorRol === 'admin' && (
             <button
               type="button"
-              onClick={() => setModalConfigPlus(true)}
-              className="erp-btn erp-btn--secundario"
+              onClick={abrirDrawerConfigPlus}
+              className="erp-btn erp-btn--secundario erp-btn--pill"
             >
-              <ErpIcon name="star" size={15} style={{ color: '#B45309' }} />
+              <ErpIcon name="star" size={14} style={{ color: 'var(--erp-uva)' }} />
               <span>Reglas Candy Plus</span>
             </button>
           )}
@@ -888,1470 +1026,1698 @@ export default function ClientesAdminPage() {
             type="button"
             onClick={exportarCarteraCSV}
             disabled={clientesFiltrados.length === 0}
-            className="erp-btn erp-btn--primario"
+            className="erp-btn erp-btn--primario erp-btn--pill"
           >
-            <ErpIcon name="download" size={15} />
+            <ErpIcon name="download" size={14} />
             <span>Exportar Cartera CSV</span>
           </button>
         </div>
       </div>
 
-      {/* Alertas */}
-      {mensajeExito && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: 10,
-            background: '#ECFDF5',
-            border: '1px solid #A7F3D0',
-            color: '#065F46',
-            fontSize: 13,
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
-          <span>{mensajeExito}</span>
-          <button
-            type="button"
-            onClick={() => setMensajeExito('')}
-            style={{ background: 'none', border: 'none', color: '#065F46', fontWeight: 700, cursor: 'pointer' }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
+      {/* Aviso crítico solo si falla la carga inicial de la cartera */}
       {errorGeneral && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: 10,
-            background: '#FDECE8',
-            border: '1px solid #F7C5B8',
-            color: '#C8320A',
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            fontWeight: 600,
-          }}
-        >
-          <ErpIcon name="alert" size={16} />
-          <span style={{ flex: 1 }}>{errorGeneral}</span>
-          <button
-            type="button"
-            onClick={() => setErrorGeneral('')}
-            style={{ background: 'none', border: 'none', color: '#C8320A', fontWeight: 700, cursor: 'pointer' }}
-          >
-            ✕
-          </button>
+        <div className="erp-users-alert erp-users-alert--error" role="alert">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ErpIcon name="alert" size={16} />
+            <span>{errorGeneral}</span>
+          </div>
         </div>
       )}
 
-      {/* Tarjetas KPI Operativas */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: 14 }}>
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Clientes Registrados
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--texto)', marginTop: 4 }}>
+      {/* 5 Tarjetas KPI Homogéneas Clicables (ceros siempre neutros) */}
+      <div className="erp-client-kpi-grid erp-anim-2">
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroSegmento('todos');
+            setFiltroEstatus('todos');
+          }}
+          className={`erp-client-kpi ${filtroSegmento === 'todos' && filtroEstatus === 'todos' ? 'activo' : ''}`}
+          title="Mostrar toda la cartera"
+        >
+          <span className="erp-user-kpi__label">Clientes registrados</span>
+          <div className={`erp-client-kpi__value ${metricas.total === 0 ? 'erp-client-kpi__value--neutro' : ''}`}>
             {metricas.total}
           </div>
-          <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
-            {metricas.activos} activos · {metricas.mayoristas} mayorista(s)
-          </small>
-        </div>
+          <span className="erp-client-kpi__sub">
+            {metricas.activos} {metricas.activos === 1 ? 'activo' : 'activos'} · {metricas.mayoristas}{' '}
+            {metricas.mayoristas === 1 ? 'mayorista' : 'mayoristas'}
+          </span>
+        </button>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Cuentas Verificadas
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: '#047857', marginTop: 4 }}>
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroSegmento('todos');
+            setFiltroEstatus(prev => (prev === 'rn02_ok' ? 'todos' : 'rn02_ok'));
+          }}
+          className={`erp-client-kpi ${filtroEstatus === 'rn02_ok' ? 'activo' : ''}`}
+          title="Filtrar cuentas verificadas completas"
+        >
+          <span className="erp-user-kpi__label">Cuentas verificadas</span>
+          <div className={`erp-client-kpi__value ${metricas.cumpleRn02 > 0 ? 'erp-client-kpi__value--exito' : 'erp-client-kpi__value--neutro'}`}>
             {metricas.cumpleRn02}
           </div>
-          <small style={{ fontSize: 11.5, color: metricas.pendientesRn02 > 0 ? '#B45309' : 'var(--texto-2)' }}>
+          <span
+            className="erp-client-kpi__sub"
+            style={metricas.pendientesRn02 > 0 ? { color: 'var(--erp-amber-text)', fontWeight: 600 } : undefined}
+          >
             {metricas.pendientesRn02 > 0
-              ? `${metricas.pendientesRn02} pendiente(s) de correo o teléfono`
+              ? `${metricas.pendientesRn02} ${metricas.pendientesRn02 === 1 ? 'pendiente' : 'pendientes'} de correo o teléfono`
               : 'Correo y teléfono verificados'}
-          </small>
-        </div>
+          </span>
+        </button>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Miembros Candy Plus
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--marca)', marginTop: 4 }}>
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroEstatus('todos');
+            setFiltroSegmento(prev => (prev === 'plus' ? 'todos' : 'plus'));
+          }}
+          className={`erp-client-kpi ${filtroSegmento === 'plus' ? 'activo' : ''}`}
+          title="Filtrar miembros Candy Plus"
+        >
+          <span className="erp-user-kpi__label">Miembros Candy Plus</span>
+          <div className={`erp-client-kpi__value ${metricas.miembrosPlus > 0 ? 'erp-client-kpi__value--marca' : 'erp-client-kpi__value--neutro'}`}>
             {metricas.miembrosPlus}
           </div>
-          <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
+          <span className="erp-client-kpi__sub">
             Meta: {configPlus.plus_min_pedidos} ped. y {formatoMoneda(configPlus.plus_min_monto)}
-          </small>
-        </div>
+          </span>
+        </button>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Saldo a Favor Vigente
-          </small>
-          <div style={{ fontSize: 24, fontWeight: 800, color: '#007A3B', marginTop: 4 }}>
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroEstatus('todos');
+            setFiltroSegmento(prev => (prev === 'con_saldo' ? 'todos' : 'con_saldo'));
+          }}
+          className={`erp-client-kpi ${filtroSegmento === 'con_saldo' ? 'activo' : ''}`}
+          title="Filtrar clientes con saldo a favor vigente"
+        >
+          <span className="erp-user-kpi__label">Saldo a favor vigente</span>
+          <div className={`erp-client-kpi__value ${metricas.saldoTotal > 0 ? 'erp-client-kpi__value--exito' : 'erp-client-kpi__value--neutro'}`}>
             {formatoMoneda(metricas.saldoTotal)}
           </div>
-          <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
-            {metricas.conSaldo} cliente(s) con saldo · Cero efectivo
-          </small>
-        </div>
+          <span className="erp-client-kpi__sub">
+            {metricas.conSaldo} {metricas.conSaldo === 1 ? 'cliente' : 'clientes'} con saldo · Solo saldo en tienda
+          </span>
+        </button>
 
-        <div className="erp-card" style={{ margin: 0 }}>
-          <small style={{ fontSize: 11.5, color: 'var(--tenue)', fontWeight: 600, textTransform: 'uppercase' }}>
-            Expediente CFDI 4.0
-          </small>
-          <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--uva)', marginTop: 4 }}>
+        <button
+          type="button"
+          onClick={() => {
+            setFiltroEstatus('todos');
+            setFiltroSegmento(prev => (prev === 'con_cfdi' ? 'todos' : 'con_cfdi'));
+          }}
+          className={`erp-client-kpi ${filtroSegmento === 'con_cfdi' ? 'activo' : ''}`}
+          title="Filtrar clientes con datos CFDI 4.0 completos"
+        >
+          <span className="erp-user-kpi__label">Expediente CFDI 4.0</span>
+          <div className={`erp-client-kpi__value ${metricas.conFiscal > 0 ? 'erp-client-kpi__value--uva' : 'erp-client-kpi__value--neutro'}`}>
             {metricas.conFiscal}
           </div>
-          <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
+          <span className="erp-client-kpi__sub">
             Listos para autofacturación SAT
-          </small>
-        </div>
+          </span>
+        </button>
       </div>
 
-      {/* Directorio y Filtros */}
-      <div className="erp-card" style={{ margin: 0 }}>
-        <div className="erp-card__header" style={{ flexWrap: 'wrap', gap: 12 }}>
-          <div className="erp-card__title">
-            <ErpIcon name="store" size={18} style={{ color: 'var(--marca)' }} />
-            <span>Compradores de Tienda en Línea ({clientesFiltrados.length})</span>
+      {/* Barra de búsqueda y filtros (.erp-workbar) */}
+      <div className="erp-workbar erp-anim-3" style={{ marginBottom: 0 }}>
+        <div className="erp-workbar__filters" style={{ justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, flexWrap: 'wrap', minWidth: 260 }}>
+            <div className="erp-workbar__search" style={{ maxWidth: 380 }}>
+              <input
+                type="text"
+                className="erp-input"
+                style={{ paddingRight: busqueda ? 34 : 14 }}
+                placeholder="Buscar por nombre, correo, teléfono o RFC..."
+                value={busqueda}
+                onChange={e => setBusqueda(e.target.value)}
+                aria-label="Buscar clientes por nombre, correo, teléfono o RFC"
+              />
+              <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)', pointerEvents: 'none', display: 'inline-flex' }}>
+                <ErpIcon name="search" size={15} />
+              </span>
+              {busqueda && (
+                <button
+                  type="button"
+                  className="erp-workbar__search-clear"
+                  onClick={() => setBusqueda('')}
+                  aria-label="Limpiar búsqueda"
+                  title="Limpiar búsqueda"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
+            <div className="erp-workbar__select" style={{ width: 225 }}>
+              <ErpSelect
+                compact
+                value={filtroSegmento}
+                onChange={setFiltroSegmento}
+                options={opcionesSegmento}
+                placeholder="Toda la cartera"
+                searchable={false}
+              />
+            </div>
+
+            <div className="erp-workbar__select" style={{ width: 225 }}>
+              <ErpSelect
+                compact
+                value={filtroEstatus}
+                onChange={setFiltroEstatus}
+                options={opcionesEstatus}
+                placeholder="Todos los estatus"
+                searchable={false}
+              />
+            </div>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-            <input
-              type="text"
-              className="erp-input"
-              style={{ width: 235, margin: 0 }}
-              placeholder="Buscar nombre, correo, tel, RFC..."
-              value={busqueda}
-              onChange={e => setBusqueda(e.target.value)}
-            />
-            <ErpSelect
-              value={filtroSegmento}
-              onChange={setFiltroSegmento}
-              options={opcionesSegmento}
-              placeholder="Segmento..."
-              searchable={false}
-              style={{ width: 225 }}
-            />
-            <ErpSelect
-              value={filtroEstatus}
-              onChange={setFiltroEstatus}
-              options={opcionesEstatus}
-              placeholder="Cumplimiento..."
-              searchable={false}
-              style={{ width: 220 }}
-            />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--erp-text-muted)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+              {clientesFiltrados.length} {clientesFiltrados.length === 1 ? 'cliente' : 'clientes'}
+            </span>
             <button
               type="button"
               onClick={cargarCartera}
-              className="erp-btn erp-btn--secundario"
+              disabled={cargando}
+              className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
             >
-              <ErpIcon name="refresh" size={14} />
+              <ErpIcon name="refresh" size={14} className={cargando ? 'erp-spin' : ''} />
               <span>Actualizar</span>
             </button>
           </div>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-            <thead>
-              <tr
-                style={{
-                  borderBottom: '1px solid var(--linea)',
-                  textAlign: 'left',
-                  color: 'var(--tenue)',
-                  fontSize: 11.5,
-                  textTransform: 'uppercase',
-                }}
-              >
-                <th style={{ padding: '12px 10px' }}>Cliente / Contacto</th>
-                <th style={{ padding: '12px 10px' }}>Segmento / Candy Plus</th>
-                <th style={{ padding: '12px 10px' }}>Verificación y CFDI</th>
-                <th style={{ padding: '12px 10px' }}>Compras y Saldo a Favor</th>
-                <th style={{ padding: '12px 10px' }}>Estatus / Alta</th>
-                <th style={{ padding: '12px 10px', textAlign: 'right' }}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cargando ? (
-                <tr>
-                  <td colSpan={6} style={{ padding: 36, textAlign: 'center', color: 'var(--tenue)' }}>
-                    Cargando cartera de clientes de la tienda en línea...
-                  </td>
-                </tr>
-              ) : clientesFiltrados.length === 0 ? (
-                <tr>
-                  <td colSpan={6} style={{ padding: 36, textAlign: 'center', color: 'var(--tenue)' }}>
-                    No se encontraron clientes registrados con los filtros seleccionados.
-                  </td>
-                </tr>
-              ) : (
-                clientesFiltrados.map(c => {
-                  const telDigitos = String(c.telefono || '').replace(/\D/g, '');
-                  const pedidosVal = Number(c.estadisticas?.pedidos_validos || 0);
-                  const montoAcum = Number(c.estadisticas?.monto_acumulado || 0);
-                  const saldo = Number(c.saldo_a_favor || 0);
-
-                  return (
-                    <tr
-                      key={c.id_cliente}
-                      style={{
-                        borderBottom: '1px solid var(--linea)',
-                        opacity: c.activo ? 1 : 0.65,
-                      }}
-                    >
-                      {/* Cliente / Contacto */}
-                      <td style={{ padding: '12px 10px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <div
-                            style={{
-                              width: 36,
-                              height: 36,
-                              borderRadius: 9,
-                              background: !c.activo
-                                ? '#94A3B8'
-                                : c.es_miembro_plus
-                                ? 'linear-gradient(135deg, var(--marca) 0%, var(--uva) 100%)'
-                                : 'var(--uva)',
-                              color: c.es_miembro_plus ? '#FEDD00' : '#FFFFFF',
-                              display: 'grid',
-                              placeItems: 'center',
-                              fontWeight: 800,
-                              fontSize: 13,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {c.nombre_completo?.charAt(0).toUpperCase() || '?'}
-                          </div>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 700, color: 'var(--texto)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span>{c.nombre_completo}</span>
-                              {c.nombre_negocio && (
-                                <span
-                                  style={{
-                                    fontSize: 10.5,
-                                    padding: '1px 7px',
-                                    borderRadius: 999,
-                                    background: '#F3EEFA',
-                                    color: 'var(--uva)',
-                                    fontWeight: 700,
-                                  }}
-                                >
-                                  {c.nombre_negocio}
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--tenue)', marginTop: 1 }}>
-                              {c.correo}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--texto-2)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span>{formatearTelefono(c.telefono)}</span>
-                              {telDigitos.length >= 10 && (
-                                <a
-                                  href={`https://wa.me/52${telDigitos.slice(-10)}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  style={{
-                                    fontSize: 10.5,
-                                    fontWeight: 700,
-                                    color: '#047857',
-                                    textDecoration: 'none',
-                                    background: '#E8F7EF',
-                                    padding: '1px 6px',
-                                    borderRadius: 999,
-                                  }}
-                                  title="Contactar cliente por WhatsApp"
-                                >
-                                  WhatsApp ↗
-                                </a>
-                              )}
-                              {c.acepta_promos_wa && (
-                                <span style={{ fontSize: 10, color: '#047857', fontWeight: 700 }}>
-                                  · Promos OK
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Segmento / Candy Plus */}
-                      <td style={{ padding: '12px 10px' }}>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-                          <span
-                            style={{
-                              display: 'inline-block',
-                              padding: '3px 9px',
-                              borderRadius: 999,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              background:
-                                c.tipo_cliente === 'mayorista'
-                                  ? 'rgba(37, 99, 235, 0.12)'
-                                  : 'rgba(59, 13, 84, 0.09)',
-                              color: c.tipo_cliente === 'mayorista' ? '#1D4ED8' : 'var(--uva)',
-                            }}
-                          >
-                            {c.tipo_cliente === 'mayorista' ? 'Mayorista' : 'Menudeo'}
-                          </span>
-
-                          {c.es_miembro_plus && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                padding: '3px 9px',
-                                borderRadius: 999,
-                                fontSize: 11,
-                                fontWeight: 800,
-                                background: '#FFF8D6',
-                                color: '#9A6B00',
-                                border: '1px solid #FDE68A',
-                              }}
-                            >
-                              ★ Candy Plus
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--tenue)', marginTop: 4 }}>
-                          {c.sucursal_preferida
-                            ? `Pickup: ${c.sucursal_preferida}`
-                            : c.direccion_completa
-                            ? `Envío C.P. ${c.direccion_cp}`
-                            : 'Sin entrega guardada'}
-                        </div>
-                      </td>
-
-                      {/* Verificación y CFDI 4.0 */}
-                      <td style={{ padding: '12px 10px' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
-                          {c.cumple_rn02 ? (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 5,
-                                padding: '3px 9px',
-                                borderRadius: 999,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                background: '#E8F7EF',
-                                color: '#007A3B',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              <ErpIcon name="check" size={11} />
-                              Verificado
-                            </span>
-                          ) : (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 5,
-                                padding: '3px 9px',
-                                borderRadius: 999,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                background: '#FEF3C7',
-                                color: '#92400E',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              <ErpIcon name="clock" size={11} />
-                              {!c.email_confirmado ? 'Correo sin confirmar' : 'Falta teléfono'}
-                            </span>
-                          )}
-
-                          <span style={{ fontSize: 11, color: c.fiscal_completo ? 'var(--uva)' : 'var(--tenue)', fontWeight: c.fiscal_completo ? 700 : 500 }}>
-                            {c.fiscal_completo ? `CFDI 4.0 · ${c.rfc}` : 'CFDI: Sin captura'}
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* Compras y Saldo a Favor */}
-                      <td style={{ padding: '12px 10px' }}>
-                        <div style={{ fontWeight: 700, color: 'var(--texto)' }}>
-                          {pedidosVal} pedido(s) · {formatoMoneda(montoAcum)}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 3, flexWrap: 'wrap' }}>
-                          <span
-                            style={{
-                              fontSize: 11.5,
-                              fontWeight: 800,
-                              color: saldo > 0 ? '#007A3B' : 'var(--tenue)',
-                              background: saldo > 0 ? '#E8F7EF' : 'transparent',
-                              padding: saldo > 0 ? '1px 7px' : 0,
-                              borderRadius: 999,
-                            }}
-                          >
-                            Saldo: {formatoMoneda(saldo)}
-                          </span>
-                          <span style={{ fontSize: 11, color: 'var(--tenue)' }}>
-                            · ♥ {c.estadisticas?.total_items_guardados || 0} guardados
-                          </span>
-                        </div>
-                      </td>
-
-                      {/* Estatus / Alta */}
-                      <td style={{ padding: '12px 10px' }}>
-                        {c.activo ? (
-                          <span className="erp-badge erp-badge--verde">
-                            <span className="erp-badge__dot" />
-                            Activo
-                          </span>
-                        ) : (
-                          <div>
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                padding: '3px 9px',
-                                borderRadius: 999,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                background: '#FDECE8',
-                                color: '#C8320A',
-                              }}
-                            >
-                              Suspendido
-                            </span>
-                            {c.motivo_baja && (
-                              <div style={{ fontSize: 10.5, color: 'var(--tenue)', marginTop: 2, maxWidth: 150 }}>
-                                {c.motivo_baja}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                        <div style={{ fontSize: 11, color: 'var(--tenue)', marginTop: 4 }}>
-                          Alta: {formatearFecha(c.fecha_registro)}
-                        </div>
-                      </td>
-
-                      {/* Acciones */}
-                      <td style={{ padding: '12px 10px', textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                          {c.activo && !c.email_confirmado && (
-                            <button
-                              type="button"
-                              disabled={reenviandoId === c.id_cliente}
-                              onClick={() => reenviarCorreoConfirmacion(c)}
-                              className="erp-btn erp-btn--secundario"
-                              style={{ padding: '5px 9px', fontSize: 11.5 }}
-                              title="Reenviar enlace de confirmación de cuenta web"
-                            >
-                              <ErpIcon name="mail" size={13} />
-                              <span>{reenviandoId === c.id_cliente ? 'Enviando...' : 'Reenviar'}</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => abrirExpediente(c, 'perfil')}
-                            className="erp-btn erp-btn--secundario"
-                            style={{ padding: '5px 10px', fontSize: 11.5 }}
-                          >
-                            Expediente
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => abrirModalSaldo(c)}
-                            className="erp-btn erp-btn--secundario"
-                            style={{
-                              padding: '5px 10px',
-                              fontSize: 11.5,
-                              color: 'var(--uva)',
-                              borderColor: 'var(--linea-2)',
-                            }}
-                            title="Abonar o ajustar Saldo a Favor (Política Cero Efectivo)"
-                          >
-                            <ErpIcon name="wallet" size={13} />
-                            <span>Saldo</span>
-                          </button>
-
-                          {operadorRol === 'admin' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setClienteBaja(c);
-                                setMotivoBaja('');
-                              }}
-                              className="erp-btn erp-btn--secundario"
-                              style={{
-                                padding: '5px 10px',
-                                fontSize: 11.5,
-                                color: c.activo ? '#C8320A' : '#007A3B',
-                                borderColor: c.activo ? '#F7C5B8' : '#A7F3D0',
-                              }}
-                            >
-                              {c.activo ? 'Suspender' : 'Reactivar'}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* ══════════ MODAL 1: EXPEDIENTE INTEGRAL DEL CLIENTE ══════════ */}
-      {clienteExpediente && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(24, 10, 34, 0.56)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 105,
-            display: 'grid',
-            placeItems: 'center',
-            padding: 16,
-          }}
-          onClick={() => setClienteExpediente(null)}
-        >
-          <form
-            onSubmit={guardarExpediente}
-            onClick={e => e.stopPropagation()}
-            className="erp-card"
-            style={{
-              width: 'min(720px, 100%)',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              margin: 0,
-            }}
-          >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon name="users" size={18} style={{ color: 'var(--marca)' }} />
-                <span>Expediente de Cliente · {clienteExpediente.nombre_completo}</span>
-              </div>
-              <button type="button" onClick={() => setClienteExpediente(null)} className="cerrar">
-                ✕
-              </button>
-            </div>
-
-            <div className="erp-segmented" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={tabExpediente === 'perfil' ? 'activo' : ''}
-                onClick={() => setTabExpediente('perfil')}
-              >
-                <ErpIcon name="users" size={14} />
-                <span>Perfil y Candy Plus</span>
-              </button>
-              <button
-                type="button"
-                className={tabExpediente === 'logistica_cfdi' ? 'activo' : ''}
-                onClick={() => setTabExpediente('logistica_cfdi')}
-              >
-                <ErpIcon name="clipboard" size={14} />
-                <span>Entrega y CFDI 4.0</span>
-              </button>
-              <button
-                type="button"
-                className={tabExpediente === 'actividad' ? 'activo' : ''}
-                onClick={() => setTabExpediente('actividad')}
-              >
-                <ErpIcon name="wallet" size={14} />
-                <span>
-                  Pedidos ({clienteExpediente.estadisticas?.total_pedidos || 0}) y Saldo
-                </span>
-              </button>
-            </div>
-
-            {errorExpediente && (
-              <div
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: 8,
-                  background: '#FDECE8',
-                  border: '1px solid #F7C5B8',
-                  color: '#C8320A',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  marginBottom: 14,
-                }}
-              >
-                {errorExpediente}
-              </div>
-            )}
-
-            {tabExpediente === 'perfil' && (
-              <div style={{ display: 'grid', gap: 14 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">Nombre Completo *</label>
-                    <input
-                      required
-                      className="erp-input"
-                      value={formExpediente.nombre_completo}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, nombre_completo: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Correo Electrónico Registrado</label>
-                    <input
-                      disabled
-                      className="erp-input"
-                      style={{ opacity: 0.75, cursor: 'not-allowed' }}
-                      value={formExpediente.correo}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">Teléfono Celular / WhatsApp</label>
-                    <input
-                      className="erp-input"
-                      placeholder="10 dígitos (ej. 2221234567)"
-                      maxLength={15}
-                      value={formExpediente.telefono}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, telefono: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Segmento Comercial</label>
-                    <ErpSelect
-                      value={formExpediente.tipo_cliente}
-                      onChange={val =>
-                        setFormExpediente({ ...formExpediente, tipo_cliente: val })
-                      }
-                      options={[
-                        { value: 'menudeo', label: 'Cliente Menudeo' },
-                        { value: 'mayorista', label: 'Cliente Mayorista / Negocio' },
-                      ]}
-                      searchable={false}
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Nombre del Negocio / Dulcería</label>
-                    <input
-                      className="erp-input"
-                      placeholder="Opcional (para mayoristas)"
-                      value={formExpediente.nombre_negocio}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, nombre_negocio: e.target.value })
-                      }
-                    />
-                  </div>
-                </div>
-
-                {/* Bloque de Lealtad Candy Plus */}
-                <div
-                  style={{
-                    padding: '13px 15px',
-                    borderRadius: 12,
-                    background: '#FCF9FE',
-                    border: '1px solid var(--linea)',
-                    display: 'grid',
-                    gap: 10,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                    <div>
-                      <b style={{ fontSize: 13.5, color: 'var(--uva)' }}>
-                        Programa de Lealtad Candy Plus
-                      </b>
-                      <div style={{ fontSize: 12, color: 'var(--texto-2)', marginTop: 2 }}>
-                        Avance histórico: <b>{clienteExpediente.estadisticas?.pedidos_validos || 0}</b> / {configPlus.plus_min_pedidos} pedidos ·{' '}
-                        <b>{formatoMoneda(clienteExpediente.estadisticas?.monto_acumulado || 0)}</b> / {formatoMoneda(configPlus.plus_min_monto)}
-                      </div>
-                    </div>
-
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700, color: 'var(--texto)', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={formExpediente.es_miembro_plus}
-                        onChange={e =>
-                          setFormExpediente({
-                            ...formExpediente,
-                            es_miembro_plus: e.target.checked,
-                            plus_manual: e.target.checked,
-                          })
-                        }
-                      />
-                      <span>Membresía Candy Plus Activa</span>
-                    </label>
-                  </div>
-
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--texto-2)', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={formExpediente.acepta_promos_wa}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, acepta_promos_wa: e.target.checked })
-                      }
-                    />
-                    <span>Cliente autoriza avisos y promociones exclusivas por WhatsApp</span>
-                  </label>
-                </div>
-
-                <div>
-                  <label className="erp-label">Notas Internas SIGE Candy / CRM</label>
-                  <textarea
-                    rows={3}
-                    className="erp-input"
-                    style={{ resize: 'vertical' }}
-                    placeholder="Observaciones para asesores CRM, preferencias de compra mayoreo o acuerdos..."
-                    value={formExpediente.notas_erp}
-                    onChange={e =>
-                      setFormExpediente({ ...formExpediente, notas_erp: e.target.value })
-                    }
-                  />
-                </div>
-              </div>
-            )}
-
-            {tabExpediente === 'logistica_cfdi' && (
-              <div style={{ display: 'grid', gap: 14 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--uva)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  1. Entrega a Domicilio y Click & Collect
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">Sucursal Preferida Click & Collect</label>
-                    <ErpSelect
-                      value={formExpediente.sucursal_preferida}
-                      onChange={val =>
-                        setFormExpediente({ ...formExpediente, sucursal_preferida: val })
-                      }
-                      options={opcionesSucursal}
-                      searchable={false}
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Código Postal de Entrega</label>
-                    <input
-                      className="erp-input"
-                      maxLength={5}
-                      placeholder="Ej. 72000"
-                      value={formExpediente.direccion_cp}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, direccion_cp: e.target.value })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">Calle y Número</label>
-                    <input
-                      className="erp-input"
-                      placeholder="Calle, número exterior e interior"
-                      value={formExpediente.direccion_calle}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, direccion_calle: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Colonia / Fraccionamiento</label>
-                    <input
-                      className="erp-input"
-                      placeholder="Colonia"
-                      value={formExpediente.direccion_colonia}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, direccion_colonia: e.target.value })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="erp-label">Referencias de Entrega</label>
-                  <input
-                    className="erp-input"
-                    placeholder="Entre calles, color de fachada, horario..."
-                    value={formExpediente.direccion_referencias}
-                    onChange={e =>
-                      setFormExpediente({
-                        ...formExpediente,
-                        direccion_referencias: e.target.value,
-                      })
-                    }
-                  />
-                </div>
-
-                <div
-                  style={{
-                    borderTop: '1px solid var(--linea)',
-                    paddingTop: 12,
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    color: 'var(--uva)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                  }}
-                >
-                  2. Datos Fiscales para Autofacturación CFDI 4.0
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">RFC</label>
-                    <input
-                      className="erp-input"
-                      maxLength={13}
-                      placeholder="XAXX010101000"
-                      style={{ textTransform: 'uppercase' }}
-                      value={formExpediente.rfc}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, rfc: e.target.value.toUpperCase() })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Razón Social (Tal cual Constancia SAT)</label>
-                    <input
-                      className="erp-input"
-                      placeholder="Nombre o denominación sin régimen societario"
-                      style={{ textTransform: 'uppercase' }}
-                      value={formExpediente.razon_social}
-                      onChange={e =>
-                        setFormExpediente({
-                          ...formExpediente,
-                          razon_social: e.target.value.toUpperCase(),
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">Régimen Fiscal SAT</label>
-                    <ErpSelect
-                      value={formExpediente.regimen_fiscal}
-                      onChange={val =>
-                        setFormExpediente({ ...formExpediente, regimen_fiscal: val })
-                      }
-                      options={REGIMENES_SAT}
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Uso de CFDI</label>
-                    <ErpSelect
-                      value={formExpediente.uso_cfdi}
-                      onChange={val => setFormExpediente({ ...formExpediente, uso_cfdi: val })}
-                      options={USOS_CFDI}
-                      searchable={false}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 12 }}>
-                  <div>
-                    <label className="erp-label">C.P. Domicilio Fiscal</label>
-                    <input
-                      className="erp-input"
-                      maxLength={5}
-                      placeholder="72000"
-                      value={formExpediente.cp_fiscal}
-                      onChange={e =>
-                        setFormExpediente({ ...formExpediente, cp_fiscal: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className="erp-label">Correo para Envío de XML y PDF</label>
-                    <input
-                      type="email"
-                      className="erp-input"
-                      placeholder={formExpediente.correo}
-                      value={formExpediente.correo_facturacion}
-                      onChange={e =>
-                        setFormExpediente({
-                          ...formExpediente,
-                          correo_facturacion: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {tabExpediente === 'actividad' && (
-              <div style={{ display: 'grid', gap: 14 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
-                  <div style={{ padding: 12, borderRadius: 10, background: '#FAF7FC', border: '1px solid var(--linea)' }}>
-                    <small style={{ fontSize: 11, color: 'var(--tenue)', fontWeight: 700 }}>SALDO A FAVOR</small>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: '#007A3B', marginTop: 2 }}>
-                      {formatoMoneda(clienteExpediente.saldo_a_favor)}
-                    </div>
-                  </div>
-                  <div style={{ padding: 12, borderRadius: 10, background: '#FAF7FC', border: '1px solid var(--linea)' }}>
-                    <small style={{ fontSize: 11, color: 'var(--tenue)', fontWeight: 700 }}>COMPRAS ACUMULADAS</small>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--texto)', marginTop: 2 }}>
-                      {formatoMoneda(clienteExpediente.estadisticas?.monto_acumulado || 0)}
-                    </div>
-                  </div>
-                  <div style={{ padding: 12, borderRadius: 10, background: '#FAF7FC', border: '1px solid var(--linea)' }}>
-                    <small style={{ fontSize: 11, color: 'var(--tenue)', fontWeight: 700 }}>LISTAS / FAVORITOS</small>
-                    <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--uva)', marginTop: 2 }}>
-                      {clienteExpediente.estadisticas?.total_listas || 0} lista(s) · {clienteExpediente.estadisticas?.total_items_guardados || 0} dulces
-                    </div>
-                  </div>
-                  <div style={{ padding: 12, borderRadius: 10, background: '#FAF7FC', border: '1px solid var(--linea)' }}>
-                    <small style={{ fontSize: 11, color: 'var(--tenue)', fontWeight: 700 }}>ÚLTIMO ACCESO</small>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--texto)', marginTop: 5 }}>
-                      {formatearFecha(clienteExpediente.ultimo_acceso, true)}
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                    <b style={{ fontSize: 13, color: 'var(--uva)' }}>Historial de Movimientos de Saldo a Favor</b>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const ref = clienteExpediente;
-                        setClienteExpediente(null);
-                        abrirModalSaldo(ref);
-                      }}
-                      className="erp-btn erp-btn--secundario"
-                      style={{ padding: '5px 10px', fontSize: 11.5 }}
-                    >
-                      <ErpIcon name="plus" size={13} />
-                      <span>Registrar abono / cargo</span>
-                    </button>
-                  </div>
-
-                  {(!clienteExpediente.movimientos_saldo ||
-                    clienteExpediente.movimientos_saldo.length === 0) ? (
-                    <div style={{ padding: 16, borderRadius: 10, border: '1px dashed var(--linea-2)', fontSize: 12.5, color: 'var(--tenue)', textAlign: 'center' }}>
-                      Este cliente aún no registra movimientos de saldo a favor.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'grid', gap: 6, maxHeight: 170, overflowY: 'auto' }}>
-                      {clienteExpediente.movimientos_saldo.map(mov => (
-                        <div
-                          key={mov.id_movimiento}
-                          style={{
-                            padding: '8px 12px',
-                            borderRadius: 9,
-                            border: '1px solid var(--linea)',
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 10,
-                            fontSize: 12,
-                          }}
-                        >
-                          <div>
-                            <b style={{ color: 'var(--texto)' }}>{mov.motivo}</b>
-                            {mov.folio_pedido && (
-                              <span style={{ marginLeft: 6, color: 'var(--marca)', fontWeight: 700 }}>
-                                ({mov.folio_pedido})
-                              </span>
-                            )}
-                            <div style={{ fontSize: 11, color: 'var(--tenue)' }}>
-                              {formatearFecha(mov.created_at, true)} · {mov.registrado_por || 'SIGE Candy'}
-                            </div>
-                          </div>
-                          <div style={{ textAlign: 'right', fontWeight: 800, color: mov.tipo === 'abono' ? '#007A3B' : '#C8320A' }}>
-                            {mov.tipo === 'abono' ? '+' : '−'}
-                            {formatoMoneda(mov.monto)}
-                            <div style={{ fontSize: 10.5, color: 'var(--tenue)', fontWeight: 600 }}>
-                              Saldo: {formatoMoneda(mov.saldo_nuevo)}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <b style={{ display: 'block', fontSize: 13, color: 'var(--uva)', marginBottom: 8 }}>
-                    Pedidos Recientes en Tienda Web
-                  </b>
-                  {(!clienteExpediente.pedidos_recientes ||
-                    clienteExpediente.pedidos_recientes.length === 0) ? (
-                    <div style={{ padding: 16, borderRadius: 10, border: '1px dashed var(--linea-2)', fontSize: 12.5, color: 'var(--tenue)', textAlign: 'center' }}>
-                      El cliente aún no tiene pedidos registrados en tbl_pedidos.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'grid', gap: 6, maxHeight: 170, overflowY: 'auto' }}>
-                      {clienteExpediente.pedidos_recientes.map(ped => (
-                        <div
-                          key={ped.id_pedido}
-                          style={{
-                            padding: '8px 12px',
-                            borderRadius: 9,
-                            border: '1px solid var(--linea)',
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            fontSize: 12,
-                          }}
-                        >
-                          <div>
-                            <b style={{ fontFamily: 'monospace', color: 'var(--uva)' }}>{ped.folio}</b>
-                            <span style={{ marginLeft: 8, color: 'var(--texto-2)' }}>
-                              {ped.tipo_entrega === 'pickup'
-                                ? `Pickup: ${ped.sucursal_recoleccion || '2 Norte'}`
-                                : 'Envío a domicilio'}
-                            </span>
-                            <div style={{ fontSize: 11, color: 'var(--tenue)' }}>
-                              {formatearFecha(ped.fecha_pedido, true)} · Pago: {ped.estado_pago} · Pedido: {ped.estado_pedido}
-                            </div>
-                          </div>
-                          <b style={{ fontSize: 13, color: 'var(--texto)' }}>
-                            {formatoMoneda(ped.total)}
-                          </b>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 10,
-                marginTop: 20,
-                paddingTop: 14,
-                borderTop: '1px solid var(--linea)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setClienteExpediente(null)}
-                className="erp-btn erp-btn--secundario"
-              >
-                Cerrar
-              </button>
-              {tabExpediente !== 'actividad' && (
+        {hayFiltrosActivos && (
+          <div className="erp-workbar__active-strip">
+            <div className="erp-filter-chips">
+              {busqueda.trim() && (
                 <button
-                  type="submit"
-                  disabled={guardandoExpediente}
-                  className="erp-btn erp-btn--primario"
+                  type="button"
+                  className="erp-filter-chip"
+                  onClick={() => setBusqueda('')}
                 >
-                  <ErpIcon name="check" size={16} />
-                  <span>{guardandoExpediente ? 'Guardando...' : 'Guardar Expediente'}</span>
+                  <span>Búsqueda: &ldquo;{busqueda.trim()}&rdquo;</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+              {filtroSegmento !== 'todos' && (
+                <button
+                  type="button"
+                  className="erp-filter-chip"
+                  onClick={() => setFiltroSegmento('todos')}
+                >
+                  <span>Cartera: {etiquetaSegmentoActivo}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              )}
+              {filtroEstatus !== 'todos' && (
+                <button
+                  type="button"
+                  className="erp-filter-chip"
+                  onClick={() => setFiltroEstatus('todos')}
+                >
+                  <span>Estatus: {etiquetaEstatusActivo}</span>
+                  <span aria-hidden="true">×</span>
                 </button>
               )}
             </div>
-          </form>
-        </div>
-      )}
 
-      {/* ══════════ MODAL 2: SALDO A FAVOR — POLÍTICA CERO EFECTIVO ══════════ */}
-      {clienteSaldo && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(24, 10, 34, 0.56)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 106,
-            display: 'grid',
-            placeItems: 'center',
-            padding: 16,
-          }}
-          onClick={() => setClienteSaldo(null)}
-        >
-          <form
-            onSubmit={aplicarMovimientoSaldo}
-            onClick={e => e.stopPropagation()}
-            className="erp-card"
-            style={{ width: 'min(500px, 100%)', margin: 0 }}
-          >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon name="wallet" size={18} style={{ color: '#007A3B' }} />
-                <span>Saldo a Favor · Política Cero Efectivo</span>
-              </div>
-              <button type="button" onClick={() => setClienteSaldo(null)} className="cerrar">
-                ✕
-              </button>
-            </div>
-
-            <div
-              style={{
-                padding: '10px 13px',
-                borderRadius: 10,
-                background: '#FAF7FC',
-                border: '1px solid var(--linea)',
-                marginBottom: 14,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
+            <button
+              type="button"
+              onClick={limpiarFiltros}
+              className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
             >
-              <div>
-                <b style={{ fontSize: 13, color: 'var(--texto)', display: 'block' }}>
-                  {clienteSaldo.nombre_completo}
-                </b>
-                <small style={{ fontSize: 11.5, color: 'var(--tenue)' }}>{clienteSaldo.correo}</small>
-              </div>
-              <div style={{ textAlign: 'right' }}>
-                <small style={{ fontSize: 10.5, color: 'var(--tenue)', fontWeight: 700, display: 'block' }}>
-                  SALDO ACTUAL
-                </small>
-                <b style={{ fontSize: 17, color: '#007A3B' }}>
-                  {formatoMoneda(clienteSaldo.saldo_a_favor)}
-                </b>
-              </div>
-            </div>
-
-            {errorSaldo && (
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  background: '#FDECE8',
-                  border: '1px solid #F7C5B8',
-                  color: '#C8320A',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  marginBottom: 12,
-                }}
-              >
-                {errorSaldo}
-              </div>
-            )}
-
-            <div style={{ display: 'grid', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="erp-label">Tipo de Movimiento *</label>
-                  <ErpSelect
-                    value={formSaldo.tipo}
-                    onChange={val => setFormSaldo({ ...formSaldo, tipo: val })}
-                    options={[
-                      { value: 'abono', label: 'Abono (+ Saldo a Favor)' },
-                      { value: 'cargo', label: 'Cargo (− Descontar Saldo)' },
-                    ]}
-                    searchable={false}
-                  />
-                </div>
-                <div>
-                  <label className="erp-label">Monto (MXN) *</label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    placeholder="0.00"
-                    className="erp-input"
-                    value={formSaldo.monto}
-                    onChange={e => setFormSaldo({ ...formSaldo, monto: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="erp-label">Motivo del Movimiento *</label>
-                <ErpSelect
-                  value={formSaldo.motivo}
-                  onChange={val => setFormSaldo({ ...formSaldo, motivo: val })}
-                  options={MOTIVOS_SALDO}
-                  searchable={false}
-                />
-              </div>
-
-              <div>
-                <label className="erp-label">Folio de Pedido Relacionado (Opcional)</label>
-                <input
-                  className="erp-input"
-                  placeholder="Ej. CND-2026-0042"
-                  value={formSaldo.folio_pedido}
-                  onChange={e => setFormSaldo({ ...formSaldo, folio_pedido: e.target.value })}
-                />
-              </div>
-
-              <div>
-                <label className="erp-label">Detalle para Bitácora y Estado de Cuenta</label>
-                <input
-                  className="erp-input"
-                  placeholder="Descripción breve de la garantía, lote o bonificación..."
-                  value={formSaldo.descripcion}
-                  onChange={e => setFormSaldo({ ...formSaldo, descripcion: e.target.value })}
-                />
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 10,
-                marginTop: 18,
-                paddingTop: 14,
-                borderTop: '1px solid var(--linea)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setClienteSaldo(null)}
-                className="erp-btn erp-btn--secundario"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={procesandoSaldo}
-                className="erp-btn erp-btn--primario"
-              >
-                <ErpIcon name="check" size={16} />
-                <span>{procesandoSaldo ? 'Aplicando...' : 'Confirmar Movimiento'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* ══════════ MODAL 3: SUSPENSIÓN / REACTIVACIÓN DE CUENTA WEB ══════════ */}
-      {clienteBaja && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(24, 10, 34, 0.56)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 107,
-            display: 'grid',
-            placeItems: 'center',
-            padding: 16,
-          }}
-          onClick={() => setClienteBaja(null)}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            className="erp-card"
-            style={{ width: 'min(460px, 100%)', margin: 0 }}
-          >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon
-                  name={clienteBaja.activo ? 'alert' : 'check'}
-                  size={18}
-                  style={{ color: clienteBaja.activo ? '#C8320A' : '#007A3B' }}
-                />
-                <span>
-                  {clienteBaja.activo ? 'Suspender Cuenta de Cliente' : 'Reactivar Cuenta de Cliente'}
-                </span>
-              </div>
-              <button type="button" onClick={() => setClienteBaja(null)} className="cerrar">
-                ✕
-              </button>
-            </div>
-
-            <p style={{ fontSize: 13, color: 'var(--texto-2)', lineHeight: 1.5, margin: '0 0 14px' }}>
-              {clienteBaja.activo
-                ? `Al suspender a ${clienteBaja.nombre_completo} (${clienteBaja.correo}), no podrá finalizar compras en la tienda en línea hasta ser reactivado.`
-                : `Se restaurará el acceso de compra en línea para ${clienteBaja.nombre_completo} conservando su historial y saldo a favor.`}
-            </p>
-
-            {clienteBaja.activo && (
-              <div style={{ marginBottom: 16 }}>
-                <label className="erp-label">Motivo de suspensión (Auditoría) *</label>
-                <input
-                  className="erp-input"
-                  placeholder="Ej. Solicitud del titular, uso indebido de cupones..."
-                  value={motivoBaja}
-                  onChange={e => setMotivoBaja(e.target.value)}
-                />
-              </div>
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button
-                type="button"
-                onClick={() => setClienteBaja(null)}
-                className="erp-btn erp-btn--secundario"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={procesandoEstatus}
-                onClick={confirmarCambioEstatus}
-                className="erp-btn erp-btn--primario"
-                style={{
-                  background: clienteBaja.activo ? '#C8320A' : '#007A3B',
-                  borderColor: clienteBaja.activo ? '#C8320A' : '#007A3B',
-                }}
-              >
-                <span>
-                  {procesandoEstatus
-                    ? 'Procesando...'
-                    : clienteBaja.activo
-                    ? 'Confirmar Suspensión'
-                    : 'Confirmar Reactivación'}
-                </span>
-              </button>
-            </div>
+              Limpiar filtros
+            </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* ══════════ MODAL 4: PARÁMETROS GLOBALES CANDY PLUS ══════════ */}
-      {modalConfigPlus && (
+      {/* Directorio de Clientes en tabla corporativa .erp-tabla */}
+      <div
+        key={`clientes-tabla-${filtroSegmento}-${filtroEstatus}`}
+        className="erp-tabla-wrap erp-view-switch"
+      >
+        <table className="erp-tabla erp-tabla--clientes">
+          <thead>
+            <tr>
+              <th>Cliente / Contacto</th>
+              <th>Tipo de cliente</th>
+              <th>Verificación y CFDI</th>
+              <th>Compras y Saldo a Favor</th>
+              <th>Estatus / Alta</th>
+              <th style={{ textAlign: 'right' }}>Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cargando ? (
+              <tr>
+                <td colSpan={6} style={{ padding: 44, textAlign: 'center', color: 'var(--erp-text-muted)' }}>
+                  Cargando cartera de clientes de la tienda en línea...
+                </td>
+              </tr>
+            ) : clientesFiltrados.length === 0 ? (
+              <tr>
+                <td colSpan={6} style={{ padding: 44, textAlign: 'center', color: 'var(--erp-text-muted)' }}>
+                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontWeight: 600, color: 'var(--erp-text)' }}>
+                      No se encontraron clientes registrados con los filtros seleccionados.
+                    </span>
+                    {hayFiltrosActivos && (
+                      <button
+                        type="button"
+                        onClick={limpiarFiltros}
+                        className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                      >
+                        Limpiar filtros
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              clientesFiltrados.map(c => {
+                const telDigitos = String(c.telefono || '').replace(/\D/g, '');
+                const pedidosVal = Number(c.estadisticas?.pedidos_validos || 0);
+                const montoAcum = Number(c.estadisticas?.monto_acumulado || 0);
+                const saldo = Number(c.saldo_a_favor || 0);
+                const guardados = Number(c.estadisticas?.total_items_guardados || 0);
+
+                return (
+                  <tr
+                    key={c.id_cliente}
+                    style={{ opacity: c.activo ? 1 : 0.66 }}
+                  >
+                    {/* Cliente / Contacto */}
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
+                        <div
+                          className={`erp-user-avatar ${!c.activo ? 'erp-user-avatar--inactivo' : ''}`}
+                          style={
+                            c.activo && c.es_miembro_plus
+                              ? { background: 'linear-gradient(135deg, #EC008C 0%, #3C1053 100%)', color: '#FEDD00' }
+                              : undefined
+                          }
+                        >
+                          {obtenerIniciales(c.nombre_completo)}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, color: 'var(--erp-text)', fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span>{c.nombre_completo}</span>
+                            {c.nombre_negocio && (
+                              <span className="erp-badge erp-badge--uva" style={{ fontSize: 10, padding: '1px 7px' }}>
+                                {c.nombre_negocio}
+                              </span>
+                            )}
+                            {c.es_personal_interno && (
+                              <span className="erp-badge erp-badge--uva" style={{ fontSize: 10, padding: '1px 7px' }}>
+                                Personal interno
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--erp-text-muted)', marginTop: 1 }}>
+                            {c.correo}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--erp-text-2)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' }}>
+                            <span>{formatearTelefono(c.telefono)}</span>
+                            {telDigitos.length >= 10 && (
+                              <a
+                                href={`https://wa.me/52${telDigitos.slice(-10)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  color: '#047857',
+                                  textDecoration: 'none',
+                                  background: '#ECFDF5',
+                                  border: '1px solid #BBF7D0',
+                                  padding: '1px 7px',
+                                  borderRadius: 999,
+                                }}
+                                title="Contactar cliente por WhatsApp"
+                              >
+                                WhatsApp ↗
+                              </a>
+                            )}
+                            {c.acepta_promos_wa && (
+                              <span style={{ fontSize: 10.5, color: '#047857', fontWeight: 600 }}>
+                                · Promos OK
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Tipo de cliente / Candy Plus */}
+                    <td>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                        <span
+                          className="erp-badge"
+                          style={{
+                            background:
+                              c.tipo_cliente === 'mayorista'
+                                ? 'rgba(37, 99, 235, 0.10)'
+                                : '#F4F1F8',
+                            color: c.tipo_cliente === 'mayorista' ? '#1D4ED8' : 'var(--erp-uva)',
+                          }}
+                        >
+                          {c.tipo_cliente === 'mayorista' ? 'Mayorista' : 'Menudeo'}
+                        </span>
+
+                        {c.es_miembro_plus && (
+                          <span className="erp-badge erp-badge--amarillo" style={{ fontWeight: 700 }}>
+                            ★ Candy Plus
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 4 }}>
+                        {c.sucursal_preferida
+                          ? `Recolección: ${c.sucursal_preferida}`
+                          : c.direccion_completa
+                          ? `Envío C.P. ${c.direccion_cp}`
+                          : 'Sin dirección registrada'}
+                      </div>
+                    </td>
+
+                    {/* Verificación y CFDI 4.0 */}
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                        {c.cumple_rn02 ? (
+                          <span className="erp-badge erp-badge--verde" style={{ whiteSpace: 'nowrap' }}>
+                            <ErpIcon name="check" size={11} />
+                            <span>Verificado</span>
+                          </span>
+                        ) : (
+                          <span className="erp-badge erp-badge--amarillo" style={{ whiteSpace: 'nowrap' }}>
+                            <ErpIcon name="clock" size={11} />
+                            <span>{!c.email_confirmado ? 'Correo sin confirmar' : 'Falta teléfono'}</span>
+                          </span>
+                        )}
+
+                        <span
+                          style={{
+                            fontSize: 11.5,
+                            color: c.fiscal_completo ? 'var(--erp-uva)' : 'var(--erp-text-muted)',
+                            fontWeight: c.fiscal_completo ? 700 : 500,
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          {c.fiscal_completo ? `CFDI 4.0 · ${c.rfc}` : 'Facturación: Sin datos'}
+                        </span>
+                      </div>
+                    </td>
+
+                    {/* Compras y Saldo a Favor */}
+                    <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      <div style={{ fontWeight: 700, color: 'var(--erp-text)', fontSize: 13 }}>
+                        {pedidosVal} {pedidosVal === 1 ? 'pedido' : 'pedidos'} · {formatoMoneda(montoAcum)}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 3, flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: saldo > 0 ? 700 : 600,
+                            color: saldo > 0 ? '#047857' : 'var(--erp-text-muted)',
+                            background: saldo > 0 ? '#ECFDF5' : 'transparent',
+                            border: saldo > 0 ? '1px solid #BBF7D0' : 'none',
+                            padding: saldo > 0 ? '1px 7px' : 0,
+                            borderRadius: 999,
+                          }}
+                        >
+                          Saldo: {formatoMoneda(saldo)}
+                        </span>
+                        <span style={{ fontSize: 11.5, color: 'var(--erp-text-muted)' }}>
+                          · ♥ {guardados} {guardados === 1 ? 'guardado' : 'guardados'}
+                        </span>
+                      </div>
+                    </td>
+
+                    {/* Estatus / Alta */}
+                    <td>
+                      {c.activo ? (
+                        <span className="erp-badge erp-user-status-activo">
+                          <span className="erp-badge__dot" />
+                          <span>Activo</span>
+                        </span>
+                      ) : (
+                        <div>
+                          <span className="erp-badge">
+                            <span className="erp-badge__dot" />
+                            <span>Suspendido</span>
+                          </span>
+                          {c.motivo_baja && (
+                            <div style={{ fontSize: 11, color: 'var(--erp-text-muted)', marginTop: 3, maxWidth: 160 }}>
+                              {c.motivo_baja}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <div style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 4, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                        Alta: {formatearFecha(c.fecha_registro)}
+                      </div>
+                    </td>
+
+                    {/* Acciones */}
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div className="erp-client-actions">
+                        {c.activo && !c.email_confirmado && (
+                          <button
+                            type="button"
+                            disabled={reenviandoId === c.id_cliente}
+                            onClick={() => reenviarCorreoConfirmacion(c)}
+                            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                            title="Reenviar enlace de confirmación de cuenta"
+                          >
+                            <ErpIcon name="mail" size={13} />
+                            <span>{reenviandoId === c.id_cliente ? 'Enviando...' : 'Reenviar'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => abrirExpediente(c, 'perfil')}
+                          className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-btn-client-exp"
+                        >
+                          Expediente
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => abrirModalSaldo(c)}
+                          className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-btn-client-saldo"
+                          title="Abonar o ajustar Saldo a Favor (Solo saldo en tienda)"
+                        >
+                          <ErpIcon name="wallet" size={13} />
+                          <span>Saldo</span>
+                        </button>
+
+                        {operadorRol === 'admin' && (
+                          <button
+                            type="button"
+                            onClick={() => abrirDrawerBaja(c)}
+                            className={`erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill ${
+                              c.activo ? 'erp-btn-user-baja' : 'erp-btn-user-reactivar'
+                            }`}
+                          >
+                            {c.activo ? 'Suspender' : 'Reactivar'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* ══════════ DRAWER 1: EXPEDIENTE INTEGRAL DEL CLIENTE (PORTAL) ══════════ */}
+      {clienteExpediente && typeof document !== 'undefined' && createPortal((() => {
+        const pedidosValExp = Number(clienteExpediente.estadisticas?.pedidos_validos || 0);
+        const montoAcumExp = Number(clienteExpediente.estadisticas?.monto_acumulado || 0);
+        const saldoExp = Number(clienteExpediente.saldo_a_favor || 0);
+        const totalListasExp = Number(clienteExpediente.estadisticas?.total_listas || 0);
+        const totalDulcesExp = Number(clienteExpediente.estadisticas?.total_items_guardados || 0);
+        const metaPedidos = Math.max(1, Number(configPlus.plus_min_pedidos || 10));
+        const metaMonto = Math.max(1, Number(configPlus.plus_min_monto || 5000));
+        const pctAvancePlus = Math.min(
+          100,
+          Math.round(
+            (Math.min(1, pedidosValExp / metaPedidos) * 50) +
+            (Math.min(1, montoAcumExp / metaMonto) * 50)
+          )
+        );
+        const cfdiListo = Boolean(
+          formExpediente.rfc?.trim() &&
+          formExpediente.razon_social?.trim() &&
+          formExpediente.regimen_fiscal?.trim() &&
+          formExpediente.cp_fiscal?.trim()
+        );
+
+        return (
+          <div
+            className={`erp-drawer-backdrop ${cerrandoExpediente ? 'cerrando' : ''}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="erp-drawer-expediente-titulo"
+            onClick={cerrarExpediente}
+          >
+            <form
+              onSubmit={guardarExpediente}
+              onClick={e => e.stopPropagation()}
+              className={`erp-drawer ${cerrandoExpediente ? 'cerrando' : ''}`}
+              style={{ width: 'min(680px, 94vw)' }}
+            >
+              <header
+                className="erp-drawer__head"
+                style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12, paddingBottom: 14 }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                      <span className="erp-badge erp-badge--uva">Expediente de cliente</span>
+                      {clienteExpediente.es_personal_interno && (
+                        <span className="erp-badge erp-badge--marca">Personal interno</span>
+                      )}
+                      {clienteExpediente.es_miembro_plus && (
+                        <span className="erp-badge erp-badge--amarillo">★ Candy Plus</span>
+                      )}
+                    </div>
+                    <h2
+                      id="erp-drawer-expediente-titulo"
+                      style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--erp-text)', margin: '5px 0 2px', lineHeight: 1.25 }}
+                    >
+                      {clienteExpediente.nombre_completo}
+                    </h2>
+                    <p style={{ margin: 0, fontSize: 12, color: 'var(--erp-text-muted)' }}>
+                      {clienteExpediente.correo} · {formatearTelefono(clienteExpediente.telefono)}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={guardandoExpediente}
+                    onClick={cerrarExpediente}
+                    className="erp-modal__close"
+                    aria-label="Cerrar expediente de cliente"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div className="erp-segmented" style={{ flexWrap: 'wrap', alignSelf: 'flex-start' }}>
+                  <button
+                    type="button"
+                    className={tabExpediente === 'perfil' ? 'activo' : ''}
+                    onClick={() => setTabExpediente('perfil')}
+                  >
+                    <ErpIcon name="users" size={14} />
+                    <span>Perfil y Candy Plus</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={tabExpediente === 'logistica_cfdi' ? 'activo' : ''}
+                    onClick={() => setTabExpediente('logistica_cfdi')}
+                  >
+                    <ErpIcon name="clipboard" size={14} />
+                    <span>Entrega y CFDI 4.0</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={tabExpediente === 'actividad' ? 'activo' : ''}
+                    onClick={() => setTabExpediente('actividad')}
+                  >
+                    <ErpIcon name="wallet" size={14} />
+                    <span>
+                      Pedidos ({clienteExpediente.estadisticas?.total_pedidos || 0}) y Saldo
+                    </span>
+                  </button>
+                </div>
+              </header>
+
+              <div className="erp-drawer__body" style={{ paddingBottom: 28 }}>
+                {errorExpediente && (
+                  <div className="erp-user-callout erp-user-callout--danger" role="alert">
+                    <ErpIcon name="alert" size={16} style={{ marginTop: 1, flexShrink: 0 }} />
+                    <span style={{ fontWeight: 600 }}>{errorExpediente}</span>
+                  </div>
+                )}
+
+                <div key={tabExpediente} className="erp-view-switch" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                  {tabExpediente === 'perfil' && (
+                    <>
+                      <section className="erp-form-section">
+                        <div className="erp-form-section__head">
+                          <span className="erp-form-section__num">01</span>
+                          <h3 className="erp-form-section__title">Datos de identidad y tipo de cliente</h3>
+                          <span className="erp-form-section__rule" aria-hidden="true" />
+                        </div>
+
+                        <div className="erp-form-row-2">
+                          <div>
+                            <label className="erp-label">Nombre Completo *</label>
+                            <input
+                              required
+                              className="erp-input"
+                              value={formExpediente.nombre_completo}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, nombre_completo: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Correo Electrónico Registrado</label>
+                            <div style={{ position: 'relative' }}>
+                              <input
+                                disabled
+                                className="erp-input"
+                                style={{ opacity: 0.78, cursor: 'not-allowed', paddingRight: 36 }}
+                                value={formExpediente.correo}
+                              />
+                              {formExpediente.correo && (
+                                <button
+                                  type="button"
+                                  onClick={() => copiarDatoContacto(formExpediente.correo, 'Correo')}
+                                  className="erp-copy-mini"
+                                  title="Copiar correo"
+                                  aria-label="Copiar correo"
+                                >
+                                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="erp-form-row-3">
+                          <div>
+                            <label className="erp-label">Teléfono / WhatsApp</label>
+                            <div style={{ position: 'relative' }}>
+                              <input
+                                className="erp-input"
+                                style={{ paddingRight: formExpediente.telefono ? 34 : 12 }}
+                                placeholder="10 dígitos (ej. 2221234567)"
+                                maxLength={15}
+                                value={formExpediente.telefono}
+                                onChange={e =>
+                                  setFormExpediente({ ...formExpediente, telefono: e.target.value })
+                                }
+                              />
+                              {formExpediente.telefono && (
+                                <button
+                                  type="button"
+                                  onClick={() => copiarDatoContacto(formExpediente.telefono, 'Teléfono')}
+                                  className="erp-copy-mini"
+                                  title="Copiar teléfono"
+                                  aria-label="Copiar teléfono"
+                                >
+                                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div>
+                            <label className="erp-label">Tipo de cliente</label>
+                            <ErpSelect
+                              value={formExpediente.tipo_cliente}
+                              onChange={val =>
+                                setFormExpediente({ ...formExpediente, tipo_cliente: val })
+                              }
+                              options={[
+                                { value: 'menudeo', label: 'Cliente Menudeo' },
+                                { value: 'mayorista', label: 'Cliente Mayorista / Negocio' },
+                              ]}
+                              searchable={false}
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Nombre del Negocio</label>
+                            <input
+                              className="erp-input"
+                              placeholder="Opcional (mayoristas)"
+                              value={formExpediente.nombre_negocio}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, nombre_negocio: e.target.value })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </section>
+
+                      <section className="erp-form-section">
+                        <div className="erp-form-section__head">
+                          <span className="erp-form-section__num">02</span>
+                          <h3 className="erp-form-section__title">Programa Candy Plus y notas</h3>
+                          <span className="erp-form-section__rule" aria-hidden="true" />
+                        </div>
+
+                        <div
+                          style={{
+                            padding: '14px 16px',
+                            borderRadius: 14,
+                            background: '#FAF7FD',
+                            border: '1px solid #E9DFF4',
+                            display: 'grid',
+                            gap: 11,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                            <div>
+                              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--erp-uva)' }}>
+                                Programa de Lealtad Candy Plus
+                              </div>
+                              <div style={{ fontSize: 12, color: 'var(--erp-text-2)', marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                                Avance histórico: <strong>{pedidosValExp}</strong> / {configPlus.plus_min_pedidos}{' '}
+                                {Number(configPlus.plus_min_pedidos) === 1 ? 'pedido' : 'pedidos'} ·{' '}
+                                <strong>{formatoMoneda(montoAcumExp)}</strong> / {formatoMoneda(configPlus.plus_min_monto)}
+                              </div>
+                            </div>
+
+                            <span className="erp-badge erp-badge--uva" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                              {pctAvancePlus}% de meta
+                            </span>
+                          </div>
+
+                          <div className="erp-plus-meter" aria-label={`Avance Candy Plus ${pctAvancePlus}%`}>
+                            <div className="erp-plus-meter__fill" style={{ width: `${pctAvancePlus}%` }} />
+                          </div>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 9, paddingTop: 2 }}>
+                            <label className="erp-checkbox-row" style={{ fontSize: 13, fontWeight: 700, color: 'var(--erp-text)' }}>
+                              <input
+                                type="checkbox"
+                                className="erp-checkbox"
+                                checked={formExpediente.es_miembro_plus}
+                                onChange={e =>
+                                  setFormExpediente({
+                                    ...formExpediente,
+                                    es_miembro_plus: e.target.checked,
+                                    plus_manual: e.target.checked,
+                                  })
+                                }
+                              />
+                              <span>Membresía Candy Plus Activa</span>
+                            </label>
+
+                            <label className="erp-checkbox-row" style={{ fontSize: 12.5, color: 'var(--erp-text-2)' }}>
+                              <input
+                                type="checkbox"
+                                className="erp-checkbox"
+                                checked={formExpediente.acepta_promos_wa}
+                                onChange={e =>
+                                  setFormExpediente({ ...formExpediente, acepta_promos_wa: e.target.checked })
+                                }
+                              />
+                              <span>Cliente autoriza avisos y promociones exclusivas por WhatsApp</span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="erp-label">Notas internas</label>
+                          <textarea
+                            rows={3}
+                            className="erp-input"
+                            style={{ resize: 'vertical', minHeight: 82 }}
+                            placeholder="Preferencias de compra, acuerdos de mayoreo o comentarios del equipo..."
+                            value={formExpediente.notas_erp}
+                            onChange={e =>
+                              setFormExpediente({ ...formExpediente, notas_erp: e.target.value })
+                            }
+                          />
+                        </div>
+                      </section>
+                    </>
+                  )}
+
+                  {tabExpediente === 'logistica_cfdi' && (
+                    <>
+                      <section className="erp-form-section">
+                        <div className="erp-form-section__head">
+                          <span className="erp-form-section__num">01</span>
+                          <h3 className="erp-form-section__title">Entrega a domicilio y recolección</h3>
+                          <span className="erp-form-section__rule" aria-hidden="true" />
+                        </div>
+
+                        <div className="erp-form-row-2">
+                          <div>
+                            <label className="erp-label">Sucursal preferida (Recolección en sucursal)</label>
+                            <ErpSelect
+                              value={formExpediente.sucursal_preferida}
+                              onChange={val =>
+                                setFormExpediente({ ...formExpediente, sucursal_preferida: val })
+                              }
+                              options={opcionesSucursal}
+                              searchable={false}
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Código Postal de Entrega</label>
+                            <input
+                              className="erp-input"
+                              maxLength={5}
+                              placeholder="Ej. 72000"
+                              value={formExpediente.direccion_cp}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, direccion_cp: e.target.value })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div className="erp-form-row-2">
+                          <div>
+                            <label className="erp-label">Calle y Número</label>
+                            <input
+                              className="erp-input"
+                              placeholder="Calle, número exterior e interior"
+                              value={formExpediente.direccion_calle}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, direccion_calle: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Colonia / Fraccionamiento</label>
+                            <input
+                              className="erp-input"
+                              placeholder="Colonia"
+                              value={formExpediente.direccion_colonia}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, direccion_colonia: e.target.value })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="erp-label">Referencias de Entrega</label>
+                          <input
+                            className="erp-input"
+                            placeholder="Entre calles, color de fachada, horario..."
+                            value={formExpediente.direccion_referencias}
+                            onChange={e =>
+                              setFormExpediente({
+                                ...formExpediente,
+                                direccion_referencias: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      </section>
+
+                      <section className="erp-form-section">
+                        <div className="erp-form-section__head">
+                          <span className="erp-form-section__num">02</span>
+                          <h3 className="erp-form-section__title">Datos fiscales CFDI 4.0</h3>
+                          <span className="erp-form-section__rule" aria-hidden="true" />
+                          <span className={`erp-badge ${cfdiListo ? 'erp-badge--verde' : 'erp-badge--amarillo'}`}>
+                            {cfdiListo ? 'Listo para autofacturar' : 'Datos incompletos'}
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.8fr', gap: 12 }}>
+                          <div>
+                            <label className="erp-label">RFC</label>
+                            <input
+                              className="erp-input"
+                              maxLength={13}
+                              placeholder="XAXX010101000"
+                              style={{ textTransform: 'uppercase' }}
+                              value={formExpediente.rfc}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, rfc: e.target.value.toUpperCase() })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Razón Social (Tal cual Constancia SAT)</label>
+                            <input
+                              className="erp-input"
+                              placeholder="Nombre o denominación sin régimen societario"
+                              style={{ textTransform: 'uppercase' }}
+                              value={formExpediente.razon_social}
+                              onChange={e =>
+                                setFormExpediente({
+                                  ...formExpediente,
+                                  razon_social: e.target.value.toUpperCase(),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 12 }}>
+                          <div>
+                            <label className="erp-label">Régimen Fiscal SAT</label>
+                            <ErpSelect
+                              value={formExpediente.regimen_fiscal}
+                              onChange={val =>
+                                setFormExpediente({ ...formExpediente, regimen_fiscal: val })
+                              }
+                              options={REGIMENES_SAT}
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Uso de CFDI</label>
+                            <ErpSelect
+                              value={formExpediente.uso_cfdi}
+                              onChange={val => setFormExpediente({ ...formExpediente, uso_cfdi: val })}
+                              options={USOS_CFDI}
+                              searchable={false}
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.8fr', gap: 12 }}>
+                          <div>
+                            <label className="erp-label">C.P. Domicilio Fiscal</label>
+                            <input
+                              className="erp-input"
+                              maxLength={5}
+                              placeholder="72000"
+                              value={formExpediente.cp_fiscal}
+                              onChange={e =>
+                                setFormExpediente({ ...formExpediente, cp_fiscal: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="erp-label">Correo para Envío de XML y PDF</label>
+                            <input
+                              type="email"
+                              className="erp-input"
+                              placeholder={formExpediente.correo}
+                              value={formExpediente.correo_facturacion}
+                              onChange={e =>
+                                setFormExpediente({
+                                  ...formExpediente,
+                                  correo_facturacion: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </section>
+                    </>
+                  )}
+
+                  {tabExpediente === 'actividad' && (
+                    <>
+                      <div className="erp-mini-stat-grid">
+                        <div className="erp-mini-stat">
+                          <span className="erp-mini-stat__label">Saldo a favor</span>
+                          <div
+                            className="erp-mini-stat__val"
+                            style={{ color: saldoExp > 0 ? 'var(--erp-success-text)' : 'var(--erp-text-muted)' }}
+                          >
+                            {formatoMoneda(saldoExp)}
+                          </div>
+                        </div>
+                        <div className="erp-mini-stat">
+                          <span className="erp-mini-stat__label">Compras acumuladas</span>
+                          <div
+                            className="erp-mini-stat__val"
+                            style={{ color: montoAcumExp > 0 ? 'var(--erp-text)' : 'var(--erp-text-muted)' }}
+                          >
+                            {formatoMoneda(montoAcumExp)}
+                          </div>
+                        </div>
+                        <div className="erp-mini-stat">
+                          <span className="erp-mini-stat__label">Listas y favoritos</span>
+                          <div className="erp-mini-stat__val" style={{ fontSize: 13.5, color: 'var(--erp-uva)', marginTop: 2 }}>
+                            {totalListasExp} {totalListasExp === 1 ? 'lista' : 'listas'} · {totalDulcesExp}{' '}
+                            {totalDulcesExp === 1 ? 'dulce' : 'dulces'}
+                          </div>
+                        </div>
+                        <div className="erp-mini-stat">
+                          <span className="erp-mini-stat__label">Último acceso</span>
+                          <div className="erp-mini-stat__val" style={{ fontSize: 12.5, fontWeight: 700, marginTop: 2 }}>
+                            {formatearFecha(clienteExpediente.ultimo_acceso, true)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <section className="erp-form-section">
+                        <div className="erp-form-section__head">
+                          <span className="erp-form-section__num">01</span>
+                          <h3 className="erp-form-section__title">Historial de saldo a favor</h3>
+                          <span className="erp-form-section__rule" aria-hidden="true" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const ref = clienteExpediente;
+                              setClienteExpediente(null);
+                              setCerrandoExpediente(false);
+                              abrirModalSaldo(ref);
+                            }}
+                            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                          >
+                            <ErpIcon name="plus" size={13} />
+                            <span>Registrar abono / cargo</span>
+                          </button>
+                        </div>
+
+                        {(!clienteExpediente.movimientos_saldo ||
+                          clienteExpediente.movimientos_saldo.length === 0) ? (
+                          <div style={{ padding: 18, borderRadius: 12, border: '1px dashed var(--erp-border-strong)', background: '#FCFBFE', fontSize: 12.5, color: 'var(--erp-text-muted)', textAlign: 'center' }}>
+                            Este cliente aún no registra movimientos de saldo a favor.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
+                            {clienteExpediente.movimientos_saldo.map(mov => (
+                              <div
+                                key={mov.id_movimiento}
+                                style={{
+                                  padding: '10px 13px',
+                                  borderRadius: 11,
+                                  border: '1px solid var(--erp-border)',
+                                  background: '#FFFFFF',
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 10,
+                                  fontSize: 12,
+                                }}
+                              >
+                                <div style={{ minWidth: 0 }}>
+                                  <strong style={{ color: 'var(--erp-text)' }}>{mov.motivo}</strong>
+                                  {mov.folio_pedido && (
+                                    <span style={{ marginLeft: 6, color: 'var(--erp-magenta)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                                      ({mov.folio_pedido})
+                                    </span>
+                                  )}
+                                  <div style={{ fontSize: 11, color: 'var(--erp-text-muted)', marginTop: 2 }}>
+                                    {formatearFecha(mov.created_at, true)} · {mov.registrado_por || 'SIGE Candy'}
+                                  </div>
+                                </div>
+                                <div style={{ textAlign: 'right', fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: mov.tipo === 'abono' ? 'var(--erp-success-text)' : 'var(--erp-danger-text)', flexShrink: 0 }}>
+                                  {mov.tipo === 'abono' ? '+' : '−'}
+                                  {formatoMoneda(mov.monto)}
+                                  <div style={{ fontSize: 10.5, color: 'var(--erp-text-muted)', fontWeight: 600 }}>
+                                    Saldo: {formatoMoneda(mov.saldo_nuevo)}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+
+                      <section className="erp-form-section">
+                        <div className="erp-form-section__head">
+                          <span className="erp-form-section__num">02</span>
+                          <h3 className="erp-form-section__title">Pedidos recientes en tienda</h3>
+                          <span className="erp-form-section__rule" aria-hidden="true" />
+                        </div>
+
+                        {(!clienteExpediente.pedidos_recientes ||
+                          clienteExpediente.pedidos_recientes.length === 0) ? (
+                          <div style={{ padding: 18, borderRadius: 12, border: '1px dashed var(--erp-border-strong)', background: '#FCFBFE', fontSize: 12.5, color: 'var(--erp-text-muted)', textAlign: 'center' }}>
+                            Este cliente aún no tiene pedidos registrados.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
+                            {clienteExpediente.pedidos_recientes.map(ped => (
+                              <div
+                                key={ped.id_pedido}
+                                style={{
+                                  padding: '10px 13px',
+                                  borderRadius: 11,
+                                  border: '1px solid var(--erp-border)',
+                                  background: '#FFFFFF',
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 10,
+                                  fontSize: 12,
+                                }}
+                              >
+                                <div style={{ minWidth: 0 }}>
+                                  <strong style={{ color: 'var(--erp-uva)', fontVariantNumeric: 'tabular-nums' }}>{ped.folio}</strong>
+                                  <span style={{ marginLeft: 8, color: 'var(--erp-text-2)' }}>
+                                    {ped.tipo_entrega === 'pickup'
+                                      ? `Recolección: ${ped.sucursal_recoleccion || '2 Norte'}`
+                                      : 'Envío a domicilio'}
+                                  </span>
+                                  <div style={{ fontSize: 11, color: 'var(--erp-text-muted)', marginTop: 2 }}>
+                                    {formatearFecha(ped.fecha_pedido, true)} · Pago: {ped.estado_pago} · Pedido: {ped.estado_pedido}
+                                  </div>
+                                </div>
+                                <strong style={{ fontSize: 13.5, color: 'var(--erp-text)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                                  {formatoMoneda(ped.total)}
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <footer className="erp-drawer__foot">
+                <button
+                  type="button"
+                  disabled={guardandoExpediente}
+                  onClick={cerrarExpediente}
+                  className="erp-btn erp-btn--secundario erp-btn--pill"
+                >
+                  Cerrar
+                </button>
+                {tabExpediente !== 'actividad' && (
+                  <button
+                    type="submit"
+                    disabled={guardandoExpediente}
+                    className="erp-btn erp-btn--primario erp-btn--pill"
+                  >
+                    <ErpIcon name="check" size={15} />
+                    <span>{guardandoExpediente ? 'Guardando...' : 'Guardar Expediente'}</span>
+                  </button>
+                )}
+              </footer>
+            </form>
+          </div>
+        );
+      })(), document.body)}
+
+      {/* ══════════ DRAWER 2: SALDO A FAVOR — POLÍTICA CERO EFECTIVO (PORTAL) ══════════ */}
+      {clienteSaldo && typeof document !== 'undefined' && createPortal((() => {
+        const saldoActualNum = Number(clienteSaldo.saldo_a_favor || 0);
+        const montoIngresado = Number(formSaldo.monto || 0);
+        const esMontoValido = Number.isFinite(montoIngresado) && montoIngresado > 0;
+        const saldoResultante = esMontoValido
+          ? formSaldo.tipo === 'abono'
+            ? saldoActualNum + montoIngresado
+            : saldoActualNum - montoIngresado
+          : saldoActualNum;
+        const cargoExcedeSaldo = formSaldo.tipo === 'cargo' && esMontoValido && montoIngresado > saldoActualNum;
+
+        return (
+          <div
+            className={`erp-drawer-backdrop ${cerrandoSaldo ? 'cerrando' : ''}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="erp-drawer-saldo-titulo"
+            onClick={cerrarModalSaldo}
+          >
+            <form
+              onSubmit={aplicarMovimientoSaldo}
+              onClick={e => e.stopPropagation()}
+              className={`erp-drawer ${cerrandoSaldo ? 'cerrando' : ''}`}
+              style={{ width: 'min(520px, 94vw)' }}
+            >
+              <header className="erp-drawer__head">
+                <div style={{ minWidth: 0 }}>
+                  <span className="erp-badge erp-badge--uva">Política cero efectivo</span>
+                  <h2
+                    id="erp-drawer-saldo-titulo"
+                    style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--erp-text)', margin: '5px 0 0', lineHeight: 1.25 }}
+                  >
+                    Saldo a Favor
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={procesandoSaldo}
+                  onClick={cerrarModalSaldo}
+                  className="erp-modal__close"
+                  aria-label="Cerrar panel de saldo a favor"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </header>
+
+              <div className="erp-drawer__body">
+                {/* Resumen del cliente + saldo actual */}
+                <div className="erp-user-summary-card" style={{ justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+                    <div className="erp-user-avatar">
+                      {obtenerIniciales(clienteSaldo.nombre_completo)}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--erp-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {clienteSaldo.nombre_completo}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--erp-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {clienteSaldo.correo}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--erp-text-muted)', letterSpacing: '0.04em', display: 'block' }}>
+                      SALDO ACTUAL
+                    </span>
+                    <strong style={{ fontSize: 18, color: saldoActualNum > 0 ? 'var(--erp-success-text)' : 'var(--erp-text-muted)' }}>
+                      {formatoMoneda(saldoActualNum)}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Aviso amarillo cálido de Política Cero Efectivo */}
+                <div className="erp-user-callout erp-user-callout--warm">
+                  <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
+                    <ErpIcon name="wallet" size={15} />
+                  </span>
+                  <span>
+                    <strong>Política cero efectivo:</strong> no se realizan reembolsos en dinero físico. Toda compensación o garantía aprobada se abona de forma auditable al monedero del cliente.
+                  </span>
+                </div>
+
+                {errorSaldo && (
+                  <div className="erp-user-callout erp-user-callout--danger" role="alert">
+                    <ErpIcon name="alert" size={16} style={{ marginTop: 1, flexShrink: 0 }} />
+                    <span style={{ fontWeight: 600 }}>{errorSaldo}</span>
+                  </div>
+                )}
+
+                <section className="erp-form-section">
+                  <div className="erp-form-section__head">
+                    <span className="erp-form-section__num">01</span>
+                    <h3 className="erp-form-section__title">Movimiento de saldo</h3>
+                    <span className="erp-form-section__rule" aria-hidden="true" />
+                  </div>
+
+                  <div className="erp-form-row-2">
+                    <div>
+                      <label className="erp-label">Tipo de Movimiento *</label>
+                      <ErpSelect
+                        value={formSaldo.tipo}
+                        onChange={val => setFormSaldo({ ...formSaldo, tipo: val })}
+                        options={[
+                          { value: 'abono', label: 'Abono (+ Saldo a Favor)' },
+                          { value: 'cargo', label: 'Cargo (− Descontar Saldo)' },
+                        ]}
+                        searchable={false}
+                      />
+                    </div>
+                    <div>
+                      <label className="erp-label">Monto (MXN) *</label>
+                      <input
+                        required
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        placeholder="0.00"
+                        className="erp-input"
+                        value={formSaldo.monto}
+                        onChange={e => setFormSaldo({ ...formSaldo, monto: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Cálculo en vivo de Saldo resultante */}
+                  <div className={`erp-saldo-preview ${cargoExcedeSaldo ? 'erp-saldo-preview--error' : ''}`}>
+                    <div>
+                      <span style={{ fontWeight: 600, display: 'block' }}>
+                        {cargoExcedeSaldo ? 'El cargo excede el saldo disponible' : 'Saldo resultante estimado'}
+                      </span>
+                      <span style={{ fontSize: 11.5, opacity: 0.85 }}>
+                        {formatoMoneda(saldoActualNum)} {formSaldo.tipo === 'abono' ? '+' : '−'}{' '}
+                        {formatoMoneda(esMontoValido ? montoIngresado : 0)}
+                      </span>
+                    </div>
+                    <strong
+                      style={{
+                        fontSize: 17,
+                        color: cargoExcedeSaldo
+                          ? 'var(--erp-danger-text)'
+                          : saldoResultante > 0
+                          ? 'var(--erp-success-text)'
+                          : 'var(--erp-text-muted)',
+                      }}
+                    >
+                      {formatoMoneda(Math.max(0, saldoResultante))}
+                    </strong>
+                  </div>
+
+                  <div>
+                    <label className="erp-label">Motivo del Movimiento *</label>
+                    <ErpSelect
+                      value={formSaldo.motivo}
+                      onChange={val => setFormSaldo({ ...formSaldo, motivo: val })}
+                      options={MOTIVOS_SALDO}
+                      searchable={false}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="erp-label">Folio de Pedido Relacionado (Opcional)</label>
+                    <input
+                      className="erp-input"
+                      placeholder="Ej. CND-2026-0042"
+                      value={formSaldo.folio_pedido}
+                      onChange={e => setFormSaldo({ ...formSaldo, folio_pedido: e.target.value })}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="erp-label">Detalle para Bitácora y Estado de Cuenta</label>
+                    <input
+                      className="erp-input"
+                      placeholder="Descripción breve de la garantía, lote o bonificación..."
+                      value={formSaldo.descripcion}
+                      onChange={e => setFormSaldo({ ...formSaldo, descripcion: e.target.value })}
+                    />
+                  </div>
+                </section>
+              </div>
+
+              <footer className="erp-drawer__foot">
+                <button
+                  type="button"
+                  disabled={procesandoSaldo}
+                  onClick={cerrarModalSaldo}
+                  className="erp-btn erp-btn--secundario erp-btn--pill"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={procesandoSaldo || cargoExcedeSaldo}
+                  className="erp-btn erp-btn--primario erp-btn--pill"
+                >
+                  <ErpIcon name="check" size={15} />
+                  <span>{procesandoSaldo ? 'Aplicando...' : 'Confirmar movimiento'}</span>
+                </button>
+              </footer>
+            </form>
+          </div>
+        );
+      })(), document.body)}
+
+      {/* ══════════ DRAWER 3: PARÁMETROS GLOBALES CANDY PLUS (PORTAL) ══════════ */}
+      {modalConfigPlus && typeof document !== 'undefined' && createPortal(
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(24, 10, 34, 0.56)',
-            backdropFilter: 'blur(4px)',
-            zIndex: 108,
-            display: 'grid',
-            placeItems: 'center',
-            padding: 16,
-          }}
-          onClick={() => setModalConfigPlus(false)}
+          className={`erp-drawer-backdrop ${cerrandoConfigPlus ? 'cerrando' : ''}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="erp-drawer-plus-titulo"
+          onClick={cerrarDrawerConfigPlus}
         >
           <form
             onSubmit={guardarReglasCandyPlus}
             onClick={e => e.stopPropagation()}
-            className="erp-card"
-            style={{ width: 'min(490px, 100%)', margin: 0 }}
+            className={`erp-drawer ${cerrandoConfigPlus ? 'cerrando' : ''}`}
+            style={{ width: 'min(540px, 94vw)' }}
           >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon name="star" size={18} style={{ color: '#B45309' }} />
-                <span>Parámetros Globales · Candy Plus</span>
+            <header className="erp-drawer__head">
+              <div style={{ minWidth: 0 }}>
+                <span className="erp-badge erp-badge--uva">Programa de lealtad</span>
+                <h2
+                  id="erp-drawer-plus-titulo"
+                  style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--erp-text)', margin: '5px 0 0', lineHeight: 1.25 }}
+                >
+                  Reglas Candy Plus
+                </h2>
               </div>
-              <button type="button" onClick={() => setModalConfigPlus(false)} className="cerrar">
-                ✕
-              </button>
-            </div>
-
-            <p style={{ fontSize: 12.5, color: 'var(--texto-2)', margin: '0 0 14px', lineHeight: 1.45 }}>
-              Define las metas acumuladas que los compradores de la tienda en línea deben alcanzar para desbloquear beneficios Candy Plus automáticamente.
-            </p>
-
-            <div style={{ display: 'grid', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="erp-label">Meta Mínima de Pedidos *</label>
-                  <input
-                    required
-                    type="number"
-                    min="1"
-                    className="erp-input"
-                    value={formConfigPlus.plus_min_pedidos}
-                    onChange={e =>
-                      setFormConfigPlus({ ...formConfigPlus, plus_min_pedidos: e.target.value })
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="erp-label">Meta Mínima Acumulada (MXN) *</label>
-                  <input
-                    required
-                    type="number"
-                    min="0"
-                    step="50"
-                    className="erp-input"
-                    value={formConfigPlus.plus_min_monto}
-                    onChange={e =>
-                      setFormConfigPlus({ ...formConfigPlus, plus_min_monto: e.target.value })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="erp-label">Descuento Adicional Plus (%)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="50"
-                    step="0.5"
-                    className="erp-input"
-                    value={formConfigPlus.plus_descuento_pct}
-                    onChange={e =>
-                      setFormConfigPlus({ ...formConfigPlus, plus_descuento_pct: e.target.value })
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="erp-label">Compra Mínima Envío Gratis (MXN)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="10"
-                    className="erp-input"
-                    value={formConfigPlus.plus_envio_gratis_minimo}
-                    onChange={e =>
-                      setFormConfigPlus({
-                        ...formConfigPlus,
-                        plus_envio_gratis_minimo: e.target.value,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--texto)', cursor: 'pointer', marginTop: 4 }}>
-                <input
-                  type="checkbox"
-                  checked={formConfigPlus.plus_envio_gratis}
-                  onChange={e =>
-                    setFormConfigPlus({ ...formConfigPlus, plus_envio_gratis: e.target.checked })
-                  }
-                />
-                <span>Habilitar beneficio de envío preferente / gratis para miembros Candy Plus</span>
-              </label>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 10,
-                marginTop: 18,
-                paddingTop: 14,
-                borderTop: '1px solid var(--linea)',
-              }}
-            >
               <button
                 type="button"
-                onClick={() => setModalConfigPlus(false)}
-                className="erp-btn erp-btn--secundario"
+                disabled={guardandoConfigPlus}
+                onClick={cerrarDrawerConfigPlus}
+                className="erp-modal__close"
+                aria-label="Cerrar configuración Candy Plus"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </header>
+
+            <div className="erp-drawer__body">
+              <div className="erp-user-callout erp-user-callout--warm">
+                <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
+                  <ErpIcon name="star" size={15} />
+                </span>
+                <span>
+                  Define las metas acumuladas que los compradores deben alcanzar para <strong>desbloquear beneficios Candy Plus automáticamente</strong> al completar sus pedidos.
+                </span>
+              </div>
+
+              <section className="erp-form-section">
+                <div className="erp-form-section__head">
+                  <span className="erp-form-section__num">01</span>
+                  <h3 className="erp-form-section__title">Metas acumuladas</h3>
+                  <span className="erp-form-section__rule" aria-hidden="true" />
+                </div>
+
+                <div className="erp-form-row-2">
+                  <div>
+                    <label className="erp-label">Meta Mínima de Pedidos *</label>
+                    <input
+                      required
+                      type="number"
+                      min="1"
+                      className="erp-input"
+                      value={formConfigPlus.plus_min_pedidos}
+                      onChange={e =>
+                        setFormConfigPlus({ ...formConfigPlus, plus_min_pedidos: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="erp-label">Meta Mínima Acumulada (MXN) *</label>
+                    <input
+                      required
+                      type="number"
+                      min="0"
+                      step="50"
+                      className="erp-input"
+                      value={formConfigPlus.plus_min_monto}
+                      onChange={e =>
+                        setFormConfigPlus({ ...formConfigPlus, plus_min_monto: e.target.value })
+                      }
+                    />
+                  </div>
+                </div>
+              </section>
+
+              <section className="erp-form-section">
+                <div className="erp-form-section__head">
+                  <span className="erp-form-section__num">02</span>
+                  <h3 className="erp-form-section__title">Beneficios para miembros</h3>
+                  <span className="erp-form-section__rule" aria-hidden="true" />
+                </div>
+
+                <div className="erp-form-row-2">
+                  <div>
+                    <label className="erp-label">Descuento Adicional Plus (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      className="erp-input"
+                      value={formConfigPlus.plus_descuento_pct}
+                      onChange={e =>
+                        setFormConfigPlus({ ...formConfigPlus, plus_descuento_pct: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div style={{ opacity: formConfigPlus.plus_envio_gratis ? 1 : 0.55, transition: 'opacity 160ms ease' }}>
+                    <label className="erp-label">Compra Mínima Envío Gratis (MXN)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="10"
+                      disabled={!formConfigPlus.plus_envio_gratis}
+                      className="erp-input"
+                      style={!formConfigPlus.plus_envio_gratis ? { cursor: 'not-allowed' } : undefined}
+                      value={formConfigPlus.plus_envio_gratis_minimo}
+                      onChange={e =>
+                        setFormConfigPlus({
+                          ...formConfigPlus,
+                          plus_envio_gratis_minimo: e.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <label className="erp-checkbox-card">
+                  <input
+                    type="checkbox"
+                    className="erp-checkbox"
+                    checked={formConfigPlus.plus_envio_gratis}
+                    onChange={e =>
+                      setFormConfigPlus({ ...formConfigPlus, plus_envio_gratis: e.target.checked })
+                    }
+                  />
+                  <span>Habilitar beneficio de envío preferente / gratis para miembros Candy Plus</span>
+                </label>
+              </section>
+            </div>
+
+            <footer className="erp-drawer__foot">
+              <button
+                type="button"
+                disabled={guardandoConfigPlus}
+                onClick={cerrarDrawerConfigPlus}
+                className="erp-btn erp-btn--secundario erp-btn--pill"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={guardandoConfigPlus}
-                className="erp-btn erp-btn--primario"
+                className="erp-btn erp-btn--primario erp-btn--pill"
               >
-                <ErpIcon name="check" size={16} />
-                <span>{guardandoConfigPlus ? 'Guardando...' : 'Guardar Reglas'}</span>
+                <ErpIcon name="check" size={15} />
+                <span>{guardandoConfigPlus ? 'Guardando...' : 'Guardar reglas'}</span>
               </button>
-            </div>
+            </footer>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
+
+      {/* ══════════ DRAWER 4: SUSPENSIÓN / REACTIVACIÓN DE CUENTA DE CLIENTE (PORTAL) ══════════ */}
+      {clienteBaja && typeof document !== 'undefined' && createPortal((() => {
+        const esSuspension = Boolean(clienteBaja.activo);
+
+        return (
+          <div
+            className={`erp-drawer-backdrop ${cerrandoBaja ? 'cerrando' : ''}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="erp-drawer-cliente-baja-titulo"
+            onClick={cerrarDrawerBaja}
+          >
+            <form
+              onSubmit={e => {
+                e.preventDefault();
+                confirmarCambioEstatus();
+              }}
+              onClick={e => e.stopPropagation()}
+              className={`erp-drawer erp-drawer--sm ${esSuspension ? 'erp-drawer--uva' : ''} ${cerrandoBaja ? 'cerrando' : ''}`}
+            >
+              <header className="erp-drawer__head">
+                <div style={{ minWidth: 0 }}>
+                  <span className={`erp-badge ${esSuspension ? 'erp-badge--uva' : 'erp-badge--marca'}`}>
+                    {esSuspension ? 'Suspensión de cuenta' : 'Reactivación de cuenta'}
+                  </span>
+                  <h2
+                    id="erp-drawer-cliente-baja-titulo"
+                    style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--erp-text)', margin: '5px 0 0', lineHeight: 1.25 }}
+                  >
+                    {esSuspension ? 'Suspender Cuenta de Cliente' : 'Reactivar Cuenta de Cliente'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  disabled={procesandoEstatus}
+                  onClick={cerrarDrawerBaja}
+                  className="erp-modal__close"
+                  aria-label="Cerrar confirmación de estatus del cliente"
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </header>
+
+              <div className="erp-drawer__body">
+                {/* Tarjeta resumen del cliente */}
+                <div className="erp-user-summary-card">
+                  <div className={`erp-user-avatar ${!esSuspension ? 'erp-user-avatar--inactivo' : ''}`}>
+                    {obtenerIniciales(clienteBaja.nombre_completo)}
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--erp-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {clienteBaja.nombre_completo}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--erp-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
+                      {clienteBaja.correo}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                      <span className="erp-badge erp-badge--uva">
+                        {clienteBaja.tipo_cliente === 'mayorista' ? 'Mayorista' : 'Menudeo'}
+                      </span>
+                      {clienteBaja.es_personal_interno && (
+                        <span className="erp-badge erp-badge--marca">Cuenta dual · Personal interno</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bloque de impacto */}
+                {esSuspension ? (
+                  <div className="erp-user-callout erp-user-callout--warm">
+                    <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
+                      <ErpIcon name="alert" size={15} />
+                    </span>
+                    <span>
+                      Al suspender a <strong>{clienteBaja.nombre_completo}</strong>, no podrá finalizar compras en la tienda en línea hasta ser reactivado. Su historial y saldo permanecerán intactos
+                      {clienteBaja.es_personal_interno
+                        ? ', y su acceso interno a SIGE Candy NO se verá afectado.'
+                        : ' (si esta cuenta también pertenece a personal interno, su acceso a SIGE Candy permanece intacto).'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="erp-user-callout">
+                    <span className="erp-user-callout__ico erp-user-callout__ico--uva" aria-hidden="true">
+                      <ErpIcon name="check" size={15} />
+                    </span>
+                    <span>
+                      Se restablecerá el acceso de compra en la tienda en línea para <strong>{clienteBaja.nombre_completo}</strong>, conservando su historial de pedidos y saldo a favor.
+                    </span>
+                  </div>
+                )}
+
+                {esSuspension && (
+                  <section className="erp-form-section">
+                    <div className="erp-form-section__head">
+                      <span className="erp-form-section__num">01</span>
+                      <h3 className="erp-form-section__title">Motivo de suspensión</h3>
+                      <span className="erp-form-section__rule" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <label className="erp-label">Motivo de suspensión (Auditoría) *</label>
+                      <input
+                        className="erp-input"
+                        placeholder="Ej. Solicitud del titular, uso indebido de cupones..."
+                        value={motivoBaja}
+                        onChange={e => setMotivoBaja(e.target.value)}
+                      />
+                    </div>
+                  </section>
+                )}
+              </div>
+
+              <footer className="erp-drawer__foot">
+                <button
+                  type="button"
+                  disabled={procesandoEstatus}
+                  onClick={cerrarDrawerBaja}
+                  className="erp-btn erp-btn--secundario erp-btn--pill"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={procesandoEstatus}
+                  className={`erp-btn erp-btn--pill ${esSuspension ? 'erp-btn-user-confirm-baja' : 'erp-btn--primario'}`}
+                >
+                  <ErpIcon name="check" size={15} />
+                  <span>
+                    {procesandoEstatus
+                      ? 'Procesando...'
+                      : esSuspension
+                      ? 'Confirmar suspensión'
+                      : 'Confirmar reactivación'}
+                  </span>
+                </button>
+              </footer>
+            </form>
+          </div>
+        );
+      })(), document.body)}
     </div>
   );
 }
