@@ -9,6 +9,7 @@
  * y nota flotante opcional para advertencias contextuales (ej. eliminación en cascada o baja lógica).
  *
  * No consume tablas de Supabase directamente; delega la ejecución al callback `onConfirm`.
+ * Los estilos `.erp-del-*` están centralizados en `src/app/globals.css` bajo el sistema de tokens `--erp-*`.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -131,158 +132,6 @@ export default function ErpConfirmDelete({
 
   return (
     <div ref={wrapRef} className="erp-del-wrap">
-      <style>{`
-        .erp-del-wrap {
-          position: relative;
-          display: inline-flex;
-          align-items: center;
-        }
-        .erp-del-trigger {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 6px 11px;
-          border-radius: 9px;
-          border: 1px solid #F2CBC2;
-          background: #FFF8F6;
-          color: #B91C1C;
-          font-size: 12px;
-          font-weight: 700;
-          cursor: pointer;
-          transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
-        }
-        .erp-del-trigger:hover:not(:disabled) {
-          background: #FDECE8;
-          border-color: #E59A8A;
-          transform: translateY(-1px);
-        }
-        .erp-del-trigger:disabled {
-          opacity: 0.55;
-          cursor: not-allowed;
-        }
-        .erp-del-pill {
-          position: relative;
-          overflow: hidden;
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
-          padding: 4px 6px 6px 11px;
-          border-radius: 10px;
-          background: #FFF5F3;
-          border: 1px solid #E9A698;
-          box-shadow: 0 8px 20px rgba(185, 28, 28, 0.12);
-          transform-origin: right center;
-          animation: erpDelIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-        }
-        .erp-del-pill.saliendo {
-          animation: erpDelOut 0.19s cubic-bezier(0.4, 0, 1, 1) forwards;
-        }
-        @keyframes erpDelIn {
-          from { opacity: 0; transform: scale(0.92) translateX(8px); }
-          to   { opacity: 1; transform: scale(1) translateX(0); }
-        }
-        @keyframes erpDelOut {
-          from { opacity: 1; transform: scale(1) translateX(0); }
-          to   { opacity: 0; transform: scale(0.92) translateX(8px); }
-        }
-        .erp-del-q {
-          font-size: 11.5px;
-          font-weight: 700;
-          color: #991B1B;
-          white-space: nowrap;
-        }
-        .erp-del-yes {
-          border: none;
-          background: #C8320A;
-          color: #fff;
-          font-size: 11.5px;
-          font-weight: 700;
-          padding: 5px 10px;
-          border-radius: 7px;
-          cursor: pointer;
-          white-space: nowrap;
-          transition: background 0.15s ease, transform 0.12s ease;
-        }
-        .erp-del-yes:hover:not(:disabled) {
-          background: #A62606;
-        }
-        .erp-del-yes:disabled {
-          opacity: 0.7;
-          cursor: wait;
-        }
-        .erp-del-no {
-          border: 1px solid #E5D7EC;
-          background: #fff;
-          color: var(--texto-2);
-          width: 24px;
-          height: 24px;
-          border-radius: 7px;
-          display: grid;
-          place-items: center;
-          font-size: 12px;
-          font-weight: 700;
-          cursor: pointer;
-          transition: background 0.14s ease, color 0.14s ease;
-        }
-        .erp-del-no:hover:not(:disabled) {
-          background: #F4EFFA;
-          color: var(--uva);
-        }
-        .erp-del-progress {
-          position: absolute;
-          left: 0;
-          bottom: 0;
-          height: 2.5px;
-          width: 100%;
-          background: linear-gradient(90deg, #C8320A 0%, #EC008C 100%);
-          transform-origin: left center;
-          animation: erpDelTimer var(--del-dur, 6000ms) linear forwards;
-        }
-        @keyframes erpDelTimer {
-          from { transform: scaleX(1); }
-          to   { transform: scaleX(0); }
-        }
-        .erp-del-note {
-          position: absolute;
-          right: 0;
-          top: calc(100% + 8px);
-          width: max-content;
-          max-width: 280px;
-          padding: 8px 11px;
-          border-radius: 10px;
-          background: #2C0B3E;
-          color: #F6F1FA;
-          font-size: 11.5px;
-          line-height: 1.4;
-          box-shadow: 0 12px 26px rgba(24, 10, 34, 0.22);
-          z-index: 70;
-          pointer-events: none;
-          animation: erpNoteIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-        }
-        .erp-del-note.saliendo {
-          animation: erpNoteOut 0.18s ease forwards;
-        }
-        .erp-del-note::before {
-          content: '';
-          position: absolute;
-          top: -5px;
-          right: 18px;
-          width: 10px;
-          height: 10px;
-          background: #2C0B3E;
-          transform: rotate(45deg);
-          border-radius: 2px;
-        }
-        @keyframes erpNoteIn {
-          from { opacity: 0; transform: translateY(-5px); }
-          to   { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes erpNoteOut {
-          from { opacity: 1; transform: translateY(0); }
-          to   { opacity: 0; transform: translateY(-5px); }
-        }
-      `}</style>
-
       {!visibleConfirm ? (
         <button
           type="button"
@@ -324,7 +173,10 @@ export default function ErpConfirmDelete({
               title="Cancelar"
               aria-label="Cancelar eliminación"
             >
-              ✕
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
             </button>
             {!cargando && !saliendo && duracionMs > 0 && <span className="erp-del-progress" />}
           </div>

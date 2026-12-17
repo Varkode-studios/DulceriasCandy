@@ -26,7 +26,7 @@
  * - `localStorage['candy_erp_sesion']` y evento `window` personalizado `sige-catalogo-tab`.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
@@ -216,6 +216,25 @@ const ETIQUETA_ROL = {
   asesor_crm: 'Ejecutivo Comercial CRM'
 };
 
+/**
+ * Resuelve la línea secundaria del perfil en la topbar evitando duplicar texto
+ * cuando el nombre del perfil ya coincide con la etiqueta del rol (ej. perfiles demo).
+ *
+ * @param {object} usuario Sesión activa leída de `candy_erp_sesion`.
+ * @returns {string} Subtítulo claro (rol corporativo o sucursal asignada).
+ */
+function obtenerSubtituloPerfil(usuario) {
+  const rolTexto = ETIQUETA_ROL[usuario?.rol] || usuario?.rol || 'Colaborador';
+  const nombreNorm = String(usuario?.nombre || '').trim().toLowerCase();
+  const rolNorm = String(rolTexto).trim().toLowerCase();
+  const sucursal = usuario?.sucursal_asignada || 'Sucursal 2 Norte';
+
+  if (nombreNorm && (nombreNorm === rolNorm || nombreNorm.startsWith(rolNorm) || rolNorm.startsWith(nombreNorm))) {
+    return sucursal;
+  }
+  return rolTexto;
+}
+
 const ICONOS_VALIDOS_MODULO = ['truck', 'building', 'folder', 'shield', 'box', 'users', 'tag', 'megaphone', 'briefcase', 'chart'];
 
 const ICONOS_DISPONIBLES = [
@@ -228,6 +247,72 @@ const ICONOS_DISPONIBLES = [
   { value: 'megaphone', label: 'Campañas / Publicidad' },
   { value: 'briefcase', label: 'Comercial / Ventas' }
 ];
+
+/**
+ * Píldora aislada del reloj de corte operativo 16:30 hrs (Puebla) en la barra superior.
+ * Por qué: aislar el intervalo de 1 segundo en un subcomponente memoizado evita re-renderizar
+ * todo el shell `ErpLayout` (y sus árboles hijos) 60 veces por minuto.
+ *
+ * @returns {JSX.Element} Indicador de corte operativo con hora exacta en tooltip.
+ */
+const TopbarCortePill = memo(function TopbarCortePill() {
+  const [estado, setEstado] = useState({ horaPuebla: '', antesDeCorte: true });
+
+  useEffect(() => {
+    const actualizarReloj = () => {
+      const ahora = new Date();
+      const formato = new Intl.DateTimeFormat('es-MX', {
+        timeZone: 'America/Mexico_City',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      }).format(ahora);
+      setEstado({ horaPuebla: formato, antesDeCorte: formato <= '16:30:00' });
+    };
+
+    const raf = requestAnimationFrame(actualizarReloj);
+    const timer = setInterval(actualizarReloj, 1000);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearInterval(timer);
+    };
+  }, []);
+
+  return (
+    <span
+      title={estado.horaPuebla ? `Hora oficial Puebla: ${estado.horaPuebla}` : undefined}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 7,
+        padding: '5px 11px',
+        borderRadius: 999,
+        fontSize: 12,
+        fontWeight: 600,
+        background: estado.antesDeCorte ? 'var(--erp-success-bg)' : 'var(--erp-amber-bg)',
+        color: estado.antesDeCorte ? 'var(--erp-success-text)' : 'var(--erp-amber-text)',
+        border: `1px solid ${estado.antesDeCorte ? 'var(--erp-success-border)' : 'var(--erp-amber-border)'}`,
+        whiteSpace: 'nowrap',
+        transition: 'background 200ms var(--erp-ease), color 200ms var(--erp-ease), border-color 200ms var(--erp-ease)'
+      }}
+    >
+      <span
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: '50%',
+          background: estado.antesDeCorte ? '#10B981' : 'var(--erp-amber-accent)',
+          flexShrink: 0
+        }}
+      />
+      <ErpIcon name="clock" size={13} />
+      <span>
+        {estado.antesDeCorte ? 'Surtido Inmediato · < 16:30' : 'Turno Siguiente · > 16:30'}
+      </span>
+    </span>
+  );
+});
 
 /* ─────────── COMPONENTE PRINCIPAL DEL SHELL SIGE CANDY ─────────── */
 
@@ -249,10 +334,9 @@ export default function ErpLayout({ children }) {
 
   const [usuario, setUsuario] = useState(null);
   const [modulosDinamicos, setModulosDinamicos] = useState([]);
-  const [horaPuebla, setHoraPuebla] = useState('');
-  const [antesDeCorte, setAntesDeCorte] = useState(true);
   const [modalAbierto, setModalAbierto] = useState(false);
   const [cerrandoModal, setCerrandoModal] = useState(false);
+  const [guardandoModulo, setGuardandoModulo] = useState(false);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
   const [tabCatalogoActivo, setTabCatalogoActivo] = useState('productos');
   const [seccionesPlegadas, setSeccionesPlegadas] = useState({});
@@ -291,30 +375,25 @@ export default function ErpLayout({ children }) {
     };
   }, [pathname]);
 
-  // Por qué: el corte operativo oficial de Sucursal 2 Norte es a las 16:30:00 hrs hora local de Puebla;
-  // al formatear en 24h (`HH:mm:ss`) con padding de dos dígitos, la comparación lexicográfica es exacta.
-  useEffect(() => {
-    const actualizarReloj = () => {
-      const ahora = new Date();
-      const formato = new Intl.DateTimeFormat('es-MX', {
-        timeZone: 'America/Mexico_City',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-      }).format(ahora);
-      setHoraPuebla(formato);
-      setAntesDeCorte(formato <= '16:30:00');
-    };
-    actualizarReloj();
-    const timer = setInterval(actualizarReloj, 1000);
-    return () => clearInterval(timer);
-  }, []);
+  /**
+   * Consulta los módulos dinámicos activos registrados en `tbl_modulos_erp`
+   * para inyectarlos en el menú lateral según el área y permisos RBAC.
+   *
+   * @returns {Promise<void>}
+   */
+  const cargarModulosDinamicos = useCallback(async () => {
+    const { data } = await supabase
+      .from('tbl_modulos_erp')
+      .select('*')
+      .eq('activo', true)
+      .order('id_modulo');
+    if (data) setModulosDinamicos(data);
+  }, [supabase]);
 
   useEffect(() => {
     if (pathname === '/login') {
-      setCerrandoSesion(false);
-      return;
+      const rafLogin = requestAnimationFrame(() => setCerrandoSesion(false));
+      return () => cancelAnimationFrame(rafLogin);
     }
 
     const sesionGuardada = localStorage.getItem('candy_erp_sesion');
@@ -322,13 +401,19 @@ export default function ErpLayout({ children }) {
       router.push('/login');
       return;
     }
+
+    let usuarioParseado = null;
     try {
-      setUsuario(JSON.parse(sesionGuardada));
+      usuarioParseado = JSON.parse(sesionGuardada);
     } catch {
       router.push('/login');
+      return;
     }
 
-    cargarModulosDinamicos();
+    const rafSesion = requestAnimationFrame(() => {
+      setUsuario(usuarioParseado);
+      cargarModulosDinamicos();
+    });
 
     const canal = supabase
       .channel('menu-modulos-erp')
@@ -338,9 +423,10 @@ export default function ErpLayout({ children }) {
       .subscribe();
 
     return () => {
+      cancelAnimationFrame(rafSesion);
       supabase.removeChannel(canal);
     };
-  }, [pathname, router, supabase]);
+  }, [pathname, router, supabase, cargarModulosDinamicos]);
 
   /* ─────────── MANEJADORES DE MÓDULOS DINÁMICOS Y SESIÓN ─────────── */
 
@@ -349,38 +435,29 @@ export default function ErpLayout({ children }) {
    *
    * @returns {void}
    */
-  function cerrarModalModulo() {
-    if (cerrandoModal) return;
+  const cerrarModalModulo = useCallback(() => {
+    if (cerrandoModal || guardandoModulo) return;
     setCerrandoModal(true);
     setTimeout(() => {
       setModalAbierto(false);
       setCerrandoModal(false);
     }, 200);
-  }
+  }, [cerrandoModal, guardandoModulo]);
 
+  // Bloquea el scroll del fondo y habilita cierre con tecla Escape mientras el modal está abierto.
   useEffect(() => {
     if (!modalAbierto) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const alEscape = e => {
       if (e.key === 'Escape') cerrarModalModulo();
     };
     document.addEventListener('keydown', alEscape);
-    return () => document.removeEventListener('keydown', alEscape);
-  }, [modalAbierto, cerrandoModal]);
-
-  /**
-   * Consulta los módulos dinámicos activos registrados en `tbl_modulos_erp`
-   * para inyectarlos en el menú lateral según el área y permisos RBAC.
-   *
-   * @returns {Promise<void>}
-   */
-  async function cargarModulosDinamicos() {
-    const { data } = await supabase
-      .from('tbl_modulos_erp')
-      .select('*')
-      .eq('activo', true)
-      .order('id_modulo');
-    if (data) setModulosDinamicos(data);
-  }
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', alEscape);
+    };
+  }, [modalAbierto, cerrarModalModulo]);
 
   /**
    * Crea un nuevo módulo dinámico en `tbl_modulos_erp` (solo disponible para rol `admin`),
@@ -392,44 +469,56 @@ export default function ErpLayout({ children }) {
    */
   async function crearModuloDinamico(e) {
     e.preventDefault();
-    const slug = nuevoModulo.nombre_modulo
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '');
+    if (guardandoModulo) return;
+    setGuardandoModulo(true);
 
-    const listaCampos = nuevoModulo.campos_texto
-      .split(',')
-      .map(c => c.trim())
-      .filter(Boolean);
+    try {
+      const slug = nuevoModulo.nombre_modulo
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
 
-    const nombreCreado = nuevoModulo.nombre_modulo.trim();
+      const listaCampos = nuevoModulo.campos_texto
+        .split(',')
+        .map(c => c.trim())
+        .filter(Boolean);
 
-    const { error } = await supabase.from('tbl_modulos_erp').insert([{
-      nombre_modulo: nombreCreado,
-      slug,
-      area_departamento: nuevoModulo.area_departamento,
-      icono: nuevoModulo.icono || 'folder',
-      descripcion: nuevoModulo.descripcion,
-      roles_permitidos: ['admin', 'almacen_2norte', 'cajero_sucursal', 'asesor_crm'],
-      campos_json: listaCampos.length > 0 ? listaCampos : ['Concepto', 'Detalle']
-    }]);
+      const nombreCreado = nuevoModulo.nombre_modulo.trim();
 
-    if (!error) {
-      cerrarModalModulo();
-      setNuevoModulo({
-        nombre_modulo: '',
-        area_departamento: 'Almacén',
-        icono: 'truck',
-        descripcion: '',
-        campos_texto: 'Empresa, Responsable, Teléfono, Estatus'
-      });
-      await cargarModulosDinamicos();
-      notificarExito('Área creada', `El módulo "${nombreCreado}" ya está disponible en el menú.`);
-      router.push(`/modulo/${slug}`);
-    } else {
-      notificarError('Error al crear módulo', error.message);
+      const { error } = await supabase.from('tbl_modulos_erp').insert([{
+        nombre_modulo: nombreCreado,
+        slug,
+        area_departamento: nuevoModulo.area_departamento,
+        icono: nuevoModulo.icono || 'folder',
+        descripcion: nuevoModulo.descripcion,
+        roles_permitidos: ['admin', 'almacen_2norte', 'cajero_sucursal', 'asesor_crm'],
+        campos_json: listaCampos.length > 0 ? listaCampos : ['Concepto', 'Detalle']
+      }]);
+
+      if (!error) {
+        setGuardandoModulo(false);
+        setCerrandoModal(true);
+        setTimeout(() => {
+          setModalAbierto(false);
+          setCerrandoModal(false);
+        }, 200);
+        setNuevoModulo({
+          nombre_modulo: '',
+          area_departamento: 'Almacén',
+          icono: 'truck',
+          descripcion: '',
+          campos_texto: 'Empresa, Responsable, Teléfono, Estatus'
+        });
+        await cargarModulosDinamicos();
+        notificarExito('Área creada', `El módulo "${nombreCreado}" ya está disponible en el menú.`);
+        router.push(`/modulo/${slug}`);
+      } else {
+        notificarError('Error al crear módulo', error.message);
+      }
+    } finally {
+      setGuardandoModulo(false);
     }
   }
 
@@ -463,7 +552,7 @@ export default function ErpLayout({ children }) {
 
   if (!usuario) {
     return (
-      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--fondo)', fontSize: 13.5, color: 'var(--texto-2)' }}>
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--erp-bg)', fontSize: 13.5, color: 'var(--erp-text-2)' }}>
         Cargando entorno corporativo SIGE Candy...
       </div>
     );
@@ -543,41 +632,70 @@ export default function ErpLayout({ children }) {
   return (
     <div className="erp-shell">
       <style>{`
-        /* Por qué: overflow-x: hidden evita que transform: translateX(3px) al hacer hover
-           en .erp-nav__link genere una barra de scroll horizontal blanca en Chromium/Opera;
-           el track transparente y scrollbar-color mantienen el scroll vertical discreto sobre uva. */
+        /* Por qué: globals.css define border: 3px solid var(--fondo) en el thumb global;
+           al reiniciar border: none aquí y separar Firefox vía @supports not selector(...),
+           se elimina por completo la barra blanca sólida y las flechas nativas en Windows/Chrome. */
         .erp-sidebar__scroll {
           flex: 1;
           min-height: 0;
           overflow-x: hidden;
           overflow-y: auto;
-          padding-right: 4px;
-          scrollbar-width: thin;
-          scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+          padding: 12px 10px 16px 12px;
+          -webkit-mask-image: linear-gradient(
+            to bottom,
+            transparent 0%,
+            #000 10px,
+            #000 calc(100% - 14px),
+            transparent 100%
+          );
+          mask-image: linear-gradient(
+            to bottom,
+            transparent 0%,
+            #000 10px,
+            #000 calc(100% - 14px),
+            transparent 100%
+          );
+        }
+        @supports not selector(::-webkit-scrollbar) {
+          .erp-sidebar__scroll {
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+          }
         }
         .erp-sidebar__scroll::-webkit-scrollbar {
           width: 4px;
           height: 0;
         }
+        .erp-sidebar__scroll::-webkit-scrollbar-button {
+          display: none;
+          width: 0;
+          height: 0;
+        }
         .erp-sidebar__scroll::-webkit-scrollbar-track {
           background: transparent;
+          border: none;
         }
         .erp-sidebar__scroll::-webkit-scrollbar-thumb {
-          background: rgba(255, 255, 255, 0.16);
-          border-radius: 4px;
+          background: rgba(255, 255, 255, 0.1);
+          border: none;
+          border-radius: 999px;
+          transition: background-color 200ms ease;
+        }
+        .erp-sidebar__scroll:hover::-webkit-scrollbar-thumb {
+          background: rgba(255, 255, 255, 0.26);
+        }
+        .erp-sidebar__scroll::-webkit-scrollbar-thumb:hover {
+          background: rgba(255, 255, 255, 0.38);
         }
         .erp-sidebar__scroll::-webkit-scrollbar-corner {
           background: transparent;
         }
+        /* Secciones plegables limpias (espaciado respirable sin líneas divisorias) */
         .erp-nav__seccion {
-          padding-top: 8px;
-          margin-top: 8px;
-          border-top: 1px solid rgba(255, 255, 255, 0.07);
+          margin-top: 14px;
         }
         .erp-nav__seccion:first-child {
-          padding-top: 0;
           margin-top: 0;
-          border-top: none;
         }
         .erp-nav__grupo-btn {
           width: 100%;
@@ -590,34 +708,34 @@ export default function ErpLayout({ children }) {
           cursor: pointer;
           padding: 5px 10px;
           margin: 0 0 3px;
-          border-radius: 6px;
+          border-radius: 8px;
           font-size: 10.5px;
           font-weight: 700;
           text-transform: uppercase;
-          letter-spacing: 0.07em;
-          color: rgba(237, 231, 242, 0.52);
-          transition: color 0.16s ease, background 0.16s ease;
+          letter-spacing: 0.08em;
+          color: rgba(224, 206, 242, 0.5);
+          transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
         }
         .erp-nav__grupo-btn:hover {
           color: rgba(255, 255, 255, 0.88);
           background: rgba(255, 255, 255, 0.04);
         }
         .erp-nav__chevron {
-          transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
-          opacity: 0.7;
+          transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+          opacity: 0.68;
+          flex-shrink: 0;
         }
         .erp-nav__chevron--plegado {
           transform: rotate(-90deg);
         }
-        /* Acordeon suave con grid-template-rows (0fr -> 1fr) + deslizamiento vertical y opacidad
-           para que cada seccion del sidebar se despliegue y contraiga de forma fluida */
+        /* Acordeón sedoso: grid-template-rows (0fr -> 1fr) + opacity + translateY(-4px -> 0) */
         .erp-nav__collapse {
           display: grid;
           grid-template-rows: 1fr;
           opacity: 1;
           transition:
-            grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-            opacity 0.22s ease;
+            grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 200ms ease;
         }
         .erp-nav__collapse--plegado {
           grid-template-rows: 0fr;
@@ -630,53 +748,169 @@ export default function ErpLayout({ children }) {
         }
         .erp-nav__collapse-inner > nav {
           transform: translateY(0);
-          transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+          transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
         }
         .erp-nav__collapse--plegado .erp-nav__collapse-inner > nav {
-          transform: translateY(-6px);
+          transform: translateY(-4px);
         }
-        .erp-layout-overlay {
-          position: fixed;
-          inset: 0;
-          background: rgba(24, 10, 34, 0.55);
-          backdrop-filter: blur(4px);
-          z-index: 110;
+        /* Botón estilizado + Nueva Área / Módulo */
+        .erp-nav__add-wrap {
+          margin-top: 14px;
+        }
+        .erp-nav__add-btn {
+          width: 100%;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 8px 11px;
+          border-radius: 10px;
+          border: 1px dashed rgba(255, 255, 255, 0.18);
+          background: rgba(255, 255, 255, 0.02);
+          color: rgba(237, 231, 242, 0.82);
+          font-size: 12.5px;
+          font-weight: 600;
+          cursor: pointer;
+          text-align: left;
+          transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .erp-nav__add-btn:hover {
+          border-color: rgba(236, 0, 140, 0.55);
+          background: rgba(236, 0, 140, 0.09);
+          color: #FFFFFF;
+        }
+        .erp-nav__add-btn:active {
+          transform: scale(0.985);
+        }
+        .erp-nav__add-ico {
+          width: 22px;
+          height: 22px;
+          border-radius: 7px;
+          background: rgba(255, 255, 255, 0.08);
+          color: rgba(255, 255, 255, 0.9);
           display: grid;
           place-items: center;
-          padding: 16px;
-          animation: erpLayFadeIn 0.2s ease forwards;
+          flex-shrink: 0;
+          transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, color 180ms ease;
         }
-        .erp-layout-overlay.saliendo {
-          animation: erpLayFadeOut 0.2s ease forwards;
+        .erp-nav__add-btn:hover .erp-nav__add-ico {
+          transform: rotate(90deg);
+          background: rgba(236, 0, 140, 0.25);
+          color: #FFFFFF;
         }
-        .erp-layout-modal {
-          width: min(520px, 100%);
-          margin: 0;
-          animation: erpLayModalIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        /* Pie anclado del sidebar con superficie diferenciada */
+        .erp-sidebar__footer {
+          background: rgba(12, 3, 18, 0.32);
+          border-top: 1px solid rgba(255, 255, 255, 0.07);
+          padding: 12px;
+          flex-shrink: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
         }
-        .erp-layout-modal.saliendo {
-          animation: erpLayModalOut 0.2s cubic-bezier(0.4, 0, 1, 1) forwards;
+        .erp-sidebar__store-link {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 9px 12px;
+          border-radius: 10px;
+          background: rgba(255, 255, 255, 0.05);
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          color: rgba(255, 255, 255, 0.9);
+          font-size: 12.5px;
+          font-weight: 600;
+          text-decoration: none;
+          transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
         }
-        @keyframes erpLayFadeIn { from { opacity: 0; } to { opacity: 1; } }
-        @keyframes erpLayFadeOut { from { opacity: 1; } to { opacity: 0; } }
-        @keyframes erpLayModalIn {
-          from { opacity: 0; transform: translateY(12px) scale(0.97); }
-          to   { opacity: 1; transform: translateY(0) scale(1); }
+        .erp-sidebar__store-link:hover {
+          background: rgba(255, 255, 255, 0.09);
+          border-color: rgba(236, 0, 140, 0.38);
+          color: #FFFFFF;
         }
-        @keyframes erpLayModalOut {
-          from { opacity: 1; transform: translateY(0) scale(1); }
-          to   { opacity: 0; transform: translateY(12px) scale(0.97); }
+        .erp-sidebar__store-link:active {
+          transform: scale(0.985);
+        }
+        .erp-sidebar__store-ext {
+          opacity: 0.65;
+          transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+          flex-shrink: 0;
+        }
+        .erp-sidebar__store-link:hover .erp-sidebar__store-ext {
+          transform: translate(2px, -2px);
+          opacity: 1;
+        }
+        .erp-sidebar__logout-btn {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          width: 100%;
+          padding: 8.5px 12px;
+          border-radius: 10px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: #FDA4AF;
+          font-size: 12.5px;
+          font-weight: 600;
+          cursor: pointer;
+          text-align: left;
+          transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, border-color 180ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .erp-sidebar__logout-ico {
+          display: inline-flex;
+          transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+          flex-shrink: 0;
+        }
+        .erp-sidebar__logout-btn:hover:not(:disabled) {
+          background: rgba(244, 63, 94, 0.14);
+          border-color: rgba(251, 113, 133, 0.24);
+          color: #FFE4E6;
+        }
+        .erp-sidebar__logout-btn:hover:not(:disabled) .erp-sidebar__logout-ico {
+          transform: translateX(-2px);
+        }
+        .erp-sidebar__logout-btn:active:not(:disabled) {
+          transform: scale(0.985);
+        }
+        .erp-sidebar__logout-btn:disabled {
+          opacity: 0.55;
+          cursor: default;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .erp-nav__chevron,
+          .erp-nav__collapse,
+          .erp-nav__collapse-inner > nav,
+          .erp-nav__add-btn,
+          .erp-nav__add-ico,
+          .erp-sidebar__store-link,
+          .erp-sidebar__store-ext,
+          .erp-sidebar__logout-btn,
+          .erp-sidebar__logout-ico {
+            transition: none !important;
+          }
+          .erp-nav__add-btn:active,
+          .erp-nav__add-btn:hover .erp-nav__add-ico,
+          .erp-sidebar__store-link:active,
+          .erp-sidebar__store-link:hover .erp-sidebar__store-ext,
+          .erp-sidebar__logout-btn:active,
+          .erp-sidebar__logout-btn:hover:not(:disabled) .erp-sidebar__logout-ico {
+            transform: none !important;
+          }
         }
       `}</style>
 
       <aside className="erp-sidebar">
-        <div className="erp-sidebar__brand" style={{ flexShrink: 0 }}>
-          <img src="/img/LOGO CANDY.png" alt="Dulcerías Candy" onError={e => { e.currentTarget.src = '/img/ICONO.png'; }} />
-          <div>
-            <span className="erp-sidebar__tag">SIGE Candy</span>
-            <p style={{ fontSize: 11.5, marginTop: 3, color: 'rgba(255,255,255,0.7)', fontWeight: 500 }}>
-              Sucursal 2 Norte
-            </p>
+        <div className="erp-sidebar__brand">
+          <div className="erp-sidebar__logo-wrap">
+            <img src="/img/LOGO CANDY.png" alt="Dulcerías Candy" onError={e => { e.currentTarget.src = '/img/ICONO.png'; }} />
+          </div>
+          <div className="erp-sidebar__brand-text">
+            <div className="erp-sidebar__brand-row">
+              <span className="erp-sidebar__brand-title">SIGE Candy</span>
+              <span className="erp-sidebar__erp-badge">ERP</span>
+            </div>
+            <span className="erp-sidebar__brand-sub">
+              <span className="erp-sidebar__status-dot" aria-hidden="true" />
+              <span>Sucursal 2 Norte</span>
+            </span>
           </div>
         </div>
 
@@ -722,7 +956,6 @@ export default function ErpLayout({ children }) {
                               }
                             }}
                             className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
-                            style={{ padding: '8px 11px' }}
                           >
                             <ErpIcon name={m.icono} size={16} />
                             <span style={{ flex: 1 }}>{m.nombre}</span>
@@ -768,7 +1001,6 @@ export default function ErpLayout({ children }) {
                           href={ruta}
                           tabIndex={seccionesPlegadas.personalizadas ? -1 : undefined}
                           className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
-                          style={{ padding: '8px 11px' }}
                         >
                           <ErpIcon name={nombreIcono} size={16} />
                           <div style={{ flex: 1, lineHeight: 1.25 }}>
@@ -785,92 +1017,87 @@ export default function ErpLayout({ children }) {
           )}
 
           {usuario.rol === 'admin' && (
-            <div className="erp-nav__seccion">
+            <div className="erp-nav__add-wrap">
               <button
                 type="button"
                 onClick={() => {
                   setCerrandoModal(false);
                   setModalAbierto(true);
                 }}
-                className="erp-nav__link"
-                style={{
-                  padding: '8px 11px',
-                  border: '1px dashed rgba(254, 221, 0, 0.35)',
-                  color: 'var(--amarillo)',
-                  fontWeight: 600
-                }}
+                className="erp-nav__add-btn"
               >
-                <ErpIcon name="plus" size={16} />
+                <span className="erp-nav__add-ico" aria-hidden="true">
+                  <ErpIcon name="plus" size={13} />
+                </span>
                 <span>Nueva Área / Módulo</span>
               </button>
             </div>
           )}
         </div>
 
-        <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 10, marginTop: 10, flexShrink: 0 }}>
-          <a href="/" target="_blank" rel="noopener noreferrer" className="erp-nav__link" style={{ color: 'rgba(255,255,255,0.82)', padding: '8px 11px' }}>
+        <div className="erp-sidebar__footer">
+          <a href="/" target="_blank" rel="noopener noreferrer" className="erp-sidebar__store-link">
             <ErpIcon name="store" size={16} />
             <span style={{ flex: 1 }}>Tienda en Línea</span>
-            <ErpIcon name="external" size={13} style={{ opacity: 0.6 }} />
+            <ErpIcon name="external" size={13} className="erp-sidebar__store-ext" />
           </a>
           <button
             type="button"
             onClick={cerrarSesion}
             disabled={cerrandoSesion}
-            className="erp-nav__link"
-            style={{ color: '#FF9494', opacity: cerrandoSesion ? 0.6 : 1, padding: '8px 11px', marginBottom: 0 }}
+            className="erp-sidebar__logout-btn"
           >
-            <ErpIcon name="logout" size={16} />
+            <span className="erp-sidebar__logout-ico" aria-hidden="true">
+              <ErpIcon name="logout" size={16} />
+            </span>
             <span>{cerrandoSesion ? 'Cerrando sesión...' : 'Cerrar Sesión'}</span>
           </button>
         </div>
       </aside>
 
       <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        <header className="erp-topbar" style={{ zIndex: 60 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            <span style={{ color: 'var(--tenue)', fontWeight: 500 }}>SIGE Candy</span>
+        <header className="erp-topbar" style={{ zIndex: 'var(--erp-z-topbar)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, minWidth: 0 }}>
+            <span style={{ color: 'var(--erp-text-muted)', fontWeight: 500 }}>SIGE Candy</span>
             {seccionActivaNombre && (
               <>
-                <span style={{ color: 'var(--linea-2)' }}>/</span>
-                <span style={{ color: 'var(--texto-2)', fontWeight: 600 }}>{seccionActivaNombre}</span>
+                <span style={{ color: 'var(--erp-border-strong)' }}>/</span>
+                <span style={{ color: 'var(--erp-text-2)', fontWeight: 500 }}>{seccionActivaNombre}</span>
               </>
             )}
-            <span style={{ color: 'var(--linea-2)' }}>/</span>
-            <span style={{ fontWeight: 700, color: 'var(--texto)' }}>
+            <span style={{ color: 'var(--erp-border-strong)' }}>/</span>
+            <span style={{ fontWeight: 700, color: 'var(--erp-text)' }}>
               {tituloActual}
             </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-            <span className={`erp-badge ${antesDeCorte ? 'erp-badge--verde' : 'erp-badge--amarillo'}`}>
-              <span className="erp-badge__dot" />
-              <ErpIcon name="clock" size={13} />
-              <span>
-                Puebla {horaPuebla} · {antesDeCorte ? 'Surtido Inmediato (< 16:30)' : 'Turno Siguiente (> 16:30)'}
-              </span>
-            </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexShrink: 0 }}>
+            <TopbarCortePill />
 
-            <div style={{ height: 24, width: 1, background: 'var(--linea)' }} />
+            <div style={{ height: 22, width: 1, background: 'var(--erp-border)' }} />
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ textAlign: 'right', lineHeight: 1.2 }}>
-                <b style={{ fontSize: 13, display: 'block', color: 'var(--texto)' }}>{usuario.nombre}</b>
-                <small style={{ fontSize: 11, color: 'var(--texto-2)', fontWeight: 600 }}>
-                  {ETIQUETA_ROL[usuario.rol] || usuario.rol}
+              <div style={{ textAlign: 'right', lineHeight: 1.25 }}>
+                <b style={{ fontSize: 13, fontWeight: 600, display: 'block', color: 'var(--erp-text)' }}>
+                  {usuario.nombre}
+                </b>
+                <small style={{ fontSize: 11, color: 'var(--erp-text-muted)', fontWeight: 500 }}>
+                  {obtenerSubtituloPerfil(usuario)}
                 </small>
               </div>
               <div
                 style={{
                   width: 34,
                   height: 34,
-                  borderRadius: 8,
-                  background: 'var(--uva)',
-                  color: 'var(--amarillo)',
+                  borderRadius: 10,
+                  background: 'var(--erp-uva)',
+                  color: '#FFFFFF',
                   display: 'grid',
                   placeItems: 'center',
                   fontWeight: 700,
-                  fontSize: 13
+                  fontSize: 13,
+                  letterSpacing: '0.02em',
+                  flexShrink: 0
                 }}
               >
                 {usuario.nombre?.charAt(0).toUpperCase()}
@@ -884,84 +1111,119 @@ export default function ErpLayout({ children }) {
 
       {modalAbierto && (
         <div
-          className={`erp-layout-overlay ${cerrandoModal ? 'saliendo' : ''}`}
+          className={`erp-modal-overlay ${cerrandoModal ? 'saliendo' : ''}`}
           onClick={cerrarModalModulo}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="erp-modal-modulo-titulo"
         >
           <form
             onSubmit={crearModuloDinamico}
             onClick={e => e.stopPropagation()}
-            className={`erp-card erp-layout-modal ${cerrandoModal ? 'saliendo' : ''}`}
+            className={`erp-modal ${cerrandoModal ? 'saliendo' : ''}`}
           >
-            <div className="erp-card__header">
-              <div className="erp-card__title">
-                <ErpIcon name="plus" size={18} style={{ color: 'var(--marca)' }} />
-                <span>Registrar Nueva Área o Módulo en SIGE Candy</span>
-              </div>
-              <button type="button" onClick={cerrarModalModulo} className="cerrar">✕</button>
-            </div>
-
-            <div style={{ display: 'grid', gap: 14 }}>
-              <div>
-                <label className="erp-label">Nombre del Módulo *</label>
-                <input
-                  required
-                  className="erp-input"
-                  placeholder="Nombre del departamento o módulo"
-                  value={nuevoModulo.nombre_modulo}
-                  onChange={e => setNuevoModulo({ ...nuevoModulo, nombre_modulo: e.target.value })}
-                />
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="erp-modal__head">
+              <div className="erp-modal__title" id="erp-modal-modulo-titulo">
+                <span className="erp-modal__title-ico">
+                  <ErpIcon name="plus" size={17} />
+                </span>
                 <div>
-                  <label className="erp-label">Sección / Área *</label>
-                  <ErpSelect
-                    value={nuevoModulo.area_departamento}
-                    onChange={val => setNuevoModulo({ ...nuevoModulo, area_departamento: val })}
-                    options={OPCIONES_SECCION_MODULO}
-                  />
-                </div>
-                <div>
-                  <label className="erp-label">Ícono Corporativo</label>
-                  <ErpSelect
-                    value={nuevoModulo.icono}
-                    onChange={val => setNuevoModulo({ ...nuevoModulo, icono: val })}
-                    options={ICONOS_DISPONIBLES}
-                  />
+                  <div>Nueva Área o Módulo</div>
+                  <div className="erp-modal__subtitle">Se integra al menú lateral de SIGE Candy al guardar.</div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={cerrarModalModulo}
+                disabled={guardandoModulo}
+                className="erp-modal__close"
+                aria-label="Cerrar ventana"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
 
-              <div>
-                <label className="erp-label">Objetivo operativo del módulo</label>
-                <input
-                  className="erp-input"
-                  placeholder="Descripción breve de las funciones del área"
-                  value={nuevoModulo.descripcion}
-                  onChange={e => setNuevoModulo({ ...nuevoModulo, descripcion: e.target.value })}
-                />
-              </div>
+            <div className="erp-modal__body">
+              <div style={{ display: 'grid', gap: 15 }}>
+                <div>
+                  <label className="erp-label">Nombre del Módulo *</label>
+                  <input
+                    required
+                    disabled={guardandoModulo}
+                    className="erp-input"
+                    placeholder="Ej. Proveedores, Compras o Insumos"
+                    value={nuevoModulo.nombre_modulo}
+                    onChange={e => setNuevoModulo({ ...nuevoModulo, nombre_modulo: e.target.value })}
+                  />
+                </div>
 
-              <div>
-                <label className="erp-label">Campos de captura (separados por coma) *</label>
-                <input
-                  required
-                  className="erp-input"
-                  value={nuevoModulo.campos_texto}
-                  onChange={e => setNuevoModulo({ ...nuevoModulo, campos_texto: e.target.value })}
-                />
-                <small style={{ fontSize: 11.5, color: 'var(--tenue)', display: 'block', marginTop: 4 }}>
-                  Se generará la estructura de tabla y formulario automáticamente en la base de datos.
-                </small>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div>
+                    <label className="erp-label">Sección / Área *</label>
+                    <ErpSelect
+                      disabled={guardandoModulo}
+                      value={nuevoModulo.area_departamento}
+                      onChange={val => setNuevoModulo({ ...nuevoModulo, area_departamento: val })}
+                      options={OPCIONES_SECCION_MODULO}
+                    />
+                  </div>
+                  <div>
+                    <label className="erp-label">Ícono Corporativo</label>
+                    <ErpSelect
+                      disabled={guardandoModulo}
+                      value={nuevoModulo.icono}
+                      onChange={val => setNuevoModulo({ ...nuevoModulo, icono: val })}
+                      options={ICONOS_DISPONIBLES}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="erp-label">Objetivo operativo del módulo</label>
+                  <input
+                    disabled={guardandoModulo}
+                    className="erp-input"
+                    placeholder="Descripción breve de las funciones del área"
+                    value={nuevoModulo.descripcion}
+                    onChange={e => setNuevoModulo({ ...nuevoModulo, descripcion: e.target.value })}
+                  />
+                </div>
+
+                <div>
+                  <label className="erp-label">Campos de captura (separados por coma) *</label>
+                  <input
+                    required
+                    disabled={guardandoModulo}
+                    className="erp-input"
+                    value={nuevoModulo.campos_texto}
+                    onChange={e => setNuevoModulo({ ...nuevoModulo, campos_texto: e.target.value })}
+                  />
+                  <small style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', display: 'block', marginTop: 5 }}>
+                    Se generará la estructura de tabla y formulario automáticamente en la base de datos.
+                  </small>
+                </div>
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 22, paddingTop: 14, borderTop: '1px solid var(--linea)' }}>
-              <button type="button" onClick={cerrarModalModulo} className="erp-btn erp-btn--secundario">
+            <div className="erp-modal__foot">
+              <button
+                type="button"
+                onClick={cerrarModalModulo}
+                disabled={guardandoModulo}
+                className="erp-btn erp-btn--secundario erp-btn--pill"
+              >
                 Cancelar
               </button>
-              <button type="submit" className="erp-btn erp-btn--primario">
-                <ErpIcon name="check" size={16} />
-                <span>Crear Módulo</span>
+              <button
+                type="submit"
+                disabled={guardandoModulo}
+                className="erp-btn erp-btn--primario erp-btn--pill"
+              >
+                <ErpIcon name="check" size={15} />
+                <span>{guardandoModulo ? 'Creando...' : 'Crear Módulo'}</span>
               </button>
             </div>
           </form>

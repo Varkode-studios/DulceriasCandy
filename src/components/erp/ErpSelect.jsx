@@ -68,10 +68,15 @@ export default function ErpSelect({
   const mostrarBuscador =
     searchable !== undefined ? searchable : opcionesNormalizadas.length >= 8;
 
+  // Por qué: filtrar tanto por `label` como por `badge` permite buscar productos por código de barras/SKU
+  // además de por nombre (ej. en emparejamiento de Subida Masiva de Fotos y selectores de catálogo).
   const opcionesFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     if (!q) return opcionesNormalizadas;
-    return opcionesNormalizadas.filter(o => o.label.toLowerCase().includes(q));
+    return opcionesNormalizadas.filter(o =>
+      o.label.toLowerCase().includes(q) ||
+      (o.badge !== null && o.badge !== undefined && String(o.badge).toLowerCase().includes(q))
+    );
   }, [opcionesNormalizadas, busqueda]);
 
   /**
