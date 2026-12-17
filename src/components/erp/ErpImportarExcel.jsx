@@ -544,7 +544,7 @@ export default function ErpImportarExcel({
         tipo_accion: 'IMPORTACION_EXCEL',
         id_referencia: nombreArchivo || 'excel',
         nombre_referencia: `Carga masiva (+${filasNuevas.length} nuevos)`,
-        descripcion_cambio: `Importó desde "${nombreArchivo}": ${filasNuevas.length} productos nuevos (${publicarEnWeb ? 'Publicados en Tienda Web' : 'Borrador Solo SIGE Candy'}). Se omitieron ${filasExistentes.length} ya registrados sin sobrescribir.`,
+        descripcion_cambio: `Importó desde "${nombreArchivo}": ${filasNuevas.length} productos nuevos (${publicarEnWeb ? 'Publicados en Tienda en Línea' : 'Borrador Solo SIGE Candy'}). Se omitieron ${filasExistentes.length} ya registrados sin sobrescribir.`,
         valor_anterior: `${productosExistentes.length} productos previos`,
         valor_nuevo: `+${filasNuevas.length} nuevos (${filasExistentes.length} protegidos)`,
         usuario_id: usuarioActual?.id_usuario || null,
@@ -574,20 +574,42 @@ export default function ErpImportarExcel({
   }
 
   return (
-    <div className="erp-card" style={{ margin: 0, border: '1.5px solid var(--uva)', background: '#fff' }}>
+    <div className="erp-card" style={{ margin: '0 0 18px', border: '1px solid var(--erp-border-strong)', background: 'var(--erp-surface)' }}>
       {/* Encabezado limpio */}
       <div className="erp-card__header" style={{ marginBottom: 16 }}>
         <div className="erp-card__title">
-          <ErpIcon name="clipboard" size={17} style={{ color: 'var(--uva)' }} />
-          <span>Importar Catálogo desde Excel</span>
+          <span
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 9,
+              background: 'var(--erp-icon-bg)',
+              color: 'var(--erp-uva)',
+              display: 'grid',
+              placeItems: 'center',
+              flexShrink: 0
+            }}
+          >
+            <ErpIcon name="clipboard" size={16} />
+          </span>
+          <div>
+            <div>Importar Catálogo desde Excel</div>
+            <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--erp-text-2)', marginTop: 1 }}>
+              Paso 1 recomendado antes de subir carpetas masivas de fotografías
+            </div>
+          </div>
         </div>
         <button
           type="button"
           onClick={onCerrar}
-          className="erp-btn erp-btn--secundario"
-          style={{ padding: '6px 12px', fontSize: 12 }}
+          className="erp-modal__close"
+          title="Cerrar panel"
+          aria-label="Cerrar panel de importación Excel"
         >
-          Cerrar
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
         </button>
       </div>
 
@@ -598,8 +620,8 @@ export default function ErpImportarExcel({
           style={{
             padding: 16,
             borderRadius: 12,
-            border: '1px solid var(--linea)',
-            background: '#FAF8FC',
+            border: '1px solid var(--erp-border)',
+            background: 'var(--erp-surface-subtle)',
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'space-between',
@@ -613,10 +635,10 @@ export default function ErpImportarExcel({
                   width: 22,
                   height: 22,
                   borderRadius: '50%',
-                  background: 'var(--uva)',
+                  background: 'var(--erp-uva)',
                   color: '#fff',
                   fontSize: 11.5,
-                  fontWeight: 800,
+                  fontWeight: 700,
                   display: 'grid',
                   placeItems: 'center',
                   flexShrink: 0
@@ -624,9 +646,9 @@ export default function ErpImportarExcel({
               >
                 1
               </span>
-              <b style={{ fontSize: 13.5, color: 'var(--texto)' }}>Prepara tu archivo con la plantilla</b>
+              <b style={{ fontSize: 13.5, color: 'var(--erp-text)' }}>Prepara tu archivo con la plantilla</b>
             </div>
-            <p style={{ fontSize: 12, color: 'var(--texto-2)', margin: 0, lineHeight: 1.45 }}>
+            <p style={{ fontSize: 12, color: 'var(--erp-text-2)', margin: 0, lineHeight: 1.45 }}>
               Contiene las <b>9 columnas obligatorias</b>, 4 columnas opcionales de fotos (<code>Prefijo_Foto</code>, <code>Imagen_1..3</code>) y tus categorías oficiales.
             </p>
           </div>
@@ -635,8 +657,7 @@ export default function ErpImportarExcel({
             <button
               type="button"
               onClick={descargarPlantilla}
-              className="erp-btn erp-btn--secundario"
-              style={{ padding: '8px 14px', fontSize: 12.5 }}
+              className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
             >
               <ErpIcon name="arrow-right" size={14} />
               <span>Descargar plantilla (.xlsx)</span>
@@ -646,15 +667,10 @@ export default function ErpImportarExcel({
               type="button"
               onClick={() => setMostrarGuia(!mostrarGuia)}
               aria-expanded={mostrarGuia}
-              className="link"
-              style={{
-                fontSize: 12,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5
-              }}
+              className="erp-btn erp-btn--ghost erp-btn--sm erp-btn--pill"
+              style={{ color: 'var(--erp-uva)' }}
             >
-              <span>{mostrarGuia ? 'Ocultar columnas' : 'Ver las 9 columnas'}</span>
+              <span>{mostrarGuia ? 'Ocultar guía de columnas' : 'Ver guía de columnas (9 + 4 foto)'}</span>
               <svg
                 width="14"
                 height="14"
@@ -666,7 +682,7 @@ export default function ErpImportarExcel({
                 strokeLinejoin="round"
                 style={{
                   transform: mostrarGuia ? 'rotate(180deg)' : 'rotate(0deg)',
-                  transition: 'transform 0.3s cubic-bezier(0.22, 1, 0.36, 1)'
+                  transition: 'transform 260ms var(--erp-ease)'
                 }}
                 aria-hidden="true"
               >
@@ -695,13 +711,13 @@ export default function ErpImportarExcel({
           style={{
             padding: 16,
             borderRadius: 12,
-            border: arrastrando ? '2px dashed var(--marca)' : '1.5px dashed #CFC5DB',
-            background: arrastrando ? '#FFF5FB' : '#fff',
+            border: arrastrando ? '1.5px dashed var(--erp-magenta)' : '1.5px dashed var(--erp-border-strong)',
+            background: arrastrando ? 'var(--erp-magenta-soft)' : 'var(--erp-surface)',
             display: 'flex',
             alignItems: 'center',
             gap: 14,
             cursor: 'pointer',
-            transition: 'border-color .15s, background .15s'
+            transition: 'border-color 180ms var(--erp-ease), background-color 180ms var(--erp-ease)'
           }}
         >
           <input
@@ -721,14 +737,14 @@ export default function ErpImportarExcel({
               width: 44,
               height: 44,
               borderRadius: 10,
-              background: nombreArchivo ? '#E8F7EF' : '#F4EFFA',
-              color: nombreArchivo ? '#007A3B' : 'var(--uva)',
+              background: nombreArchivo ? 'var(--erp-success-bg)' : 'var(--erp-icon-bg)',
+              color: nombreArchivo ? 'var(--erp-success-text)' : 'var(--erp-uva)',
               display: 'grid',
               placeItems: 'center',
               flexShrink: 0
             }}
           >
-            <ErpIcon name={nombreArchivo ? 'check' : 'folder'} size={22} />
+            <ErpIcon name={nombreArchivo ? 'check' : 'folder'} size={21} />
           </div>
 
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -738,10 +754,10 @@ export default function ErpImportarExcel({
                   width: 22,
                   height: 22,
                   borderRadius: '50%',
-                  background: 'var(--marca)',
+                  background: 'var(--erp-magenta)',
                   color: '#fff',
                   fontSize: 11.5,
-                  fontWeight: 800,
+                  fontWeight: 700,
                   display: 'grid',
                   placeItems: 'center',
                   flexShrink: 0
@@ -749,11 +765,11 @@ export default function ErpImportarExcel({
               >
                 2
               </span>
-              <b style={{ fontSize: 13.5, color: 'var(--texto)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              <b style={{ fontSize: 13.5, color: 'var(--erp-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {validandoArchivo ? 'Validando contra el catálogo...' : nombreArchivo || 'Sube tu archivo Excel'}
               </b>
             </div>
-            <p style={{ fontSize: 12, color: 'var(--texto-2)', margin: 0 }}>
+            <p style={{ fontSize: 12, color: 'var(--erp-text-2)', margin: 0 }}>
               {nombreArchivo
                 ? 'Haz clic o arrastra otro archivo para reemplazarlo.'
                 : 'Arrastra aquí tu .xlsx o .csv para revisar la vista previa.'}
@@ -762,8 +778,8 @@ export default function ErpImportarExcel({
 
           <button
             type="button"
-            className="erp-btn erp-btn--primario"
-            style={{ padding: '8px 14px', fontSize: 12.5, flexShrink: 0 }}
+            className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
+            style={{ flexShrink: 0 }}
             onClick={e => {
               e.stopPropagation();
               inputRef.current?.click();
@@ -774,7 +790,7 @@ export default function ErpImportarExcel({
         </div>
       </div>
 
-      {/* Guía desplegable animada de las 9 columnas */}
+      {/* Guía desplegable animada de las 9 columnas obligatorias + 4 opcionales de foto */}
       <div
         aria-hidden={!mostrarGuia}
         style={{
@@ -783,21 +799,21 @@ export default function ErpImportarExcel({
           opacity: mostrarGuia ? 1 : 0,
           marginTop: mostrarGuia ? 12 : 0,
           transition:
-            'grid-template-rows 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease, margin-top 0.34s cubic-bezier(0.22, 1, 0.36, 1)'
+            'grid-template-rows 280ms var(--erp-ease), opacity 220ms ease, margin-top 280ms var(--erp-ease)'
         }}
       >
         <div style={{ overflow: 'hidden' }}>
           <div
             style={{
-              padding: 16,
+              padding: 15,
               borderRadius: 12,
-              background: '#FBF9FD',
-              border: '1px solid var(--linea)',
+              background: 'var(--erp-surface-subtle)',
+              border: '1px solid var(--erp-border)',
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
               gap: 10,
-              transform: mostrarGuia ? 'translateY(0)' : 'translateY(-8px)',
-              transition: 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1)'
+              transform: mostrarGuia ? 'translateY(0)' : 'translateY(-6px)',
+              transition: 'transform 280ms var(--erp-ease)'
             }}
           >
             {[...COLUMNAS_REQUERIDAS, ...COLUMNAS_OPCIONALES].map((col, idx) => {
@@ -809,18 +825,18 @@ export default function ErpImportarExcel({
                     fontSize: 12,
                     lineHeight: 1.4,
                     padding: '8px 10px',
-                    borderRadius: 8,
-                    background: esOpcional ? '#FAF6FD' : '#fff',
-                    border: esOpcional ? '1px dashed #D6C3E8' : '1px solid #ECE7F2'
+                    borderRadius: 9,
+                    background: 'var(--erp-surface)',
+                    border: esOpcional ? '1px dashed var(--erp-border-strong)' : '1px solid var(--erp-border)'
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
-                    <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--tenue)' }}>{idx + 1}.</span>
-                    <code style={{ fontWeight: 700, color: esOpcional ? 'var(--marca)' : 'var(--uva)', background: esOpcional ? '#FDEEF8' : '#EFE8F6', padding: '1px 6px', borderRadius: 4 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--erp-text-muted)' }}>{idx + 1}.</span>
+                    <code style={{ fontWeight: 700, color: esOpcional ? 'var(--erp-magenta)' : 'var(--erp-uva)', background: esOpcional ? 'var(--erp-magenta-soft)' : 'var(--erp-icon-bg)', padding: '1px 6px', borderRadius: 5 }}>
                       {col.nombre}
                     </code>
                   </div>
-                  <span style={{ display: 'block', color: 'var(--texto-2)' }}>{col.detalle}</span>
+                  <span style={{ display: 'block', color: 'var(--erp-text-2)' }}>{col.detalle}</span>
                 </div>
               );
             })}
@@ -832,10 +848,10 @@ export default function ErpImportarExcel({
       <div
         style={{
           marginTop: 14,
-          padding: '12px 16px',
-          borderRadius: 10,
-          background: '#FAF8FC',
-          border: '1px solid var(--linea)',
+          padding: '12px 15px',
+          borderRadius: 12,
+          background: 'var(--erp-surface-subtle)',
+          border: '1px solid var(--erp-border)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -844,7 +860,7 @@ export default function ErpImportarExcel({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--texto)' }}>Al importar nuevos:</span>
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--erp-text)' }}>Al importar nuevos:</span>
           <div className="erp-segmented">
             <button
               type="button"
@@ -858,12 +874,12 @@ export default function ErpImportarExcel({
               className={destinoVisibilidad === 'web' ? 'activo' : ''}
               onClick={() => setDestinoVisibilidad('web')}
             >
-              Publicar en Tienda Web
+              Publicar en Tienda en Línea
             </button>
           </div>
         </div>
 
-        <span style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
+        <span style={{ fontSize: 11.5, color: 'var(--erp-text-2)' }}>
           Productos ya registrados <b>no se sobrescriben</b> · Nuevos inician en stock <b>0</b> (PEPS).
         </span>
       </div>
@@ -879,17 +895,17 @@ export default function ErpImportarExcel({
               style={{
                 textAlign: 'left',
                 padding: '11px 14px',
-                borderRadius: 10,
+                borderRadius: 12,
                 cursor: 'pointer',
-                background: filtroVista === 'nuevo' ? '#E8F7EF' : '#F8FCF9',
-                border: filtroVista === 'nuevo' ? '1.5px solid #00A650' : '1px solid #CDEBD9',
-                transition: 'border-color .15s, background .15s'
+                background: filtroVista === 'nuevo' ? 'var(--erp-success-bg)' : 'var(--erp-surface)',
+                border: filtroVista === 'nuevo' ? '1.5px solid var(--erp-success-text)' : '1px solid var(--erp-success-border)',
+                transition: 'border-color 160ms var(--erp-ease), background-color 160ms var(--erp-ease)'
               }}
             >
-              <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#007A3B' }}>
+              <small style={{ display: 'block', fontSize: 10.5, fontWeight: 700, color: 'var(--erp-success-text)', letterSpacing: '0.04em' }}>
                 NUEVOS (SE IMPORTAN)
               </small>
-              <b style={{ fontSize: 22, color: '#007A3B' }}>{filasNuevas.length}</b>
+              <b style={{ fontSize: 22, color: 'var(--erp-success-text)', fontVariantNumeric: 'tabular-nums' }}>{filasNuevas.length}</b>
             </button>
 
             <button
@@ -898,17 +914,17 @@ export default function ErpImportarExcel({
               style={{
                 textAlign: 'left',
                 padding: '11px 14px',
-                borderRadius: 10,
+                borderRadius: 12,
                 cursor: 'pointer',
-                background: filtroVista === 'existente' ? '#F3ECF9' : '#FAF8FC',
-                border: filtroVista === 'existente' ? '1.5px solid var(--uva)' : '1px solid #DFD3EA',
-                transition: 'border-color .15s, background .15s'
+                background: filtroVista === 'existente' ? 'var(--erp-icon-bg)' : 'var(--erp-surface)',
+                border: filtroVista === 'existente' ? '1.5px solid var(--erp-uva)' : '1px solid var(--erp-border-strong)',
+                transition: 'border-color 160ms var(--erp-ease), background-color 160ms var(--erp-ease)'
               }}
             >
-              <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--uva)' }}>
+              <small style={{ display: 'block', fontSize: 10.5, fontWeight: 700, color: 'var(--erp-uva)', letterSpacing: '0.04em' }}>
                 YA REGISTRADOS (SE OMITEN)
               </small>
-              <b style={{ fontSize: 22, color: 'var(--uva)' }}>{filasExistentes.length}</b>
+              <b style={{ fontSize: 22, color: 'var(--erp-uva)', fontVariantNumeric: 'tabular-nums' }}>{filasExistentes.length}</b>
             </button>
 
             <button
@@ -917,26 +933,26 @@ export default function ErpImportarExcel({
               style={{
                 textAlign: 'left',
                 padding: '11px 14px',
-                borderRadius: 10,
+                borderRadius: 12,
                 cursor: 'pointer',
-                background: filtroVista === 'error' ? '#FDECE8' : filasError.length > 0 ? '#FFF7F5' : '#FAFAFB',
-                border: filtroVista === 'error' ? '1.5px solid #C8320A' : filasError.length > 0 ? '1px solid #F7C5B8' : '1px solid var(--linea)',
-                transition: 'border-color .15s, background .15s'
+                background: filtroVista === 'error' ? 'var(--erp-danger-bg)' : filasError.length > 0 ? 'var(--erp-danger-bg)' : 'var(--erp-surface-subtle)',
+                border: filtroVista === 'error' ? '1.5px solid var(--erp-danger-text)' : filasError.length > 0 ? '1px solid var(--erp-danger-border)' : '1px solid var(--erp-border)',
+                transition: 'border-color 160ms var(--erp-ease), background-color 160ms var(--erp-ease)'
               }}
             >
-              <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: filasError.length > 0 ? '#C8320A' : 'var(--tenue)' }}>
+              <small style={{ display: 'block', fontSize: 10.5, fontWeight: 700, color: filasError.length > 0 ? 'var(--erp-danger-text)' : 'var(--erp-text-muted)', letterSpacing: '0.04em' }}>
                 CON ERRORES (SE OMITEN)
               </small>
-              <b style={{ fontSize: 22, color: filasError.length > 0 ? '#C8320A' : 'var(--tenue)' }}>{filasError.length}</b>
+              <b style={{ fontSize: 22, color: filasError.length > 0 ? 'var(--erp-danger-text)' : 'var(--erp-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{filasError.length}</b>
             </button>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--texto)' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--erp-text)' }}>
               Vista previa ({filasMostradas.length} de {filasAnalizadas.length} filas)
             </span>
             {filtroVista !== 'todos' && (
-              <button type="button" onClick={() => setFiltroVista('todos')} className="link" style={{ fontSize: 12 }}>
+              <button type="button" onClick={() => setFiltroVista('todos')} className="erp-btn erp-btn--ghost erp-btn--sm erp-btn--pill" style={{ color: 'var(--erp-uva)' }}>
                 Mostrar todas las filas
               </button>
             )}
@@ -964,30 +980,30 @@ export default function ErpImportarExcel({
                     key={f.filaExcel}
                     style={
                       f.estado === 'error'
-                        ? { background: '#FFF5F4' }
+                        ? { background: 'var(--erp-danger-bg)' }
                         : f.estado === 'existente'
-                        ? { background: '#FAF7FC', opacity: 0.88 }
+                        ? { background: 'var(--erp-surface-subtle)', opacity: 0.88 }
                         : undefined
                     }
                   >
-                    <td style={{ fontSize: 11.5, color: 'var(--tenue)', fontFamily: 'monospace' }}>#{f.filaExcel}</td>
+                    <td className="erp-tabla__num" style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', fontFamily: 'monospace' }}>#{f.filaExcel}</td>
                     <td>
-                      {f.estado === 'nuevo' && <span className="erp-badge erp-badge--verde">Nuevo</span>}
+                      {f.estado === 'nuevo' && <span className="erp-badge erp-badge--exito">Nuevo</span>}
                       {f.estado === 'existente' && (
                         <div>
                           <span className="erp-badge erp-badge--uva">Ya existe · Omitido</span>
-                          <small style={{ display: 'block', fontSize: 10.5, color: 'var(--texto-2)', marginTop: 2 }}>
+                          <small style={{ display: 'block', fontSize: 10.5, color: 'var(--erp-text-2)', marginTop: 2 }}>
                             {f.motivoExistente}
                           </small>
                         </div>
                       )}
                       {f.estado === 'error' && (
                         <div>
-                          <span className="erp-badge erp-badge--naranja" title={f.errores.join(' · ')}>
+                          <span className="erp-badge erp-badge--peligro" title={f.errores.join(' · ')}>
                             {f.errores[0]}
                           </span>
                           {f.errores.length > 1 && (
-                            <small style={{ display: 'block', fontSize: 10.5, color: '#C8320A', marginTop: 2 }}>
+                            <small style={{ display: 'block', fontSize: 10.5, color: 'var(--erp-danger-text)', marginTop: 2 }}>
                               +{f.errores.length - 1} {f.errores.length - 1 === 1 ? 'campo más' : 'campos más'}
                             </small>
                           )}
@@ -997,18 +1013,18 @@ export default function ErpImportarExcel({
                     <td style={{ fontFamily: 'monospace', fontSize: 12 }}>{f.datos.codigo_barras || '—'}</td>
                     <td style={{ fontWeight: 600, fontSize: 12.5 }}>
                       {f.datos.nombre_dulce || '—'}
-                      <small style={{ display: 'block', fontWeight: 400, color: 'var(--tenue)', fontSize: 11 }}>
+                      <small style={{ display: 'block', fontWeight: 400, color: 'var(--erp-text-muted)', fontSize: 11 }}>
                         {f.datos.presentacion || 'Sin presentación'}
                       </small>
                     </td>
                     <td style={{ fontSize: 12 }}>{f.datos.nombre_categoria}</td>
-                    <td style={{ fontSize: 12, color: f.datos.marca ? 'var(--texto)' : 'var(--tenue)' }}>
+                    <td style={{ fontSize: 12, color: f.datos.marca ? 'var(--erp-text)' : 'var(--erp-text-muted)' }}>
                       {f.datos.marca || SIN_MARCA_DISPLAY}
                     </td>
-                    <td style={{ fontWeight: 700, fontSize: 12.5 }}>${f.datos.precio_unitario.toFixed(2)}</td>
-                    <td style={{ fontSize: 12 }}>{f.datos.piezas_por_paquete}</td>
+                    <td className="erp-tabla__num" style={{ fontWeight: 700, fontSize: 12.5 }}>${f.datos.precio_unitario.toFixed(2)}</td>
+                    <td className="erp-tabla__num" style={{ fontSize: 12 }}>{f.datos.piezas_por_paquete}</td>
                     <td style={{ fontSize: 11.5, fontWeight: 600 }}>
-                      {f.datos.es_transaccional ? 'Web' : 'Cotizar'}
+                      {f.datos.es_transaccional ? 'En línea' : 'Cotizar'}
                     </td>
                   </tr>
                 ))}
@@ -1017,32 +1033,32 @@ export default function ErpImportarExcel({
           </div>
 
           {filasMostradas.length > 120 && (
-            <p style={{ fontSize: 11.5, color: 'var(--tenue)', marginTop: 6 }}>
+            <p style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 6 }}>
               Mostrando las primeras 120 filas de {filasMostradas.length}. Al confirmar se agregarán los {filasNuevas.length} productos nuevos.
             </p>
           )}
 
           {importando && (
             <div style={{ marginTop: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
-                <span>Guardando productos nuevos en SIGE Candy...</span>
-                <span>{progreso}%</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700, marginBottom: 5 }}>
+                <span style={{ color: 'var(--erp-text)' }}>Guardando productos nuevos en SIGE Candy...</span>
+                <span style={{ color: 'var(--erp-magenta)', fontVariantNumeric: 'tabular-nums' }}>{progreso}%</span>
               </div>
-              <div style={{ height: 8, background: '#ECE7F2', borderRadius: 99, overflow: 'hidden' }}>
-                <div style={{ width: `${progreso}%`, height: '100%', background: '#00A650', transition: 'width 0.2s ease' }} />
+              <div style={{ height: 7, background: 'var(--erp-border)', borderRadius: 999, overflow: 'hidden' }}>
+                <div style={{ width: `${progreso}%`, height: '100%', background: 'linear-gradient(90deg, var(--erp-uva) 0%, var(--erp-magenta) 100%)', transition: 'width 220ms var(--erp-ease)' }} />
               </div>
             </div>
           )}
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--linea)' }}>
-            <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--erp-border)' }}>
+            <span style={{ fontSize: 12, color: 'var(--erp-text-2)' }}>
               {filasNuevas.length === 0 ? (
-                <b style={{ color: 'var(--uva)' }}>No hay registros nuevos por agregar (los existentes quedan protegidos).</b>
+                <b style={{ color: 'var(--erp-uva)' }}>No hay registros nuevos por agregar (los existentes quedan protegidos).</b>
               ) : (
                 <>
                   Se agregarán <b>{filasNuevas.length}</b> nuevos como{' '}
-                  <b style={{ color: destinoVisibilidad === 'web' ? '#007A3B' : 'var(--uva)' }}>
-                    {destinoVisibilidad === 'web' ? 'Publicados en Tienda Web' : 'Borrador (Solo SIGE Candy)'}
+                  <b style={{ color: destinoVisibilidad === 'web' ? 'var(--erp-success-text)' : 'var(--erp-uva)' }}>
+                    {destinoVisibilidad === 'web' ? 'Publicados en Tienda en Línea' : 'Borrador (Solo SIGE Candy)'}
                   </b>
                   {filasExistentes.length > 0 ? ` · ${filasExistentes.length} ya registrados se omitirán.` : '.'}
                 </>
@@ -1057,7 +1073,7 @@ export default function ErpImportarExcel({
                   setFilasAnalizadas([]);
                   setNombreArchivo('');
                 }}
-                className="erp-btn erp-btn--secundario"
+                className="erp-btn erp-btn--secundario erp-btn--pill"
               >
                 Cancelar carga
               </button>
@@ -1065,8 +1081,7 @@ export default function ErpImportarExcel({
                 type="button"
                 disabled={importando || filasNuevas.length === 0}
                 onClick={ejecutarImportacion}
-                className="erp-btn erp-btn--primario"
-                style={{ background: '#00A650' }}
+                className="erp-btn erp-btn--primario erp-btn--pill"
               >
                 <ErpIcon name="check" size={15} />
                 <span>

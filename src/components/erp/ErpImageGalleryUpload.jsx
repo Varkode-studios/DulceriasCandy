@@ -7,7 +7,7 @@
  * natural por sufijo (`_frente`, `_lado`, `_atras`), permite designar la foto de portada,
  * reordenar vistas, etiquetar cada ángulo y eliminar imágenes de forma segura.
  *
- * Sistema de diseño: exclusivo SIGE Candy (`globals.css`, `<ErpIcon>`, `<ErpSelect>`, cero Tailwind).
+ * Sistema de diseño: exclusivo SIGE Candy (`--erp-*` en `globals.css`, `<ErpIcon>`, `<ErpSelect>`, cero Tailwind).
  */
 
 import { useRef, useState } from 'react';
@@ -135,21 +135,28 @@ export default function ErpImageGalleryUpload({
           {titulo}
         </label>
         <span
-          style={{
-            fontSize: 11,
-            fontWeight: 700,
-            padding: '2px 9px',
-            borderRadius: 999,
-            background: imagenes.length > 0 ? '#E8F7EF' : '#FEF3C7',
-            color: imagenes.length > 0 ? '#007A3B' : '#92400E',
-          }}
+          className={`erp-badge ${imagenes.length > 0 ? 'erp-badge--exito' : 'erp-badge--alerta'}`}
+          style={{ fontVariantNumeric: 'tabular-nums' }}
         >
           {imagenes.length} / {maxFotos} {imagenes.length === 1 ? 'foto' : 'fotos'}
         </span>
       </div>
 
-      {/* Zona Drag & Drop Multi-Archivo */}
-      {cupoDisponible > 0 && (
+      {/* Input oculto multi-archivo reutilizado tanto en estado vacío como en tarjeta "+ Agregar foto" */}
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={e => {
+          procesarSeleccion(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Estado vacío: zona compacta Drag & Drop */}
+      {imagenes.length === 0 && cupoDisponible > 0 && (
         <div
           onClick={() => !subiendo && inputRef.current?.click()}
           onDragOver={e => {
@@ -163,35 +170,22 @@ export default function ErpImageGalleryUpload({
             if (!subiendo) procesarSeleccion(e.dataTransfer.files);
           }}
           style={{
-            border: `2px dashed ${arrastrando ? 'var(--marca)' : 'var(--linea-2)'}`,
-            background: arrastrando ? '#FFF5FA' : '#FAF8FC',
-            borderRadius: 12,
-            padding: '16px 14px',
-            textAlign: 'center',
+            border: `1.5px dashed ${arrastrando ? 'var(--erp-magenta)' : 'var(--erp-border-strong)'}`,
+            background: arrastrando ? 'var(--erp-magenta-soft)' : 'var(--erp-surface-subtle)',
+            borderRadius: 'var(--erp-radius-card)',
+            padding: '15px 16px',
             cursor: subiendo ? 'wait' : 'pointer',
-            transition: 'all 0.16s ease',
+            transition: 'border-color 180ms var(--erp-ease), background-color 180ms var(--erp-ease)',
           }}
         >
-          <input
-            ref={inputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            style={{ display: 'none' }}
-            onChange={e => {
-              procesarSeleccion(e.target.files);
-              e.target.value = '';
-            }}
-          />
-
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <div
               style={{
-                width: 34,
-                height: 34,
-                borderRadius: 9,
-                background: '#FCE7F3',
-                color: 'var(--marca)',
+                width: 36,
+                height: 36,
+                borderRadius: 10,
+                background: 'var(--erp-icon-bg)',
+                color: 'var(--erp-uva)',
                 display: 'grid',
                 placeItems: 'center',
                 flexShrink: 0,
@@ -199,26 +193,26 @@ export default function ErpImageGalleryUpload({
             >
               <ErpIcon name="plus" size={17} />
             </div>
-            <div style={{ textAlign: 'left' }}>
-              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--texto)' }}>
+            <div style={{ textAlign: 'left', flex: 1, minWidth: 200 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--erp-text)' }}>
                 {subiendo
                   ? 'Comprimiendo a WebP y subiendo fotos...'
-                  : 'Arrastra 1, 3 o más fotos aquí o haz clic para seleccionar'}
+                  : 'Arrastra una o varias fotos aquí o haz clic para seleccionar'}
               </div>
-              <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
-                Se comprimen automáticamente a .webp con fondo transparente · Detecta _frente, _lado y _atras
+              <small style={{ fontSize: 11.5, color: 'var(--erp-text-2)' }}>
+                Compresión automática a .webp con transparencia · Detecta _frente, _lado, _atras y _1.._8
               </small>
             </div>
           </div>
         </div>
       )}
 
-      {/* Cuadrícula de miniaturas ordenables */}
+      {/* Cuadrícula adaptable de miniaturas + tarjeta integrada "+ Agregar foto" */}
       {imagenes.length > 0 && (
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(152px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(144px, 1fr))',
             gap: 10,
           }}
         >
@@ -229,25 +223,30 @@ export default function ErpImageGalleryUpload({
               <div
                 key={clave}
                 style={{
-                  border: esPortada ? '1.5px solid var(--marca)' : '1px solid var(--linea)',
+                  border: esPortada ? '1.5px solid var(--erp-magenta)' : '1px solid var(--erp-border)',
                   borderRadius: 12,
-                  background: '#FFFFFF',
-                  padding: 8,
+                  background: 'var(--erp-surface)',
+                  padding: 7,
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 7,
+                  gap: 6,
                   position: 'relative',
+                  boxShadow: 'var(--erp-shadow-card)',
+                  transition: 'border-color 180ms var(--erp-ease), box-shadow 180ms var(--erp-ease)',
                 }}
               >
                 <div
                   style={{
                     position: 'relative',
-                    height: 94,
+                    width: '100%',
+                    height: 98,
                     borderRadius: 8,
-                    background: '#F8F5FB',
-                    display: 'grid',
-                    placeItems: 'center',
-                    padding: 6,
+                    background: '#FFFFFF',
+                    border: '1px solid var(--erp-divider)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 8,
                     overflow: 'hidden',
                   }}
                 >
@@ -260,7 +259,15 @@ export default function ErpImageGalleryUpload({
                           : `/${img.url}`
                     }
                     alt={img.alt_text || `Vista ${idx + 1}`}
-                    style={{ maxHeight: 82, maxWidth: '100%', objectFit: 'contain' }}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      maxHeight: '100%',
+                      maxWidth: '100%',
+                      objectFit: 'contain',
+                      objectPosition: 'center',
+                      display: 'block',
+                    }}
                     onError={e => {
                       e.currentTarget.src = '/img/ICONO.png';
                     }}
@@ -269,17 +276,27 @@ export default function ErpImageGalleryUpload({
                   <span
                     style={{
                       position: 'absolute',
-                      top: 5,
-                      left: 5,
+                      top: 6,
+                      left: 6,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
                       fontSize: 10,
-                      fontWeight: 800,
-                      padding: '2px 7px',
+                      fontWeight: 700,
+                      padding: '2px 8px',
                       borderRadius: 999,
-                      background: esPortada ? 'var(--marca)' : 'rgba(59, 13, 84, 0.78)',
+                      background: esPortada ? 'var(--erp-magenta)' : 'rgba(36, 11, 48, 0.78)',
                       color: '#FFFFFF',
                     }}
                   >
-                    {esPortada ? '★ Portada' : `#${idx + 1}`}
+                    {esPortada ? (
+                      <>
+                        <ErpIcon name="star" size={10} />
+                        <span>Portada</span>
+                      </>
+                    ) : (
+                      `#${idx + 1}`
+                    )}
                   </span>
 
                   <button
@@ -287,25 +304,28 @@ export default function ErpImageGalleryUpload({
                     disabled={subiendo}
                     onClick={() => quitarImagen(idx)}
                     title="Eliminar esta imagen"
+                    aria-label="Eliminar esta imagen"
                     style={{
                       position: 'absolute',
-                      top: 5,
-                      right: 5,
-                      width: 22,
-                      height: 22,
+                      top: 6,
+                      right: 6,
+                      width: 24,
+                      height: 24,
                       borderRadius: '50%',
-                      border: 'none',
-                      background: 'rgba(200, 50, 10, 0.9)',
+                      border: '1px solid rgba(255, 255, 255, 0.25)',
+                      background: 'rgba(185, 28, 28, 0.92)',
                       color: '#FFFFFF',
-                      fontSize: 11,
-                      fontWeight: 800,
                       cursor: 'pointer',
                       display: 'grid',
                       placeItems: 'center',
                       padding: 0,
+                      transition: 'transform 140ms var(--erp-ease), background-color 140ms var(--erp-ease)',
                     }}
                   >
-                    ✕
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
                   </button>
                 </div>
 
@@ -317,43 +337,46 @@ export default function ErpImageGalleryUpload({
                   options={OPCIONES_VISTA}
                 />
 
-                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
                   <button
                     type="button"
                     disabled={idx === 0 || subiendo}
                     onClick={() => moverPosicion(idx, -1)}
-                    className="erp-btn erp-btn--secundario"
-                    style={{ padding: '4px 7px', fontSize: 11, opacity: idx === 0 ? 0.4 : 1 }}
+                    className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                    style={{ padding: '0 8px', height: 28, opacity: idx === 0 ? 0.38 : 1 }}
                     title="Mover a la izquierda"
+                    aria-label="Mover a la izquierda"
                   >
-                    ←
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
                   </button>
                   <button
                     type="button"
                     disabled={idx === imagenes.length - 1 || subiendo}
                     onClick={() => moverPosicion(idx, 1)}
-                    className="erp-btn erp-btn--secundario"
-                    style={{
-                      padding: '4px 7px',
-                      fontSize: 11,
-                      opacity: idx === imagenes.length - 1 ? 0.4 : 1,
-                    }}
+                    className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                    style={{ padding: '0 8px', height: 28, opacity: idx === imagenes.length - 1 ? 0.38 : 1 }}
                     title="Mover a la derecha"
+                    aria-label="Mover a la derecha"
                   >
-                    →
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
                   </button>
                   {!esPortada && (
                     <button
                       type="button"
                       disabled={subiendo}
                       onClick={() => marcarComoPortada(idx)}
-                      className="erp-btn erp-btn--secundario"
+                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
                       style={{
                         flex: 1,
-                        padding: '4px 6px',
-                        fontSize: 10.5,
-                        color: 'var(--marca)',
-                        borderColor: '#F3B3D8',
+                        height: 28,
+                        padding: '0 8px',
+                        fontSize: 11,
+                        color: 'var(--erp-magenta)',
+                        borderColor: 'var(--erp-magenta-border)',
                         justifyContent: 'center',
                       }}
                       title="Usar esta fotografía como portada en catálogo"
@@ -365,6 +388,59 @@ export default function ErpImageGalleryUpload({
               </div>
             );
           })}
+
+          {cupoDisponible > 0 && (
+            <button
+              type="button"
+              disabled={subiendo}
+              onClick={() => inputRef.current?.click()}
+              onDragOver={e => {
+                e.preventDefault();
+                setArrastrando(true);
+              }}
+              onDragLeave={() => setArrastrando(false)}
+              onDrop={e => {
+                e.preventDefault();
+                setArrastrando(false);
+                if (!subiendo) procesarSeleccion(e.dataTransfer.files);
+              }}
+              style={{
+                border: `1.5px dashed ${arrastrando ? 'var(--erp-magenta)' : 'var(--erp-border-strong)'}`,
+                background: arrastrando ? 'var(--erp-magenta-soft)' : 'var(--erp-surface-subtle)',
+                borderRadius: 12,
+                padding: 12,
+                minHeight: 168,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 7,
+                cursor: subiendo ? 'wait' : 'pointer',
+                color: 'var(--erp-uva)',
+                transition: 'border-color 180ms var(--erp-ease), background-color 180ms var(--erp-ease)',
+              }}
+            >
+              <span
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: '50%',
+                  background: 'var(--erp-icon-bg)',
+                  color: 'var(--erp-uva)',
+                  display: 'grid',
+                  placeItems: 'center',
+                }}
+              >
+                <ErpIcon name="plus" size={16} />
+              </span>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--erp-text)' }}>
+                {subiendo ? 'Subiendo...' : 'Agregar foto'}
+              </span>
+              <small style={{ fontSize: 11, color: 'var(--erp-text-muted)', textAlign: 'center', lineHeight: 1.35 }}>
+                Arrastra o elige ({cupoDisponible} {cupoDisponible === 1 ? 'espacio' : 'espacios'})
+              </small>
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -140,13 +140,17 @@ function extraerTokensProducto(texto = '') {
  * Analiza el nombre de un archivo de fotografía para separar el prefijo del producto,
  * la etiqueta de vista (`frente`, `lado`, `atras`, `detalle`) y su orden sugerido.
  *
+ * Regla anti-gramaje: los sufijos numéricos de ángulo se acotan exclusivamente al rango
+ * válido de galería (`1` a `8`) para no recortar gramajes o conteos como `mazapan_28.png`,
+ * `paleta_50.png` o `bolsa_500.png`.
+ *
  * Soporta formatos reales como:
  * - `bianchi30pzas_frente.png` -> prefijo `bianchi30pzas`, vista `frente`, orden 1
  * - `barritasmoras12pzas_lado.m.png` -> prefijo `barritasmoras12pzas`, vista `lado`, orden 2
  * - `7501000123456_2.jpg` -> prefijo `7501000123456`, vista `lado`, orden 2
  *
  * @param {string} nombreArchivo Nombre del archivo con extensión.
- * @returns {{ prefijoOriginal: string, prefijoCanonico: string, etiqueta_vista: 'frente'|'lado'|'atras'|'detalle', ordenSugerido: number }}
+ * @returns {{ prefijoOriginal: string, prefijoCanonico: string, etiqueta_vista: 'frente'|'lado'|'atras'|'detalle', ordenSugerido: number, tieneSufijoExplicito: boolean }}
  */
 export function analizarNombreFotoProducto(nombreArchivo = '') {
   const sinExt = String(nombreArchivo || '')
@@ -161,8 +165,10 @@ export function analizarNombreFotoProducto(nombreArchivo = '') {
   let etiquetaVista = 'frente';
   let ordenSugerido = 1;
 
+  // Por qué: acotar el sufijo numérico a `[1-8]` (máximo de fotos por producto) evita confundir
+  // gramajes o piezas al final del nombre (ej. `_28`, `_50`, `_100`, `_500`) con un índice de vista.
   const matchVista = norm.match(
-    /^(.+?)[_\-\s]+(frente|frontal|portada|front|principal|lado|lateral|perfil|side|atras|reverso|trasera|back|tabla|nutrimental|detalle|detail|(\d+))$/
+    /^(.+?)[_\-\s]+(frente|frontal|portada|front|principal|lado|lateral|perfil|side|atras|reverso|trasera|back|tabla|nutrimental|detalle|detail|([1-8]))$/
   );
 
   if (matchVista) {
@@ -177,9 +183,9 @@ export function analizarNombreFotoProducto(nombreArchivo = '') {
     } else if (['atras', 'reverso', 'trasera', 'back', 'tabla', 'nutrimental', '3'].includes(sufijo)) {
       etiquetaVista = 'atras';
       ordenSugerido = 3;
-    } else if (/^\d+$/.test(sufijo)) {
+    } else if (/^[1-8]$/.test(sufijo)) {
       etiquetaVista = 'detalle';
-      ordenSugerido = Math.max(1, Number(sufijo));
+      ordenSugerido = Number(sufijo);
     } else {
       etiquetaVista = 'detalle';
       ordenSugerido = 4;
@@ -191,7 +197,88 @@ export function analizarNombreFotoProducto(nombreArchivo = '') {
     prefijoCanonico: normalizarClaveCompacta(prefijoBase),
     etiqueta_vista: etiquetaVista,
     ordenSugerido,
+    tieneSufijoExplicito: Boolean(matchVista),
   };
+}
+
+/**
+ * Lee recursivamente todas las entradas de un `FileSystemDirectoryEntry`.
+ * Por qué: en Chromium/Chrome `directoryReader.readEntries()` devuelve como máximo 100 entradas
+ * por invocación; iterar en bucle hasta recibir un arreglo vacío garantiza leer carpetas completas
+ * de 500–800+ fotografías sin truncamientos silenciosos.
+ *
+ * @param {FileSystemDirectoryEntry} dirEntry Entrada de directorio obtenida vía `webkitGetAsEntry()`.
+ * @returns {Promise<File[]>} Archivos contenidos en el directorio y sus subdirectorios.
+ */
+async function leerDirectorioRecursivo(dirEntry) {
+  const reader = dirEntry.createReader();
+  const entradas = [];
+
+  while (true) {
+    const lote = await new Promise((resolve, reject) => {
+      reader.readEntries(resolve, reject);
+    });
+    if (!lote || lote.length === 0) break;
+    entradas.push(...lote);
+  }
+
+  const archivos = [];
+  for (const entrada of entradas) {
+    if (entrada.isFile) {
+      try {
+        const archivo = await new Promise((resolve, reject) => {
+          entrada.file(resolve, reject);
+        });
+        if (archivo) archivos.push(archivo);
+      } catch {
+        // Ignorar entradas ilegibles del sistema operativo sin abortar el lote
+      }
+    } else if (entrada.isDirectory) {
+      const subArchivos = await leerDirectorioRecursivo(entrada);
+      archivos.push(...subArchivos);
+    }
+  }
+  return archivos;
+}
+
+/**
+ * Extrae todos los archivos (incluyendo carpetas y subcarpetas completas) de un evento `drop`.
+ * Usa `DataTransferItem.webkitGetAsEntry()` con lectura iterativa para soportar carpetas de 500–800+
+ * fotos y cae automáticamente a `dataTransfer.files` en navegadores sin API de entradas.
+ *
+ * @param {DataTransfer|null|undefined} dataTransfer Objeto `e.dataTransfer` del evento `onDrop`.
+ * @returns {Promise<File[]>} Lista plana de archivos listos para `agruparYEmparejarFotos`.
+ */
+export async function leerArchivosDeDataTransfer(dataTransfer) {
+  if (!dataTransfer) return [];
+
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const soportaEntries = items.some(it => typeof it.webkitGetAsEntry === 'function');
+
+  if (soportaEntries) {
+    const archivos = [];
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      const entry = item.webkitGetAsEntry();
+      if (!entry) continue;
+      if (entry.isFile) {
+        try {
+          const archivo = await new Promise((resolve, reject) => {
+            entry.file(resolve, reject);
+          });
+          if (archivo) archivos.push(archivo);
+        } catch {
+          // Continuar con el resto de los elementos
+        }
+      } else if (entry.isDirectory) {
+        const subArchivos = await leerDirectorioRecursivo(entry);
+        archivos.push(...subArchivos);
+      }
+    }
+    if (archivos.length > 0) return archivos;
+  }
+
+  return Array.from(dataTransfer.files || []);
 }
 
 /**
@@ -481,23 +568,29 @@ export async function comprimirImagenWebp(file, { maxLado = 1200, calidad = 0.82
 }
 
 /**
- * Comprime y sube una fotografía de producto al bucket público `multimedia-candy`
- * usando ruta determinista `productos/<codigo_barras>/<orden>-<vista>.webp` (`upsert: true`).
+ * Comprime y sube una fotografía de producto al bucket público `multimedia-candy`.
+ * Por qué: añade un sufijo corto único por defecto (`productos/<sku>/<orden>-<vista>-<uid>.webp`)
+ * para impedir que al borrar una foto y subir otra se sobrescriba físicamente un archivo todavía
+ * referenciado en `tbl_producto_imagenes`, y permite reemplazos seguros en Subida Masiva (borrar
+ * rutas viejas únicamente tras confirmar éxito en base de datos).
  *
  * @param {object} supabase Cliente de Supabase navegador.
  * @param {File} file Archivo de imagen a subir.
- * @param {{ codigoBarras: string, orden?: number, etiquetaVista?: string, bustCache?: boolean }} meta
+ * @param {{ codigoBarras: string, orden?: number, etiquetaVista?: string, bustCache?: boolean, sufijoUnico?: boolean }} meta
  * @returns {Promise<{ url: string, storage_path: string, ahorroPct: number }>}
  */
 export async function subirImagenProductoWebp(
   supabase,
   file,
-  { codigoBarras, orden = 1, etiquetaVista = 'frente', bustCache = true } = {}
+  { codigoBarras, orden = 1, etiquetaVista = 'frente', bustCache = true, sufijoUnico = true } = {}
 ) {
   const { blob, extension, contentType, ahorroPct } = await comprimirImagenWebp(file);
   const skuLimpio = limpiarSegmentoStorage(codigoBarras || 'sin-sku');
   const vistaLimpia = limpiarSegmentoStorage(etiquetaVista || 'detalle');
-  const storagePath = `productos/${skuLimpio}/${orden}-${vistaLimpia}.${extension}`;
+  const token = sufijoUnico
+    ? `-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+    : '';
+  const storagePath = `productos/${skuLimpio}/${orden}-${vistaLimpia}${token}.${extension}`;
 
   const { error } = await supabase.storage
     .from(BUCKET_MULTIMEDIA)
@@ -527,7 +620,7 @@ export async function subirImagenProductoWebp(
  * quita una imagen de la galería para evitar archivos huérfanos.
  *
  * @param {object} supabase Cliente de Supabase.
- * @param {string|null} storagePath Ruta interna en el bucket (ej. `productos/750.../2-lado.webp`).
+ * @param {string|null} storagePath Ruta interna en el bucket (ej. `productos/750.../2-lado-a1b2.webp`).
  * @returns {Promise<void>}
  */
 export async function eliminarArchivoStorageProducto(supabase, storagePath) {
@@ -536,6 +629,26 @@ export async function eliminarArchivoStorageProducto(supabase, storagePath) {
     await supabase.storage.from(BUCKET_MULTIMEDIA).remove([storagePath]);
   } catch {
     // No bloquear operación principal si el archivo ya no existía en Storage
+  }
+}
+
+/**
+ * Elimina en lote múltiples archivos físicos obsoletos del bucket `multimedia-candy`.
+ * Por qué: se invoca ÚNICAMENTE después de que `sincronizarGaleriaProducto` persiste con éxito
+ * las nuevas fotografías, evitando dejar productos sin imagen ante fallos de red.
+ *
+ * @param {object} supabase Cliente de Supabase.
+ * @param {Array<string|null|undefined>} storagePaths Lista de rutas a limpiar en Storage.
+ * @returns {Promise<void>}
+ */
+export async function eliminarArchivosStorageProducto(supabase, storagePaths = []) {
+  if (!supabase || !Array.isArray(storagePaths)) return;
+  const rutasValidas = [...new Set(storagePaths.filter(p => typeof p === 'string' && p.trim()))];
+  if (rutasValidas.length === 0) return;
+  try {
+    await supabase.storage.from(BUCKET_MULTIMEDIA).remove(rutasValidas);
+  } catch {
+    // Limpieza best-effort: no revertir una sincronización ya confirmada en BD
   }
 }
 
