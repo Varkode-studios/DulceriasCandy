@@ -3,21 +3,22 @@
 /**
  * @module src/app/(erp)/metricas/page.jsx
  * @description Centro de Analítica Ejecutiva, Temporadas Comerciales y Reportes de SIGE Candy.
- * Consolida telemetría del E-Commerce, comportamiento de clientes y productividad operativa
- * del equipo interno en un solo tablero con actualización en vivo.
+ * Consolida telemetría de la tienda en línea, comportamiento de clientes y productividad operativa
+ * del equipo interno en un solo tablero alineado al sistema visual `--erp-*`.
  *
  * Control de acceso RBAC (`RN_S01`):
  * - Exclusivo para el rol `admin`. Al montar, valida tanto `localStorage.candy_erp_sesion`
  *   como el perfil real en `tbl_perfiles_usuarios` mediante `supabase.auth.getUser()`.
  *
  * Estructura en 3 pestañas principales:
- * 1. `web` (Tienda Web y Productos): embudo de conversión (visitas → ficha → carrito/piñata
+ * 1. `web` (Tienda y Catálogo): recorrido de compra (visitas → ficha → carrito/piñata
  *    → checkout/login wall `RN_S02` → pedidos concretados), rankings de productos (vistos,
- *    comprados, oportunidades, agotados y por temporada), búsquedas sin resultados, clics
- *    en banners/WhatsApp, desglose por categorías/marcas/sucursales y picos horarios en Puebla.
+ *    comprados, agregados sin compra, agotados y por temporada) con estado de existencia
+ *    unificado vía `obtenerEstadoStock`, búsquedas sin resultado, clics en banners/WhatsApp,
+ *    desempeño por categorías/marcas/sucursales y actividad por horario en Puebla.
  * 2. `clientes` (Clientes y Compras): segmentación automática (VIP, Recurrente, Comprador,
  *    Inactivo +30d, Prospecto), preferencia WhatsApp e inspector lateral de pedidos y dulces favoritos.
- * 3. `erp` (Operación y Equipo): actividad por colaborador y módulo, horario operativo,
+ * 3. `erp` (Operación y Equipo): actividad por colaborador y módulo, horarios operativos,
  *    cumplimiento de corte 4:30 PM (`mismo_dia` vs `siguiente_dia`), tasa de entrega y salud del catálogo.
  *
  * Temporadas, Realtime y Exportación:
@@ -39,6 +40,7 @@ import { exportarMetricasExcel } from '@/lib/erp/exportarMetricasExcel';
 import { exportarMetricasPdf } from '@/lib/erp/exportarMetricasPdf';
 import { MODULOS_AUDITORIA, registrarAuditoria } from '@/lib/erp/auditoria';
 import { notificarExito, notificarError, notificarInfo } from '@/lib/erp/notificaciones';
+import { obtenerEstadoStock } from '@/lib/ecommerce/stockEstado';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
@@ -72,6 +74,36 @@ function dineroMX(n) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
+}
+
+/**
+ * Devuelve una cantidad acompañada de su sustantivo correctamente pluralizado en español.
+ *
+ * @param {number} cantidad Valor numérico.
+ * @param {string} singular Forma singular (`cantidad === 1`).
+ * @param {string} plural Forma plural (`0` o `>= 2`).
+ * @returns {string} Cadena legible (ej. `"1 clic"`, `"2 vistas"`).
+ */
+function pluralizar(cantidad, singular, plural) {
+  const n = Number(cantidad || 0);
+  return `${n} ${n === 1 ? singular : plural}`;
+}
+
+/**
+ * Separa el título legible de un banner de cualquier código de referencia interno entre paréntesis
+ * (ej. `"Desde $399 (#temporada:candy_fiesta)"` → título `"Desde $399"`, referencia `"temporada:candy_fiesta"`).
+ *
+ * @param {string} texto Texto crudo registrado en el evento `clic_banner`.
+ * @returns {{ titulo: string, referencia: string }} Título limpio y referencia opcional.
+ */
+function formatearEtiquetaBanner(texto) {
+  const raw = String(texto || 'Banner promocional').trim();
+  const match = raw.match(/^(.*?)\s*\(#([^)]+)\)\s*$/);
+  if (match) {
+    const tituloLimpio = match[1].trim() || 'Banner promocional';
+    return { titulo: tituloLimpio, referencia: match[2].trim() };
+  }
+  return { titulo: raw, referencia: '' };
 }
 
 /**
@@ -1690,82 +1722,348 @@ export default function MetricasPage() {
 
   const listaDesgloseWeb =
     tabDesgloseWeb === 'categorias'
-      ? metricasWeb.categoriasLista.map(c => ({ titulo: c.categoria, ingresos: c.ingresos, secundario: `${c.vistas} vistas · ${c.piezas} pzas` }))
+      ? metricasWeb.categoriasLista.map(c => ({
+          titulo: c.categoria,
+          ingresos: c.ingresos,
+          actividad: c.vistas,
+          secundario: `${pluralizar(c.vistas, 'vista', 'vistas')} · ${pluralizar(c.piezas, 'pza', 'pzas')}`
+        }))
       : tabDesgloseWeb === 'marcas'
-      ? metricasWeb.marcasLista.map(m => ({ titulo: m.marca, ingresos: m.ingresos, secundario: `${m.vistas} vistas · ${m.piezas} pzas` }))
-      : metricasWeb.sucursalesLista.map(s => ({ titulo: s.nombre, ingresos: s.monto, secundario: `${s.pedidos} pedido(s)` }));
+      ? metricasWeb.marcasLista.map(m => ({
+          titulo: m.marca,
+          ingresos: m.ingresos,
+          actividad: m.vistas,
+          secundario: `${pluralizar(m.vistas, 'vista', 'vistas')} · ${pluralizar(m.piezas, 'pza', 'pzas')}`
+        }))
+      : metricasWeb.sucursalesLista.map(s => ({
+          titulo: s.nombre,
+          ingresos: s.monto,
+          actividad: s.pedidos,
+          secundario: pluralizar(s.pedidos, 'pedido', 'pedidos')
+        }));
 
-  const maxDesgloseWeb = Math.max(...listaDesgloseWeb.map(x => x.ingresos || 1), 1);
+  // Por qué: si aún no hay ventas ($0), la barra escala proporcionalmente a vistas/pedidos
+  // para reflejar demanda real; si un rubro tiene 0 vistas/pedidos (ej. Paletas), muestra 0%.
+  const hayIngresosDesglose = listaDesgloseWeb.some(x => x.ingresos > 0);
+  const maxDesgloseWeb = hayIngresosDesglose
+    ? Math.max(...listaDesgloseWeb.map(x => x.ingresos || 0), 1)
+    : Math.max(...listaDesgloseWeb.map(x => x.actividad || 0), 1);
+
+  const totalInteraccionesWaPinata =
+    metricasWeb.clicsWhatsapp + metricasWeb.conversionesPinata + metricasWeb.conversionesAguinaldo;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+    <div className="met-root">
       <style>{`
-        .met-header-stack {
+        /* ── Sistema corporativo --erp-* y animaciones GPU para /metricas ── */
+        .met-root {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        @keyframes metFadeUp {
+          from { opacity: 0; transform: translateY(6px); }
+          to   { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes metViewSwap {
+          from { opacity: 0; transform: translateY(4px); }
+          to   { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes metGrowX {
+          from { transform: scaleX(0); }
+          to   { transform: scaleX(var(--bar-scale, 1)); }
+        }
+        @keyframes metGrowY {
+          from { transform: scaleY(0); }
+          to   { transform: scaleY(var(--bar-y, 1)); }
+        }
+        @keyframes metSpin {
+          from { transform: rotate(0deg); }
+          to   { transform: rotate(360deg); }
+        }
+        .met-stagger-1 { animation: metFadeUp 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+        .met-stagger-2 { animation: metFadeUp 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) 35ms both; }
+        .met-stagger-3 { animation: metFadeUp 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) 70ms both; }
+        .met-view-swap {
+          animation: metViewSwap 180ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+        }
+        .met-spin {
+          display: inline-flex;
+          animation: metSpin 680ms linear infinite;
+        }
+        .met-num {
+          font-variant-numeric: tabular-nums;
+        }
+        .met-chev {
+          transition: transform 180ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1));
+          flex-shrink: 0;
+        }
+
+        /* Cabecera horizontal equilibrada (1 fila en desktop) */
+        .met-header {
           position: relative;
           z-index: 25;
+          display: flex;
+          align-items: flex-end;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 14px 20px;
+          padding-bottom: 14px;
+          border-bottom: 1px solid var(--erp-border, #EAE6F0);
         }
-        .met-live-btn {
+        .met-header__left {
+          min-width: 0;
+          flex: 1 1 360px;
+        }
+        .met-header__title-row {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 10px;
+        }
+        .met-header__title {
+          font-size: 22px;
+          font-weight: 800;
+          letter-spacing: -0.02em;
+          color: var(--erp-text, #181222);
+          margin: 0;
+          line-height: 1.2;
+        }
+        .met-header__sub {
+          font-size: 13px;
+          color: var(--erp-text-muted, #847A94);
+          margin: 4px 0 0;
+          line-height: 1.45;
+        }
+        .met-sync-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 3px 10px;
+          border-radius: 999px;
+          border: 1px solid var(--erp-border, #EAE6F0);
+          background: var(--erp-surface, #FFFFFF);
+          color: var(--erp-text-2, #5A4F6B);
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: border-color 160ms var(--erp-ease), background-color 160ms var(--erp-ease);
+        }
+        .met-sync-chip:hover {
+          border-color: var(--erp-border-strong, #D8CDE6);
+          background: var(--erp-surface-subtle, #FAF9FC);
+        }
+        .met-sync-dot {
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: #10B981;
+          flex-shrink: 0;
+        }
+        .met-sync-chip.pausado .met-sync-dot {
+          background: #9D93A8;
+        }
+        .met-header__actions {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 8px;
+          flex-shrink: 0;
+        }
+
+        /* Botones píldora corporativos */
+        .met-btn-pill {
           display: inline-flex;
           align-items: center;
           gap: 7px;
-          padding: 6px 12px;
+          padding: 8.5px 15px;
           border-radius: 999px;
-          border: 1px solid #BFEAD2;
-          background: #EEFBF4;
-          color: #007A3B;
-          font-size: 11.5px;
-          font-weight: 700;
+          font-size: 12.5px;
+          font-weight: 600;
           cursor: pointer;
-          transition: all 0.15s ease;
+          text-decoration: none;
+          white-space: nowrap;
+          border: 1px solid var(--erp-border, #EAE6F0);
+          background: var(--erp-surface, #FFFFFF);
+          color: var(--erp-text, #181222);
+          box-shadow: var(--erp-shadow-card);
+          transition: background-color 170ms var(--erp-ease), border-color 170ms var(--erp-ease), transform 170ms var(--erp-ease), box-shadow 170ms var(--erp-ease);
         }
-        .met-live-btn.pausado {
-          border-color: #E2D9EC;
-          background: #F7F4FA;
-          color: var(--texto-2);
+        .met-btn-pill:hover:not(:disabled) {
+          background: var(--erp-surface-subtle, #FAF9FC);
+          border-color: var(--erp-border-strong, #D8CDE6);
+          box-shadow: var(--erp-shadow-card-hover);
+          transform: translateY(-1px);
         }
-        .met-live-dot {
-          width: 8px;
-          height: 8px;
-          border-radius: 50%;
-          background: #00A650;
-          animation: metPulse 2s infinite;
+        .met-btn-pill:active:not(:disabled) {
+          transform: translateY(0) scale(0.97);
         }
-        .met-live-btn.pausado .met-live-dot {
-          background: #9D93A8;
-          animation: none;
+        .met-btn-pill:disabled {
+          opacity: 0.65;
+          cursor: default;
         }
-        @keyframes metPulse {
-          0% { box-shadow: 0 0 0 0 rgba(0, 166, 80, 0.55); }
-          70% { box-shadow: 0 0 0 7px rgba(0, 166, 80, 0); }
-          100% { box-shadow: 0 0 0 0 rgba(0, 166, 80, 0); }
+        .met-btn-pill--primary {
+          background: var(--erp-magenta, #EC008C);
+          border-color: transparent;
+          color: #FFFFFF;
         }
-        .met-delta {
+        .met-btn-pill--primary:hover:not(:disabled) {
+          background: var(--erp-magenta-hover, #D6007F);
+          border-color: transparent;
+          box-shadow: 0 10px 20px -8px rgba(236, 0, 140, 0.55);
+        }
+        .met-btn-pill--sm {
+          padding: 7px 13px;
+          font-size: 12px;
+        }
+
+        /* Controles segmentados en píldora (999px) */
+        .met-pills {
           display: inline-flex;
           align-items: center;
-          font-size: 10.5px;
-          font-weight: 800;
-          padding: 2px 7px;
+          flex-wrap: wrap;
+          gap: 3px;
+          padding: 3px;
           border-radius: 999px;
+          background: #F3F0F7;
+          border: 1px solid var(--erp-border, #EAE6F0);
         }
-        .met-delta--up { background: #E8F7EF; color: #007A3B; }
-        .met-delta--down { background: #FDECE8; color: #C8320A; }
+        .met-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          border: none;
+          background: transparent;
+          color: var(--erp-text-2, #5A4F6B);
+          font-size: 12px;
+          font-weight: 600;
+          padding: 6px 13px;
+          border-radius: 999px;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: background-color 200ms var(--erp-ease), color 200ms var(--erp-ease), box-shadow 200ms var(--erp-ease), transform 160ms var(--erp-ease);
+        }
+        .met-pill:hover:not(.activo) {
+          color: var(--erp-text, #181222);
+        }
+        .met-pill:active {
+          transform: scale(0.97);
+        }
+        .met-pill.activo {
+          background: #FFFFFF;
+          color: var(--erp-uva, #3C1053);
+          font-weight: 700;
+          box-shadow: 0 2px 6px rgba(36, 11, 48, 0.09);
+        }
+        .met-pill--sm {
+          font-size: 11.5px;
+          padding: 5px 11px;
+        }
+
+        /* KPIs homogéneos --erp-* (sin arcoíris) */
+        .met-kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 14px;
+        }
+        @media (max-width: 1120px) {
+          .met-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+        }
+        @media (max-width: 620px) {
+          .met-kpi-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+        .met-kpi-card {
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 18px 20px;
+          background: var(--erp-surface, #FFFFFF);
+          border: 1px solid var(--erp-border, #EAE6F0);
+          border-radius: 14px;
+          box-shadow: var(--erp-shadow-card);
+          transition: transform 200ms var(--erp-ease), border-color 200ms var(--erp-ease), box-shadow 200ms var(--erp-ease);
+        }
+        .met-kpi-card:hover {
+          transform: translateY(-2px);
+          border-color: var(--erp-border-strong, #D8CDE6);
+          box-shadow: var(--erp-shadow-card-hover);
+        }
+        .met-kpi-card__top {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+        }
+        .met-kpi-card__label {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--erp-text-2, #5A4F6B);
+        }
+        .met-kpi-card__ico {
+          width: 34px;
+          height: 34px;
+          border-radius: 10px;
+          background: var(--erp-icon-bg, #F4F1F8);
+          color: var(--erp-uva, #3C1053);
+          display: grid;
+          place-items: center;
+          flex-shrink: 0;
+        }
+        .met-kpi-card__val {
+          font-size: 26px;
+          font-weight: 800;
+          letter-spacing: -0.025em;
+          line-height: 1.1;
+          color: var(--erp-text, #181222);
+          font-variant-numeric: tabular-nums;
+        }
+        .met-kpi-card__foot {
+          font-size: 11.5px;
+          color: var(--erp-text-muted, #847A94);
+          line-height: 1.4;
+        }
+
+        /* Micro-chips semánticos */
+        .met-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          font-size: 11px;
+          font-weight: 600;
+          padding: 3px 9px;
+          border-radius: 999px;
+          white-space: nowrap;
+          font-variant-numeric: tabular-nums;
+        }
+        .met-chip--neutro { background: var(--erp-icon-bg, #F4F1F8); color: var(--erp-text-2, #5A4F6B); }
+        .met-chip--verde { background: var(--erp-success-bg, #ECFDF5); color: var(--erp-success-text, #047857); }
+        .met-chip--ambar { background: var(--erp-amber-bg, #FFFBEB); color: var(--erp-amber-text, #92400E); }
+        .met-chip--danger { background: var(--erp-danger-bg, #FEF2F4); color: var(--erp-danger-text, #B4233C); }
+        .met-chip--magenta { background: rgba(236, 0, 140, 0.09); color: var(--erp-magenta, #EC008C); }
+
         .met-dropdown {
           position: relative;
           display: inline-block;
         }
         .met-dropdown-menu {
           position: absolute;
-          left: 0;
-          top: calc(100% + 6px);
-          width: 260px;
-          background: #fff;
-          border: 1px solid var(--linea);
-          border-radius: 12px;
-          box-shadow: 0 18px 36px rgba(38, 22, 54, 0.18);
+          right: 0;
+          top: calc(100% + 7px);
+          width: 264px;
+          background: #FFFFFF;
+          border: 1px solid var(--erp-border, #EAE6F0);
+          border-radius: 14px;
+          box-shadow: 0 18px 36px -8px rgba(31, 9, 43, 0.16);
           padding: 6px;
           z-index: 40;
           display: grid;
-          gap: 4px;
+          gap: 3px;
+          animation: metViewSwap 160ms var(--erp-ease) both;
         }
         .met-dropdown-item {
           width: 100%;
@@ -1773,43 +2071,51 @@ export default function MetricasPage() {
           background: transparent;
           text-align: left;
           padding: 9px 11px;
-          border-radius: 8px;
+          border-radius: 10px;
           cursor: pointer;
-          transition: background 0.12s ease;
+          transition: background-color 140ms ease;
         }
         .met-dropdown-item:hover {
-          background: #F6F1FA;
+          background: var(--erp-surface-hover, #F3EFF8);
         }
+
+        /* Recorrido de compra (embudo) y barras scaleX */
         .met-funnel-row {
           display: grid;
-          grid-template-columns: 215px 1fr 120px;
+          grid-template-columns: 205px 1fr 104px;
           gap: 12px;
           align-items: center;
         }
         @media (max-width: 760px) {
           .met-funnel-row {
             grid-template-columns: 1fr;
-            gap: 4px;
+            gap: 5px;
           }
         }
         .met-bar-track {
-          height: 11px;
+          height: 9px;
           border-radius: 999px;
-          background: #F1ECF6;
+          background: #F0ECF6;
           overflow: hidden;
         }
         .met-bar-fill {
+          width: 100%;
           height: 100%;
           border-radius: 999px;
-          transition: width 0.5s ease;
+          transform-origin: left center;
+          transform: scaleX(var(--bar-scale, 0));
+          animation: metGrowX 460ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+          transition: transform 380ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1));
         }
+
+        /* Histogramas horarios (clases prefijadas: cero colisión con .vacio de globals.css) */
         .met-hours-grid {
           display: grid;
           align-items: end;
           gap: 5px;
-          height: 132px;
+          height: 136px;
           padding-top: 18px;
-          border-bottom: 1px dashed #E4DCEB;
+          border-bottom: 1px solid var(--erp-border, #EAE6F0);
         }
         .met-hour-col {
           display: flex;
@@ -1818,45 +2124,120 @@ export default function MetricasPage() {
           justify-content: flex-end;
           height: 100%;
         }
+        .met-hour-track {
+          width: 100%;
+          flex: 1;
+          display: flex;
+          align-items: flex-end;
+          justify-content: center;
+        }
         .met-hour-bar {
           width: 100%;
-          max-width: 22px;
+          max-width: 20px;
+          height: 100%;
           border-radius: 6px 6px 2px 2px;
           background: linear-gradient(180deg, #5B1E78 0%, #3C1053 100%);
-          min-height: 4px;
-          transition: height 0.4s ease;
+          transform-origin: bottom center;
+          transform: scaleY(var(--bar-y, 0.14));
+          animation: metGrowY 420ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+          transition: transform 180ms var(--erp-ease), filter 160ms var(--erp-ease);
         }
-        .met-hour-bar.pico {
+        .met-hour-bar--pico {
           background: linear-gradient(180deg, #EC008C 0%, #B3006B 100%);
+          box-shadow: 0 4px 10px -4px rgba(236, 0, 140, 0.45);
         }
-        .met-hour-bar.vacio {
-          background: #EAE4F0;
+        .met-hour-bar--vacio {
+          width: 100%;
+          max-width: 16px;
+          height: 5px;
+          border-radius: 999px;
+          background: #E6E0EE;
+          margin-bottom: 3px;
         }
+        .met-hour-col:hover .met-hour-bar {
+          filter: brightness(1.08);
+        }
+
         .met-split {
           display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-          gap: 18px;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 16px;
           align-items: start;
+        }
+        @media (max-width: 1040px) {
+          .met-split {
+            grid-template-columns: 1fr;
+          }
         }
         .met-clickable-row {
           cursor: pointer;
-          transition: background 0.12s ease;
+          transition: background-color 140ms var(--erp-ease);
         }
         .met-clickable-row:hover {
-          background: #FAF6FD !important;
+          background: var(--erp-surface-subtle, #FAF9FC) !important;
         }
+        .met-clickable-row:hover .met-chev {
+          transform: translateX(3px);
+          color: var(--erp-magenta, #EC008C);
+        }
+
+        /* Listas limpias divididas por hairline (sin tarjetas anidadas repetidas) */
+        .met-clean-list {
+          display: flex;
+          flex-direction: column;
+        }
+        .met-clean-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 12px;
+          padding: 10px 8px;
+          margin: 0 -8px;
+          border-radius: 9px;
+          border-bottom: 1px solid var(--erp-divider, #F0ECF6);
+          transition: background-color 150ms var(--erp-ease);
+        }
+        .met-clean-row:last-child {
+          border-bottom: none;
+          padding-bottom: 2px;
+        }
+        .met-clean-row:hover {
+          background: var(--erp-surface-subtle, #FAF9FC);
+        }
+        .met-code-tag {
+          display: inline-block;
+          font-size: 10px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          padding: 1px 6px;
+          border-radius: 6px;
+          background: var(--erp-icon-bg, #F4F1F8);
+          color: var(--erp-text-muted, #847A94);
+          margin-top: 2px;
+        }
+
         .met-temp-banner {
           position: relative;
           z-index: 15;
           border-radius: 14px;
-          padding: 16px 20px;
-          background: linear-gradient(135deg, #FCF8FF 0%, #FFFFFF 100%);
-          border: 1px solid var(--linea);
-          border-left: 5px solid var(--t-color, #3C1053);
+          padding: 16px 20px 16px 24px;
+          background: var(--erp-surface, #FFFFFF);
+          border: 1px solid var(--erp-border, #EAE6F0);
+          box-shadow: var(--erp-shadow-card);
           display: flex;
           flex-direction: column;
           gap: 14px;
         }
+        .met-temp-banner::before {
+          content: '';
+          position: absolute;
+          left: 6px;
+          top: 12px;
+          bottom: 12px;
+          width: 4px;
+          border-radius: 999px;
+          background: var(--t-color, #3C1053);
+        }
+
         .met-modal-overlay {
           position: fixed;
           inset: 0;
@@ -1929,44 +2310,69 @@ export default function MetricasPage() {
           from { transform: translateX(0); }
           to   { transform: translateX(100%); }
         }
+
+        @media (prefers-reduced-motion: reduce) {
+          .met-stagger-1,
+          .met-stagger-2,
+          .met-stagger-3,
+          .met-view-swap,
+          .met-bar-fill,
+          .met-hour-bar,
+          .met-spin,
+          .met-dropdown-menu {
+            animation: none !important;
+          }
+          .met-btn-pill,
+          .met-pill,
+          .met-kpi-card,
+          .met-bar-fill,
+          .met-hour-bar,
+          .met-chev {
+            transition: none !important;
+          }
+          .met-btn-pill:hover,
+          .met-btn-pill:active,
+          .met-pill:active,
+          .met-kpi-card:hover,
+          .met-clickable-row:hover .met-chev {
+            transform: none !important;
+          }
+        }
       `}</style>
 
-      {/* ENCABEZADO (debajo de erp-topbar: 60, pero encima de las pestañas: 20) */}
-      <div className="erp-page-header erp-anim-1 met-header-stack" style={{ marginBottom: 0 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
-            <span className="erp-badge erp-badge--uva">SIGE Candy · Inteligencia Comercial y Operativa</span>
+      {/* CABECERA HORIZONTAL EQUILIBRADA (1 FILA EN DESKTOP) */}
+      <div className="met-header met-stagger-1">
+        <div className="met-header__left">
+          <div className="met-header__title-row">
+            <h1 className="met-header__title">Métricas del Negocio</h1>
             <button
               type="button"
               onClick={() => setRealtimeActivo(prev => !prev)}
-              className={`met-live-btn ${realtimeActivo ? '' : 'pausado'}`}
-              title={realtimeActivo ? 'Clic para pausar actualizaciones automáticas' : 'Clic para reanudar tiempo real'}
+              className={`met-sync-chip ${realtimeActivo ? '' : 'pausado'}`}
+              title={
+                realtimeActivo
+                  ? `Actualización automática activa${ultimaSync ? ` · Última sync ${ultimaSync}` : ''}. Clic para pausar.`
+                  : 'Actualización automática pausada. Clic para reanudar.'
+              }
             >
-              <span className="met-live-dot" />
+              <span className="met-sync-dot" />
               <span>
                 {!realtimeActivo
-                  ? 'Tiempo real pausado'
+                  ? 'Sincronización pausada'
                   : sincronizandoVivo
                   ? 'Sincronizando...'
-                  : `En vivo${ultimaSync ? ` · ${ultimaSync}` : ''}`}
+                  : 'Actualización automática'}
               </span>
             </button>
           </div>
-
-          <h1 className="erp-page-title">Métricas del Negocio</h1>
-          <p className="erp-page-subtitle">
-            Seguimiento en tiempo real de productos web, temporadas y eventos anuales, clientes registrados y rendimiento del equipo.
+          <p className="met-header__sub">
+            Seguimiento de la tienda en línea, temporadas comerciales, clientes registrados y operación del equipo.
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <button
-            type="button"
-            onClick={manejarExportarPdf}
-            className="erp-btn erp-btn--secundario"
-            style={{ borderColor: '#E5CBEB', color: 'var(--uva)' }}
-          >
-            <ErpIcon name="folder" size={15} />
+        <div className="met-header__actions">
+          <button type="button" onClick={manejarExportarPdf} className="met-btn-pill">
+            <ErpIcon name="folder" size={14} style={{ color: 'var(--erp-uva)' }} />
             <span>PDF Ejecutivo</span>
           </button>
 
@@ -1975,10 +2381,11 @@ export default function MetricasPage() {
               type="button"
               disabled={exportandoExcel}
               onClick={() => setMenuExcelAbierto(prev => !prev)}
-              className="erp-btn erp-btn--secundario"
+              className="met-btn-pill"
             >
-              <ErpIcon name="clipboard" size={15} />
-              <span>{exportandoExcel ? 'Generando Excel...' : 'Exportar Excel ▾'}</span>
+              <ErpIcon name="clipboard" size={14} style={{ color: 'var(--erp-uva)' }} />
+              <span>{exportandoExcel ? 'Generando Excel...' : 'Exportar Excel'}</span>
+              <ErpIcon name="chevron-down" size={13} style={{ color: 'var(--erp-text-muted)' }} />
             </button>
 
             {menuExcelAbierto && (
@@ -1988,11 +2395,11 @@ export default function MetricasPage() {
                   className="met-dropdown-item"
                   onClick={() => manejarExportarExcel('completo')}
                 >
-                  <b style={{ display: 'block', fontSize: 12.5, color: 'var(--uva)' }}>
+                  <b style={{ display: 'block', fontSize: 12.5, color: 'var(--erp-uva)' }}>
                     Reporte Ejecutivo Completo
                   </b>
-                  <small style={{ fontSize: 11, color: 'var(--texto-2)' }}>
-                    4 hojas diseñadas: Resumen, Web, Clientes y ERP
+                  <small style={{ fontSize: 11, color: 'var(--erp-text-muted)' }}>
+                    4 hojas diseñadas: Resumen, Tienda, Clientes y Equipo
                   </small>
                 </button>
                 <button
@@ -2000,15 +2407,15 @@ export default function MetricasPage() {
                   className="met-dropdown-item"
                   onClick={() => manejarExportarExcel(tab)}
                 >
-                  <b style={{ display: 'block', fontSize: 12.5, color: 'var(--texto)' }}>
+                  <b style={{ display: 'block', fontSize: 12.5, color: 'var(--erp-text)' }}>
                     Solo pestaña actual
                   </b>
-                  <small style={{ fontSize: 11, color: 'var(--texto-2)' }}>
+                  <small style={{ fontSize: 11, color: 'var(--erp-text-muted)' }}>
                     {tab === 'web'
-                      ? 'Productos web + búsquedas sin resultado'
+                      ? 'Catálogo, ventas y búsquedas sin resultado'
                       : tab === 'clientes'
                       ? `Clientes filtrados (${clientesFiltrados.length})`
-                      : 'Tabla de rendimiento del equipo ERP'}
+                      : 'Tabla de rendimiento del equipo operativo'}
                   </small>
                 </button>
               </div>
@@ -2017,18 +2424,21 @@ export default function MetricasPage() {
 
           <button
             type="button"
+            disabled={cargando || sincronizandoVivo}
             onClick={() => cargarTodo({ silencioso: false, mostrarToast: true })}
-            className="erp-btn erp-btn--primario"
+            className="met-btn-pill met-btn-pill--primary"
           >
-            <ErpIcon name="refresh" size={15} />
+            <span className={cargando || sincronizandoVivo ? 'met-spin' : undefined} style={{ display: 'inline-flex' }}>
+              <ErpIcon name="refresh" size={14} />
+            </span>
             <span>{cargando ? 'Cargando...' : 'Actualizar'}</span>
           </button>
         </div>
       </div>
 
-      {/* BARRA DE PESTAÑAS + PERIODOS + TEMPORADAS */}
+      {/* BARRA UNIFICADA DE VISTAS, TEMPORADAS Y RANGOS */}
       <div
-        className="erp-card erp-anim-2"
+        className="erp-card met-stagger-2"
         style={{
           margin: 0,
           padding: '14px 18px',
@@ -2040,18 +2450,18 @@ export default function MetricasPage() {
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-          <div className="erp-segmented" style={{ flexWrap: 'wrap' }}>
-            <button type="button" className={tab === 'web' ? 'activo' : ''} onClick={() => setTab('web')}>
-              <ErpIcon name="store" size={15} />
-              <span>Tienda Web y Productos</span>
+          <div className="met-pills">
+            <button type="button" className={`met-pill ${tab === 'web' ? 'activo' : ''}`} onClick={() => setTab('web')}>
+              <ErpIcon name="store" size={14} />
+              <span>Tienda y Catálogo</span>
             </button>
-            <button type="button" className={tab === 'clientes' ? 'activo' : ''} onClick={() => setTab('clientes')}>
-              <ErpIcon name="users" size={15} />
+            <button type="button" className={`met-pill ${tab === 'clientes' ? 'activo' : ''}`} onClick={() => setTab('clientes')}>
+              <ErpIcon name="users" size={14} />
               <span>Clientes y Compras ({analiticaClientes.totalRegistrados})</span>
             </button>
-            <button type="button" className={tab === 'erp' ? 'activo' : ''} onClick={() => setTab('erp')}>
-              <ErpIcon name="shield" size={15} />
-              <span>Operación y Equipo (ERP)</span>
+            <button type="button" className={`met-pill ${tab === 'erp' ? 'activo' : ''}`} onClick={() => setTab('erp')}>
+              <ErpIcon name="shield" size={14} />
+              <span>Operación y Equipo</span>
             </button>
           </div>
 
@@ -2075,18 +2485,17 @@ export default function MetricasPage() {
             <button
               type="button"
               onClick={() => abrirModalNuevaTemporada(null)}
-              className="erp-btn erp-btn--secundario"
-              style={{ padding: '8px 12px', fontSize: 12 }}
+              className="met-btn-pill met-btn-pill--sm"
             >
-              <ErpIcon name="plus" size={14} />
+              <ErpIcon name="plus" size={14} style={{ color: 'var(--erp-magenta)' }} />
               <span>Nueva Temporada</span>
             </button>
           </div>
         </div>
 
         {/* Fila de presets de fecha */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingTop: 10, borderTop: '1px solid var(--linea)' }}>
-          <div className="erp-preset-chips">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingTop: 11, borderTop: '1px solid var(--erp-divider, #F0ECF6)' }}>
+          <div className="met-pills">
             {[
               { id: 'hoy', label: 'Hoy' },
               { id: '7d', label: '7 días' },
@@ -2098,15 +2507,15 @@ export default function MetricasPage() {
                 key={p.id}
                 type="button"
                 onClick={() => aplicarPreset(p.id)}
-                className={`erp-preset-chip ${presetPeriodo === p.id ? 'activo' : ''}`}
+                className={`met-pill met-pill--sm ${presetPeriodo === p.id ? 'activo' : ''}`}
               >
                 {p.label}
               </button>
             ))}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <div style={{ width: 138 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ width: 142 }}>
               <ErpDatePicker
                 value={fechaDesde}
                 onChange={val => {
@@ -2116,8 +2525,8 @@ export default function MetricasPage() {
                 }}
               />
             </div>
-            <span style={{ color: 'var(--tenue)', fontSize: 12 }}>→</span>
-            <div style={{ width: 138 }}>
+            <span style={{ color: 'var(--erp-text-muted)', fontSize: 12 }}>–</span>
+            <div style={{ width: 142 }}>
               <ErpDatePicker
                 value={fechaHasta}
                 min={fechaDesde}
@@ -2135,34 +2544,27 @@ export default function MetricasPage() {
       {/* PANEL ESPECIAL DE TEMPORADA ACTIVA */}
       {temporadaActiva && metricasTemporada && (
         <section
-          className="met-temp-banner erp-anim-2"
+          className="met-temp-banner met-stagger-2"
           style={{ '--t-color': temporadaActiva.color_hex || '#3C1053' }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span
-                  className="erp-badge"
-                  style={{
-                    background: `${temporadaActiva.color_hex || '#3C1053'}16`,
-                    color: temporadaActiva.color_hex || '#3C1053',
-                    border: `1px solid ${temporadaActiva.color_hex || '#3C1053'}38`
-                  }}
-                >
+                <span className="met-chip met-chip--neutro">
                   Temporada · {temporadaActiva.clave}
                 </span>
-                <span className="erp-badge erp-badge--uva">
+                <span className="met-chip met-chip--magenta">
                   {metricasTemporada.esPrimeraEdicion
                     ? '1.ª Edición (Línea base)'
                     : `Comparativa YoY vs ${metricasTemporada.edicionAnteriorNombre}`}
                 </span>
               </div>
 
-              <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--texto)', margin: '6px 0 2px' }}>
+              <h2 style={{ fontSize: 17, fontWeight: 800, color: 'var(--erp-text)', margin: '6px 0 2px' }}>
                 {temporadaActiva.nombre}
               </h2>
-              <p style={{ fontSize: 12.5, color: 'var(--texto-2)', margin: 0 }}>
-                Vigencia: <b>{temporadaActiva.fecha_inicio}</b> al <b>{temporadaActiva.fecha_fin}</b>
+              <p style={{ fontSize: 12.5, color: 'var(--erp-text-muted)', margin: 0 }}>
+                Vigencia: <b style={{ color: 'var(--erp-text-2)' }}>{temporadaActiva.fecha_inicio}</b> al <b style={{ color: 'var(--erp-text-2)' }}>{temporadaActiva.fecha_fin}</b>
                 {temporadaActiva.descripcion ? ` · ${temporadaActiva.descripcion}` : ''}
               </p>
             </div>
@@ -2174,17 +2576,15 @@ export default function MetricasPage() {
                   setTab('web');
                   setVistaRanking('temporada');
                 }}
-                className="erp-btn erp-btn--secundario"
-                style={{ padding: '6px 12px', fontSize: 12 }}
+                className="met-btn-pill met-btn-pill--sm"
               >
-                <ErpIcon name="tag" size={14} />
-                <span>Ver SKUs del evento ({metricasTemporada.totalSkusTemporada})</span>
+                <ErpIcon name="tag" size={13} />
+                <span>Ver productos ({metricasTemporada.totalSkusTemporada})</span>
               </button>
               <button
                 type="button"
                 onClick={() => abrirModalNuevaTemporada(temporadaActiva)}
-                className="erp-btn erp-btn--secundario"
-                style={{ padding: '6px 12px', fontSize: 12 }}
+                className="met-btn-pill met-btn-pill--sm"
               >
                 <span>Editar</span>
               </button>
@@ -2200,72 +2600,73 @@ export default function MetricasPage() {
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-            <div style={{ background: '#fff', border: '1px solid var(--linea)', borderRadius: 10, padding: '10px 13px' }}>
-              <small style={{ fontSize: 11, fontWeight: 700, color: 'var(--texto-2)' }}>VENTA PRODUCTOS TEMPORADA</small>
-              <div style={{ fontSize: 20, fontWeight: 900, color: 'var(--uva)', margin: '3px 0' }}>
+            <div style={{ background: 'var(--erp-surface-subtle)', border: '1px solid var(--erp-border)', borderRadius: 12, padding: '11px 14px' }}>
+              <small style={{ fontSize: 11, fontWeight: 600, color: 'var(--erp-text-muted)' }}>VENTA PRODUCTOS TEMPORADA</small>
+              <div className="met-num" style={{ fontSize: 20, fontWeight: 800, color: 'var(--erp-text)', margin: '3px 0' }}>
                 {dineroMX(metricasTemporada.ventasProductosTemporada)}
               </div>
-              <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
-                <b>{metricasTemporada.pctParticipacion}%</b> del total · {metricasTemporada.piezasVendidasTemporada} pzas vendidas
+              <small className="met-num" style={{ fontSize: 11.5, color: 'var(--erp-text-muted)' }}>
+                <b style={{ color: 'var(--erp-text-2)' }}>{metricasTemporada.pctParticipacion}%</b> del total · {pluralizar(metricasTemporada.piezasVendidasTemporada, 'pza vendida', 'pzas vendidas')}
               </small>
             </div>
 
-            <div style={{ background: '#fff', border: '1px solid var(--linea)', borderRadius: 10, padding: '10px 13px' }}>
+            <div style={{ background: 'var(--erp-surface-subtle)', border: '1px solid var(--erp-border)', borderRadius: 12, padding: '11px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <small style={{ fontSize: 11, fontWeight: 700, color: 'var(--texto-2)' }}>AVANCE VS META</small>
-                <b style={{ fontSize: 12.5, color: 'var(--marca)' }}>
+                <small style={{ fontSize: 11, fontWeight: 600, color: 'var(--erp-text-muted)' }}>AVANCE VS META</small>
+                <b className="met-num" style={{ fontSize: 12, color: 'var(--erp-magenta)' }}>
                   {Number(temporadaActiva.meta_ventas) > 0 ? `${metricasTemporada.avanceMetaPct}%` : 'Sin meta'}
                 </b>
               </div>
-              <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--texto)', margin: '4px 0 6px' }}>
+              <div className="met-num" style={{ fontSize: 16, fontWeight: 800, color: 'var(--erp-text)', margin: '4px 0 7px' }}>
                 {dineroMX(metricasWeb.ventasTotales)}
                 {Number(temporadaActiva.meta_ventas) > 0 && (
-                  <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--tenue)' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--erp-text-muted)' }}>
                     {' / '}
                     {dineroMX(temporadaActiva.meta_ventas)}
                   </span>
                 )}
               </div>
-              <div className="met-bar-track" style={{ height: 7 }}>
+              <div className="met-bar-track" style={{ height: 6 }}>
                 <div
                   className="met-bar-fill"
                   style={{
-                    width: `${Math.min(100, metricasTemporada.avanceMetaPct)}%`,
+                    '--bar-scale': Math.max(0, Math.min(1, metricasTemporada.avanceMetaPct / 100)),
                     background: temporadaActiva.color_hex || '#3C1053'
                   }}
                 />
               </div>
             </div>
 
-            <div style={{ background: '#fff', border: '1px solid var(--linea)', borderRadius: 10, padding: '10px 13px' }}>
-              <small style={{ fontSize: 11, fontWeight: 700, color: 'var(--texto-2)' }}>REMANENTE EN INVENTARIO</small>
-              <div style={{ fontSize: 20, fontWeight: 900, color: 'var(--uva)', margin: '3px 0' }}>
-                {metricasTemporada.stockRemanente} pzas
+            <div style={{ background: 'var(--erp-surface-subtle)', border: '1px solid var(--erp-border)', borderRadius: 12, padding: '11px 14px' }}>
+              <small style={{ fontSize: 11, fontWeight: 600, color: 'var(--erp-text-muted)' }}>REMANENTE EN INVENTARIO</small>
+              <div className="met-num" style={{ fontSize: 20, fontWeight: 800, color: 'var(--erp-text)', margin: '3px 0' }}>
+                {pluralizar(metricasTemporada.stockRemanente, 'pza', 'pzas')}
               </div>
-              <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
-                {metricasTemporada.totalSkusTemporada} SKUs marcados · {metricasTemporada.skusAgotadosTemporada} agotados
+              <small className="met-num" style={{ fontSize: 11.5, color: 'var(--erp-text-muted)' }}>
+                {pluralizar(metricasTemporada.totalSkusTemporada, 'producto marcado', 'productos marcados')} · {pluralizar(metricasTemporada.skusAgotadosTemporada, 'agotado', 'agotados')}
               </small>
             </div>
 
-            <div style={{ background: '#fff', border: '1px solid var(--linea)', borderRadius: 10, padding: '10px 13px' }}>
-              <small style={{ fontSize: 11, fontWeight: 700, color: 'var(--texto-2)' }}>
+            <div style={{ background: 'var(--erp-surface-subtle)', border: '1px solid var(--erp-border)', borderRadius: 12, padding: '11px 14px' }}>
+              <small style={{ fontSize: 11, fontWeight: 600, color: 'var(--erp-text-muted)' }}>
                 {metricasTemporada.esPrimeraEdicion ? 'VS PERIODO PREVIO EQUIVALENTE' : 'COMPARATIVA AÑO VS AÑO'}
               </small>
               <div
+                className="met-num"
                 style={{
                   fontSize: 20,
-                  fontWeight: 900,
+                  fontWeight: 800,
                   color: metricasTemporada.variacionVentasTexto === 'Sin referencia'
-                    ? 'var(--texto-2)'
+                    ? 'var(--erp-text-muted)'
                     : metricasTemporada.variacionSube
-                    ? '#007A3B'
-                    : '#C8320A',
+                    ? 'var(--erp-success-text)'
+                    : 'var(--erp-danger-text)',
                   margin: '3px 0'
                 }}
               >
                 {metricasTemporada.variacionVentasTexto}
               </div>
-              <small style={{ fontSize: 11.5, color: 'var(--texto-2)' }}>
+              <small className="met-num" style={{ fontSize: 11.5, color: 'var(--erp-text-muted)' }}>
                 {metricasTemporada.detalleComparativa}
               </small>
             </div>
@@ -2273,112 +2674,120 @@ export default function MetricasPage() {
         </section>
       )}
 
-      {/* ══════════ PESTAÑA 1: TIENDA WEB Y PRODUCTOS ══════════ */}
+      {/* ══════════ PESTAÑA 1: TIENDA Y CATÁLOGO ══════════ */}
       {tab === 'web' && (
-        <div className="erp-anim-2" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {/* 4 KPIs Web con paleta corporativa controlada */}
-          <div className="erp-kpi-grid" style={{ marginBottom: 0 }}>
-            <div className="erp-kpi" style={{ '--c': '#3C1053' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Visitas Únicas Web</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#3C1053' }}>
-                  <ErpIcon name="eye" size={18} />
+        <div key={`tab-web-${presetPeriodo}-${temporadaId}`} className="met-view-swap" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* 4 KPIs homogéneos --erp-* */}
+          <div className="met-kpi-grid">
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Visitas a la Tienda</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="eye" size={17} />
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-                <div className="erp-kpi__valor">{metricasWeb.totalVisitas}</div>
+                <div className="met-kpi-card__val">{metricasWeb.totalVisitas}</div>
                 {variaciones.visitas && (
-                  <span className={`met-delta ${variaciones.visitas.sube ? 'met-delta--up' : 'met-delta--down'}`}>
+                  <span className={`met-chip ${variaciones.visitas.sube ? 'met-chip--verde' : 'met-chip--danger'}`}>
                     {variaciones.visitas.texto}
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
+              <span className="met-kpi-card__foot met-num">
                 {metricasWeb.pctMovil}% móvil · {100 - metricasWeb.pctMovil}% escritorio
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#008A43' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Ventas y Conversión</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#008A43' }}>
-                  <ErpIcon name="check" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Ventas y Conversión</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="check" size={17} />
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-                <div className="erp-kpi__valor" style={{ fontSize: 22 }}>{dineroMX(metricasWeb.ventasTotales)}</div>
+                <div className="met-kpi-card__val" style={{ fontSize: 24 }}>{dineroMX(metricasWeb.ventasTotales)}</div>
                 {variaciones.ventas && (
-                  <span className={`met-delta ${variaciones.ventas.sube ? 'met-delta--up' : 'met-delta--down'}`}>
+                  <span className={`met-chip ${variaciones.ventas.sube ? 'met-chip--verde' : 'met-chip--danger'}`}>
                     {variaciones.ventas.texto}
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                {metricasWeb.totalPedidos} pedidos · <b>{metricasWeb.tasaConversion}%</b> conversión
+              <span className="met-kpi-card__foot met-num">
+                {pluralizar(metricasWeb.totalPedidos, 'pedido', 'pedidos')} · <b style={{ color: 'var(--erp-text-2)' }}>{metricasWeb.tasaConversion}%</b> conversión
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#C8320A' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Demanda Insatisfecha</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#C8320A' }}>
-                  <ErpIcon name="alert" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Oportunidades sin Cubrir</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="alert" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">
-                {metricasWeb.vistasAgotadosTotal + metricasWeb.totalBusquedasSinRes}
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                <div className="met-kpi-card__val">
+                  {metricasWeb.vistasAgotadosTotal + metricasWeb.totalBusquedasSinRes}
+                </div>
+                {metricasWeb.vistasAgotadosTotal + metricasWeb.totalBusquedasSinRes > 0 && (
+                  <span className="met-chip met-chip--ambar">Por atender</span>
+                )}
               </div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                {metricasWeb.vistasAgotadosTotal} vistas a agotados · {metricasWeb.totalBusquedasSinRes} búsquedas sin hallar
+              <span className="met-kpi-card__foot met-num">
+                {pluralizar(metricasWeb.vistasAgotadosTotal, 'vista a agotado', 'vistas a agotados')} · {pluralizar(metricasWeb.totalBusquedasSinRes, 'búsqueda sin hallar', 'búsquedas sin hallar')}
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#EC008C' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>WhatsApp y Piñatas</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#EC008C' }}>
-                  <ErpIcon name="tag" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">WhatsApp y Piñatas</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="tag" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">{metricasWeb.clicsWhatsapp}</div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                Cotizaciones WA · {metricasWeb.conversionesPinata} piñatas · {metricasWeb.conversionesAguinaldo} aguinaldos
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                <div className="met-kpi-card__val">{totalInteraccionesWaPinata}</div>
+                <span className="met-chip met-chip--neutro">Interacciones</span>
+              </div>
+              <span className="met-kpi-card__foot met-num">
+                {metricasWeb.clicsWhatsapp} cotiz. WA · {pluralizar(metricasWeb.conversionesPinata, 'piñata', 'piñatas')} · {pluralizar(metricasWeb.conversionesAguinaldo, 'aguinaldo', 'aguinaldos')}
               </span>
             </div>
           </div>
 
-          {/* Embudo + Horarios Pico Web */}
+          {/* Recorrido de Compra + Actividad por Horario */}
           <div className="met-split">
             <div className="erp-card" style={{ margin: 0 }}>
               <div className="erp-card__header">
                 <div className="erp-card__title">
-                  <ErpIcon name="store" size={17} style={{ color: 'var(--uva)' }} />
-                  <span>Embudo de Conversión Web</span>
+                  <ErpIcon name="store" size={16} style={{ color: 'var(--erp-uva)' }} />
+                  <span>Recorrido de Compra</span>
                 </div>
-                <span className="erp-badge erp-badge--uva">Sesiones únicas</span>
+                <span className="met-chip met-chip--neutro">Sesiones únicas</span>
               </div>
 
               <div style={{ display: 'grid', gap: 13 }}>
                 {etapasEmbudo.map(et => (
                   <div key={et.titulo} className="met-funnel-row">
                     <div>
-                      <b style={{ display: 'block', fontSize: 12.5, color: 'var(--texto)' }}>{et.titulo}</b>
-                      <small style={{ fontSize: 11, color: 'var(--tenue)' }}>{et.nota}</small>
+                      <b style={{ display: 'block', fontSize: 12.5, fontWeight: 600, color: 'var(--erp-text)' }}>{et.titulo}</b>
+                      <small style={{ fontSize: 11, color: 'var(--erp-text-muted)' }}>{et.nota}</small>
                     </div>
 
                     <div className="met-bar-track">
                       <div
                         className="met-bar-fill"
                         style={{
-                          width: `${et.valor > 0 ? Math.max(4, et.pct) : 0}%`,
+                          '--bar-scale': et.valor > 0 ? Math.max(0.04, et.pct / 100) : 0,
                           background: et.color
                         }}
                       />
                     </div>
 
-                    <div style={{ textAlign: 'right' }}>
-                      <b style={{ fontSize: 14.5, color: 'var(--texto)' }}>{et.valor}</b>
-                      <span style={{ fontSize: 11, color: 'var(--texto-2)', marginLeft: 5, fontWeight: 700 }}>
+                    <div className="met-num" style={{ textAlign: 'right' }}>
+                      <b style={{ fontSize: 14, color: 'var(--erp-text)' }}>{et.valor}</b>
+                      <span style={{ fontSize: 11, color: 'var(--erp-text-muted)', marginLeft: 5, fontWeight: 600 }}>
                         ({et.pct}%)
                       </span>
                     </div>
@@ -2390,10 +2799,10 @@ export default function MetricasPage() {
             <div className="erp-card" style={{ margin: 0 }}>
               <div className="erp-card__header">
                 <div className="erp-card__title">
-                  <ErpIcon name="clock" size={17} style={{ color: 'var(--uva)' }} />
-                  <span>Distribución Horaria Web (08h – 22h)</span>
+                  <ErpIcon name="clock" size={16} style={{ color: 'var(--erp-uva)' }} />
+                  <span>Actividad por Horario (08:00 – 22:00)</span>
                 </div>
-                <span className="erp-badge erp-badge--uva">Hora pico resaltada</span>
+                <span className="met-chip met-chip--magenta">Hora pico resaltada</span>
               </div>
 
               <div
@@ -2401,27 +2810,34 @@ export default function MetricasPage() {
                 style={{ gridTemplateColumns: `repeat(${metricasWeb.horasWebLista.length}, minmax(0, 1fr))` }}
               >
                 {metricasWeb.horasWebLista.map(h => {
-                  const pct = h.total > 0 ? Math.max(12, Math.round((h.total / metricasWeb.maxHoraWeb) * 100)) : 5;
+                  const escalaY = h.total > 0 ? Math.max(0.14, h.total / metricasWeb.maxHoraWeb) : 0;
                   return (
-                    <div key={h.hora} className="met-hour-col" title={`${h.etiqueta}: ${h.total} interacciones`}>
-                      <small style={{ fontSize: 9.5, fontWeight: 700, color: h.total > 0 ? 'var(--uva)' : 'transparent', marginBottom: 3 }}>
+                    <div key={h.hora} className="met-hour-col" title={`${h.etiqueta}: ${pluralizar(h.total, 'interacción', 'interacciones')}`}>
+                      <small className="met-num" style={{ fontSize: 9.5, fontWeight: 700, color: h.total > 0 ? 'var(--erp-uva)' : 'transparent', marginBottom: 4 }}>
                         {h.total}
                       </small>
-                      <div
-                        className={`met-hour-bar ${h.total === 0 ? 'vacio' : h.esPico ? 'pico' : ''}`}
-                        style={{ height: `${pct}%` }}
-                      />
+                      {h.total > 0 ? (
+                        <div className="met-hour-track">
+                          <div
+                            className={`met-hour-bar ${h.esPico ? 'met-hour-bar--pico' : ''}`}
+                            style={{ '--bar-y': escalaY }}
+                          />
+                        </div>
+                      ) : (
+                        <div className="met-hour-bar--vacio" />
+                      )}
                     </div>
                   );
                 })}
               </div>
 
               <div
+                className="met-num"
                 style={{
                   display: 'grid',
                   gridTemplateColumns: `repeat(${metricasWeb.horasWebLista.length}, minmax(0, 1fr))`,
                   gap: 5,
-                  marginTop: 6,
+                  marginTop: 7,
                   textAlign: 'center'
                 }}
               >
@@ -2430,8 +2846,8 @@ export default function MetricasPage() {
                     key={h.hora}
                     style={{
                       fontSize: 9.5,
-                      color: h.esPico ? 'var(--marca)' : 'var(--tenue)',
-                      fontWeight: h.esPico ? 800 : 600
+                      color: h.esPico ? 'var(--erp-magenta)' : 'var(--erp-text-muted)',
+                      fontWeight: h.esPico ? 800 : 500
                     }}
                   >
                     {h.etiqueta}
@@ -2439,8 +2855,8 @@ export default function MetricasPage() {
                 ))}
               </div>
 
-              <p style={{ fontSize: 11.5, color: 'var(--texto-2)', marginTop: 12, marginBottom: 0 }}>
-                Agrupa vistas, carritos y pedidos por hora (Puebla/CDMX). La barra rosa indica la hora de mayor actividad.
+              <p style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 12, marginBottom: 0 }}>
+                Agrupa vistas, carritos y pedidos por hora (Puebla). La barra magenta indica la hora de mayor actividad.
               </p>
             </div>
           </div>
@@ -2449,8 +2865,8 @@ export default function MetricasPage() {
           <div className="erp-card" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>
             <div
               style={{
-                padding: '16px 20px',
-                borderBottom: '1px solid var(--linea)',
+                padding: '15px 20px',
+                borderBottom: '1px solid var(--erp-divider)',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -2458,23 +2874,23 @@ export default function MetricasPage() {
                 gap: 12
               }}
             >
-              <div className="erp-segmented" style={{ flexWrap: 'wrap' }}>
-                <button type="button" className={vistaRanking === 'vistos' ? 'activo' : ''} onClick={() => setVistaRanking('vistos')}>
+              <div className="met-pills">
+                <button type="button" className={`met-pill met-pill--sm ${vistaRanking === 'vistos' ? 'activo' : ''}`} onClick={() => setVistaRanking('vistos')}>
                   Más Vistos
                 </button>
-                <button type="button" className={vistaRanking === 'comprados' ? 'activo' : ''} onClick={() => setVistaRanking('comprados')}>
+                <button type="button" className={`met-pill met-pill--sm ${vistaRanking === 'comprados' ? 'activo' : ''}`} onClick={() => setVistaRanking('comprados')}>
                   Más Comprados
                 </button>
-                <button type="button" className={vistaRanking === 'oportunidades' ? 'activo' : ''} onClick={() => setVistaRanking('oportunidades')}>
-                  Oportunidades (Fugas)
+                <button type="button" className={`met-pill met-pill--sm ${vistaRanking === 'oportunidades' ? 'activo' : ''}`} onClick={() => setVistaRanking('oportunidades')}>
+                  Agregados sin Compra
                 </button>
-                <button type="button" className={vistaRanking === 'agotados' ? 'activo' : ''} onClick={() => setVistaRanking('agotados')}>
+                <button type="button" className={`met-pill met-pill--sm ${vistaRanking === 'agotados' ? 'activo' : ''}`} onClick={() => setVistaRanking('agotados')}>
                   Agotados con Demanda
                 </button>
                 {temporadaActiva && (
                   <button
                     type="button"
-                    className={vistaRanking === 'temporada' ? 'activo' : ''}
+                    className={`met-pill met-pill--sm ${vistaRanking === 'temporada' ? 'activo' : ''}`}
                     onClick={() => setVistaRanking('temporada')}
                   >
                     Solo {temporadaActiva.clave}
@@ -2482,21 +2898,21 @@ export default function MetricasPage() {
                 )}
               </div>
 
-              <div style={{ position: 'relative', minWidth: 230 }}>
+              <div style={{ position: 'relative', flex: '0 1 320px', minWidth: 270 }}>
                 <input
                   className="erp-input"
-                  style={{ paddingLeft: 32 }}
-                  placeholder="Filtrar producto, marca o categoría..."
+                  style={{ paddingLeft: 34, borderRadius: 999, fontSize: 12.5 }}
+                  placeholder="Buscar producto, marca o categoría..."
                   value={busquedaProd}
                   onChange={e => setBusquedaProd(e.target.value)}
                 />
-                <span style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
+                <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)', pointerEvents: 'none', display: 'inline-flex' }}>
                   <ErpIcon name="search" size={14} />
                 </span>
               </div>
             </div>
 
-            <div className="erp-tabla-wrap" style={{ border: 'none', borderRadius: 0 }}>
+            <div key={`rank-${vistaRanking}`} className="erp-tabla-wrap met-view-swap" style={{ border: 'none', borderRadius: 0 }}>
               <table className="erp-tabla">
                 <thead>
                   <tr>
@@ -2507,203 +2923,192 @@ export default function MetricasPage() {
                     <th style={{ textAlign: 'right' }}>Piezas Vendidas</th>
                     <th style={{ textAlign: 'right' }}>Ingresos</th>
                     <th style={{ textAlign: 'right' }}>Conversión</th>
-                    <th style={{ textAlign: 'right' }}>Stock Web</th>
+                    <th style={{ textAlign: 'right' }}>Existencia</th>
+                    <th style={{ width: 28 }} aria-label="Detalle" />
                   </tr>
                 </thead>
                 <tbody>
                   {rankingFiltrado.length === 0 ? (
                     <tr>
-                      <td colSpan={8} style={{ textAlign: 'center', padding: 38, color: 'var(--tenue)' }}>
+                      <td colSpan={9} style={{ textAlign: 'center', padding: 38, color: 'var(--erp-text-muted)' }}>
                         {vistaRanking === 'temporada'
                           ? 'Aún no hay productos etiquetados con esta temporada en Catálogo.'
                           : vistaRanking === 'oportunidades'
-                          ? 'No se detectaron fugas de conversión en este periodo.'
+                          ? 'No se detectaron productos agregados sin compra en este periodo.'
                           : vistaRanking === 'agotados'
                           ? 'Ningún producto agotado recibió clics en este periodo.'
                           : 'Aún no hay actividad registrada en este rango.'}
                       </td>
                     </tr>
                   ) : (
-                    rankingFiltrado.map((p, idx) => (
-                      <tr
-                        key={p.clave}
-                        className="met-clickable-row"
-                        onClick={() => {
-                          setCerrandoInspector(false);
-                          setInspector({ tipo: 'producto', item: p });
-                        }}
-                      >
-                        <td style={{ fontWeight: 800, color: idx < 3 ? 'var(--marca)' : 'var(--tenue)' }}>
-                          {idx + 1}
-                        </td>
-                        <td>
-                          <b style={{ display: 'block', fontSize: 13 }}>{p.nombre}</b>
-                          <small style={{ color: 'var(--texto-2)', fontSize: 11 }}>
-                            {p.codigo} · {p.categoria}
-                            {p.marca && p.marca !== 'Sin marca' ? ` · ${p.marca}` : ''}
-                            {p.clicsWa > 0 ? ` · ${p.clicsWa} cotiz. WA` : ''}
-                          </small>
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 700 }}>{p.vistas}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600, color: 'var(--uva)' }}>{p.alCarrito}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 800, color: '#007A3B' }}>{p.piezasVendidas}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 700 }}>{dineroMX(p.ingresos)}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <span className={`erp-badge ${p.convPct >= 10 ? 'erp-badge--verde' : 'erp-badge--uva'}`}>
-                            {p.convPct}%
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {p.stock === null ? (
-                            <span style={{ color: 'var(--tenue)', fontSize: 12 }}>—</span>
-                          ) : (
-                            <span className={`erp-badge ${p.stock <= 0 ? 'erp-badge--naranja' : 'erp-badge--verde'}`}>
-                              {p.stock <= 0 ? 'Agotado' : `${p.stock} disp.`}
+                    rankingFiltrado.map((p, idx) => {
+                      const estadoStock = p.stock === null ? null : obtenerEstadoStock(p.stock);
+                      return (
+                        <tr
+                          key={p.clave}
+                          className="met-clickable-row"
+                          onClick={() => {
+                            setCerrandoInspector(false);
+                            setInspector({ tipo: 'producto', item: p });
+                          }}
+                        >
+                          <td className="met-num" style={{ fontWeight: 800, color: idx < 3 ? 'var(--erp-magenta)' : 'var(--erp-text-muted)' }}>
+                            {idx + 1}
+                          </td>
+                          <td>
+                            <b style={{ display: 'block', fontSize: 13, color: 'var(--erp-text)' }}>{p.nombre}</b>
+                            <small style={{ color: 'var(--erp-text-muted)', fontSize: 11 }}>
+                              {p.codigo} · {p.categoria}
+                              {p.marca && p.marca !== 'Sin marca' ? ` · ${p.marca}` : ''}
+                              {p.clicsWa > 0 ? ` · ${p.clicsWa} cotiz. WA` : ''}
+                            </small>
+                          </td>
+                          <td className="met-num" style={{ textAlign: 'right', fontWeight: 700 }}>{p.vistas}</td>
+                          <td className="met-num" style={{ textAlign: 'right', fontWeight: 600, color: 'var(--erp-uva)' }}>{p.alCarrito}</td>
+                          <td className="met-num" style={{ textAlign: 'right', fontWeight: 700, color: p.piezasVendidas > 0 ? 'var(--erp-success-text)' : 'var(--erp-text-muted)' }}>
+                            {p.piezasVendidas}
+                          </td>
+                          <td className="met-num" style={{ textAlign: 'right', fontWeight: 700 }}>{dineroMX(p.ingresos)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <span className={`met-chip ${p.convPct >= 10 ? 'met-chip--verde' : 'met-chip--neutro'}`}>
+                              {p.convPct}%
                             </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {estadoStock === null ? (
+                              <span className="met-chip met-chip--neutro">Sin dato</span>
+                            ) : estadoStock.esAgotado ? (
+                              <span className="met-chip met-chip--danger">Agotado</span>
+                            ) : estadoStock.esBajo ? (
+                              <span className="met-chip met-chip--ambar" title={estadoStock.etiquetaLarga}>
+                                {p.stock} disp.
+                              </span>
+                            ) : (
+                              <span className="met-chip met-chip--verde">{p.stock} disp.</span>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right', color: 'var(--erp-text-muted)' }}>
+                            <ErpIcon name="chevron-right" size={14} className="met-chev" />
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
           </div>
 
-          {/* Desglose Categoría / Marca / Sucursales + Demanda Insatisfecha y Banners */}
+          {/* Zona inferior balanceada en 2 columnas: Izquierda (Desempeño + Banners/WA) | Derecha (Búsquedas sin Resultado) */}
           <div className="met-split">
-            <div className="erp-card" style={{ margin: 0 }}>
-              <div className="erp-card__header" style={{ flexWrap: 'wrap', gap: 8 }}>
-                <div className="erp-card__title">
-                  <ErpIcon name="tag" size={17} style={{ color: 'var(--uva)' }} />
-                  <span>Desempeño por Línea y Sucursal</span>
-                </div>
-                <div className="erp-segmented">
-                  <button type="button" className={tabDesgloseWeb === 'categorias' ? 'activo' : ''} onClick={() => setTabDesgloseWeb('categorias')}>
-                    Categorías
-                  </button>
-                  <button type="button" className={tabDesgloseWeb === 'marcas' ? 'activo' : ''} onClick={() => setTabDesgloseWeb('marcas')}>
-                    Marcas
-                  </button>
-                  <button type="button" className={tabDesgloseWeb === 'sucursales' ? 'activo' : ''} onClick={() => setTabDesgloseWeb('sucursales')}>
-                    Sucursales
-                  </button>
-                </div>
-              </div>
-
-              {listaDesgloseWeb.length === 0 ? (
-                <p style={{ fontSize: 12.5, color: 'var(--tenue)', textAlign: 'center', padding: '18px 0', margin: 0 }}>
-                  Sin actividad registrada en esta vista.
-                </p>
-              ) : (
-                <div style={{ display: 'grid', gap: 11 }}>
-                  {listaDesgloseWeb.slice(0, 8).map(item => {
-                    const pct = item.ingresos > 0 ? Math.max(6, Math.round((item.ingresos / maxDesgloseWeb) * 100)) : 8;
-                    return (
-                      <div key={item.titulo}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
-                          <b style={{ color: 'var(--texto)' }}>{item.titulo}</b>
-                          <span style={{ color: 'var(--texto-2)' }}>
-                            <b style={{ color: 'var(--uva)' }}>{dineroMX(item.ingresos)}</b> · {item.secundario}
-                          </span>
-                        </div>
-                        <div className="met-bar-track" style={{ height: 8 }}>
-                          <div
-                            className="met-bar-fill"
-                            style={{
-                              width: `${pct}%`,
-                              background: 'linear-gradient(90deg, #3C1053 0%, #EC008C 100%)'
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div style={{ display: 'grid', gap: 18 }}>
+            <div style={{ display: 'grid', gap: 16 }}>
               <div className="erp-card" style={{ margin: 0 }}>
-                <div className="erp-card__header">
+                <div className="erp-card__header" style={{ flexWrap: 'wrap', gap: 8 }}>
                   <div className="erp-card__title">
-                    <ErpIcon name="search" size={17} style={{ color: '#C8320A' }} />
-                    <span>Búsquedas sin Resultado (Demanda Faltante)</span>
+                    <ErpIcon name="tag" size={16} style={{ color: 'var(--erp-uva)' }} />
+                    <span>Desempeño por Línea y Sucursal</span>
                   </div>
-                  <span className="erp-badge erp-badge--naranja">{metricasWeb.busquedasSinResLista.length} términos</span>
+                  <div className="met-pills">
+                    <button type="button" className={`met-pill met-pill--sm ${tabDesgloseWeb === 'categorias' ? 'activo' : ''}`} onClick={() => setTabDesgloseWeb('categorias')}>
+                      Categorías
+                    </button>
+                    <button type="button" className={`met-pill met-pill--sm ${tabDesgloseWeb === 'marcas' ? 'activo' : ''}`} onClick={() => setTabDesgloseWeb('marcas')}>
+                      Marcas
+                    </button>
+                    <button type="button" className={`met-pill met-pill--sm ${tabDesgloseWeb === 'sucursales' ? 'activo' : ''}`} onClick={() => setTabDesgloseWeb('sucursales')}>
+                      Sucursales
+                    </button>
+                  </div>
                 </div>
 
-                {metricasWeb.busquedasSinResLista.length === 0 ? (
-                  <p style={{ fontSize: 12.5, color: 'var(--tenue)', margin: 0, textAlign: 'center', padding: '14px 0' }}>
-                    Sin búsquedas fallidas en este rango.
-                  </p>
-                ) : (
-                  <div style={{ display: 'grid', gap: 8 }}>
-                    {metricasWeb.busquedasSinResLista.slice(0, 6).map(b => (
-                      <div
-                        key={b.termino}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '8px 12px',
-                          borderRadius: 10,
-                          background: '#FFF8F6',
-                          border: '1px solid #F7C5B8'
-                        }}
-                      >
-                        <div>
-                          <b style={{ fontSize: 12.5, color: 'var(--texto)' }}>“{b.termino}”</b>
-                          <small style={{ display: 'block', fontSize: 11, color: 'var(--texto-2)' }}>
-                            Última vez: {tiempoRelativo(b.ultima)}
-                          </small>
-                        </div>
-                        <span className="erp-badge erp-badge--naranja">{b.veces}x</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <div key={`desg-${tabDesgloseWeb}`} className="met-view-swap">
+                  {listaDesgloseWeb.length === 0 ? (
+                    <p style={{ fontSize: 12.5, color: 'var(--erp-text-muted)', textAlign: 'center', padding: '18px 0', margin: 0 }}>
+                      Sin actividad registrada en esta vista.
+                    </p>
+                  ) : (
+                    <div style={{ display: 'grid', gap: 12 }}>
+                      {listaDesgloseWeb.slice(0, 8).map(item => {
+                        const valorEscala = hayIngresosDesglose ? item.ingresos : item.actividad;
+                        const proporcion = valorEscala > 0 ? Math.max(0.05, Math.min(1, valorEscala / maxDesgloseWeb)) : 0;
+                        return (
+                          <div key={item.titulo}>
+                            <div className="met-num" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12.5, marginBottom: 5 }}>
+                              <b style={{ color: 'var(--erp-text)', fontWeight: 600 }}>{item.titulo}</b>
+                              <span style={{ color: 'var(--erp-text-muted)' }}>
+                                <b style={{ color: 'var(--erp-uva)' }}>{dineroMX(item.ingresos)}</b> · {item.secundario}
+                              </span>
+                            </div>
+                            <div className="met-bar-track" style={{ height: 7 }}>
+                              {proporcion > 0 && (
+                                <div
+                                  className="met-bar-fill"
+                                  style={{
+                                    '--bar-scale': proporcion,
+                                    background: 'linear-gradient(90deg, #3C1053 0%, #EC008C 100%)'
+                                  }}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="erp-card" style={{ margin: 0 }}>
                 <div className="erp-card__header">
                   <div className="erp-card__title">
-                    <ErpIcon name="store" size={17} style={{ color: 'var(--uva)' }} />
+                    <ErpIcon name="store" size={16} style={{ color: 'var(--erp-uva)' }} />
                     <span>Banners y Cotizaciones WhatsApp</span>
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gap: 12 }}>
+                <div style={{ display: 'grid', gap: 14 }}>
                   <div>
-                    <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--texto-2)', textTransform: 'uppercase', marginBottom: 6 }}>
-                      Clics en Banners de Portada
+                    <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--erp-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+                      Clics en banners de portada
                     </small>
                     {metricasWeb.bannersLista.length === 0 ? (
-                      <p style={{ fontSize: 12, color: 'var(--tenue)', margin: 0 }}>Sin clics en banners.</p>
+                      <p style={{ fontSize: 12, color: 'var(--erp-text-muted)', margin: 0 }}>Sin clics registrados en banners.</p>
                     ) : (
-                      <div style={{ display: 'grid', gap: 5 }}>
-                        {metricasWeb.bannersLista.slice(0, 4).map(b => (
-                          <div key={b.nombre} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: '#FAF8FC', borderRadius: 8, border: '1px solid var(--linea)', fontSize: 12 }}>
-                            <span style={{ fontWeight: 600 }}>{b.nombre}</span>
-                            <span className="erp-badge erp-badge--uva">{b.clics} clics</span>
-                          </div>
-                        ))}
+                      <div className="met-clean-list">
+                        {metricasWeb.bannersLista.slice(0, 4).map(b => {
+                          const { titulo, referencia } = formatearEtiquetaBanner(b.nombre);
+                          return (
+                            <div key={b.nombre} className="met-clean-row">
+                              <div style={{ minWidth: 0 }}>
+                                <span style={{ display: 'block', fontSize: 12.5, fontWeight: 600, color: 'var(--erp-text)' }}>
+                                  {titulo}
+                                </span>
+                                {referencia && <span className="met-code-tag">{referencia}</span>}
+                              </div>
+                              <span className="met-chip met-chip--neutro">
+                                {pluralizar(b.clics, 'clic', 'clics')}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
 
-                  <div style={{ paddingTop: 10, borderTop: '1px solid var(--linea)' }}>
-                    <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--texto-2)', textTransform: 'uppercase', marginBottom: 6 }}>
+                  <div style={{ paddingTop: 12, borderTop: '1px solid var(--erp-divider)' }}>
+                    <small style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--erp-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
                       Productos consultados por WhatsApp
                     </small>
                     {metricasWeb.waLista.length === 0 ? (
-                      <p style={{ fontSize: 12, color: 'var(--tenue)', margin: 0 }}>Sin clics de cotización WhatsApp.</p>
+                      <p style={{ fontSize: 12, color: 'var(--erp-text-muted)', margin: 0 }}>Sin clics de cotización por WhatsApp.</p>
                     ) : (
-                      <div style={{ display: 'grid', gap: 5 }}>
+                      <div className="met-clean-list">
                         {metricasWeb.waLista.slice(0, 4).map(w => (
-                          <div key={w.nombre} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: '#EEFBF4', borderRadius: 8, border: '1px solid #C6EED8', fontSize: 12 }}>
-                            <span style={{ fontWeight: 600 }}>{w.nombre}</span>
-                            <span className="erp-badge erp-badge--verde">{w.clics} clics</span>
+                          <div key={w.nombre} className="met-clean-row">
+                            <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--erp-text)' }}>{w.nombre}</span>
+                            <span className="met-chip met-chip--verde">
+                              {pluralizar(w.clics, 'clic', 'clics')}
+                            </span>
                           </div>
                         ))}
                       </div>
@@ -2711,6 +3116,40 @@ export default function MetricasPage() {
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="erp-card" style={{ margin: 0 }}>
+              <div className="erp-card__header">
+                <div className="erp-card__title">
+                  <ErpIcon name="search" size={16} style={{ color: 'var(--erp-uva)' }} />
+                  <span>Búsquedas sin Resultado</span>
+                </div>
+                <span className={`met-chip ${metricasWeb.busquedasSinResLista.length > 0 ? 'met-chip--ambar' : 'met-chip--neutro'}`}>
+                  {pluralizar(metricasWeb.busquedasSinResLista.length, 'término', 'términos')}
+                </span>
+              </div>
+
+              {metricasWeb.busquedasSinResLista.length === 0 ? (
+                <p style={{ fontSize: 12.5, color: 'var(--erp-text-muted)', margin: 0, textAlign: 'center', padding: '18px 0' }}>
+                  Sin búsquedas fallidas en este rango.
+                </p>
+              ) : (
+                <div className="met-clean-list">
+                  {metricasWeb.busquedasSinResLista.slice(0, 8).map(b => (
+                    <div key={b.termino} className="met-clean-row">
+                      <div style={{ minWidth: 0 }}>
+                        <b style={{ display: 'block', fontSize: 12.5, fontWeight: 600, color: 'var(--erp-text)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          “{b.termino}”
+                        </b>
+                        <small style={{ display: 'block', fontSize: 11, color: 'var(--erp-text-muted)', marginTop: 1 }}>
+                          Última vez: {tiempoRelativo(b.ultima)}
+                        </small>
+                      </div>
+                      <span className="met-chip met-chip--ambar">{b.veces}x</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2718,67 +3157,70 @@ export default function MetricasPage() {
 
       {/* ══════════ PESTAÑA 2: CLIENTES Y COMPRAS ══════════ */}
       {tab === 'clientes' && (
-        <div className="erp-anim-2" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <div className="erp-kpi-grid" style={{ marginBottom: 0 }}>
-            <div className="erp-kpi" style={{ '--c': '#3C1053' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Clientes Registrados</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#3C1053' }}>
-                  <ErpIcon name="users" size={18} />
+        <div key={`tab-clientes-${presetPeriodo}-${temporadaId}`} className="met-view-swap" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="met-kpi-grid">
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Clientes Registrados</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="users" size={17} />
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-                <div className="erp-kpi__valor">{analiticaClientes.totalRegistrados}</div>
+                <div className="met-kpi-card__val">{analiticaClientes.totalRegistrados}</div>
                 {variaciones.clientesNuevos && (
-                  <span className={`met-delta ${variaciones.clientesNuevos.sube ? 'met-delta--up' : 'met-delta--down'}`}>
+                  <span className={`met-chip ${variaciones.clientesNuevos.sube ? 'met-chip--verde' : 'met-chip--danger'}`}>
                     {variaciones.clientesNuevos.texto}
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: 12, color: 'var(--verde)', fontWeight: 600 }}>
-                +{analiticaClientes.nuevosEnPeriodo} nuevos en este rango
+              <span className="met-kpi-card__foot met-num" style={{ color: analiticaClientes.nuevosEnPeriodo > 0 ? 'var(--erp-success-text)' : 'var(--erp-text-muted)', fontWeight: analiticaClientes.nuevosEnPeriodo > 0 ? 600 : 500 }}>
+                +{pluralizar(analiticaClientes.nuevosEnPeriodo, 'nuevo', 'nuevos')} en este rango
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#008A43' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Clientes con Compras</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#008A43' }}>
-                  <ErpIcon name="check" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Clientes con Compras</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="check" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">{analiticaClientes.totalCompradores}</div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                {analiticaClientes.tasaCompradores}% activación · <b>{analiticaClientes.totalVip} VIP</b>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                <div className="met-kpi-card__val">{analiticaClientes.totalCompradores}</div>
+                <span className="met-chip met-chip--neutro">{analiticaClientes.tasaCompradores}% activación</span>
+              </div>
+              <span className="met-kpi-card__foot met-num">
+                <b style={{ color: 'var(--erp-text-2)' }}>{analiticaClientes.totalVip} VIP</b> registrados
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#EC008C' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Gasto Promedio / Comprador</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#EC008C' }}>
-                  <ErpIcon name="store" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Gasto Promedio / Comprador</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="store" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor" style={{ fontSize: 22 }}>
+              <div className="met-kpi-card__val" style={{ fontSize: 24 }}>
                 {dineroMX(analiticaClientes.ticketMedioCliente)}
               </div>
-              <span style={{ fontSize: 12, color: analiticaClientes.totalDormidos > 0 ? '#C8320A' : 'var(--texto-2)' }}>
+              <span className="met-kpi-card__foot" style={{ color: analiticaClientes.totalDormidos > 0 ? 'var(--erp-amber-text)' : 'var(--erp-text-muted)' }}>
                 {analiticaClientes.totalDormidos > 0
-                  ? `${analiticaClientes.totalDormidos} cliente(s) inactivos (+30 días)`
-                  : 'Sin clientes inactivos (+30d)'}
+                  ? `${pluralizar(analiticaClientes.totalDormidos, 'cliente inactivo', 'clientes inactivos')} (+30 días)`
+                  : 'Sin clientes inactivos (+30 días)'}
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#3C1053' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Audiencia WhatsApp</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#3C1053' }}>
-                  <ErpIcon name="mail" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Audiencia WhatsApp</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="mail" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">{analiticaClientes.conPromosWa}</div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>Autorizaron recibir promociones</span>
+              <div className="met-kpi-card__val">{analiticaClientes.conPromosWa}</div>
+              <span className="met-kpi-card__foot">Autorizaron recibir promociones</span>
             </div>
           </div>
 
@@ -2794,7 +3236,7 @@ export default function MetricasPage() {
                     value={busquedaCliente}
                     onChange={e => setBusquedaCliente(e.target.value)}
                   />
-                  <span style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
+                  <span style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)' }}>
                     <ErpIcon name="search" size={14} />
                   </span>
                 </div>
@@ -2856,299 +3298,315 @@ export default function MetricasPage() {
               </div>
             </div>
 
-            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--linea)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--erp-divider)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--texto-2)' }}>Atajo por piezas compradas:</span>
-                {['', '1', '5', '10', '25', '50'].map(val => (
-                  <button
-                    key={val || 'all'}
-                    type="button"
-                    onClick={() => setMinPiezas(val)}
-                    className={`erp-preset-chip ${String(minPiezas) === val ? 'activo' : ''}`}
-                  >
-                    {val === '' ? 'Todas' : `${val}+ pzas`}
-                  </button>
-                ))}
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--erp-text-2)' }}>Atajo por piezas:</span>
+                <div className="met-pills">
+                  {['', '1', '5', '10', '25', '50'].map(val => (
+                    <button
+                      key={val || 'all'}
+                      type="button"
+                      onClick={() => setMinPiezas(val)}
+                      className={`met-pill met-pill--sm ${String(minPiezas) === val ? 'activo' : ''}`}
+                    >
+                      {val === '' ? 'Todas' : `${val}+ pzas`}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600, color: 'var(--texto)', cursor: 'pointer' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600, color: 'var(--erp-text)', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
                   checked={soloRegEnPeriodo}
                   onChange={e => setSoloRegEnPeriodo(e.target.checked)}
-                  style={{ width: 15, height: 15, accentColor: 'var(--uva)' }}
+                  style={{ width: 15, height: 15, accentColor: 'var(--erp-uva)' }}
                 />
                 <span>Solo registrados en el rango de fechas superior</span>
               </label>
             </div>
           </div>
 
-          <div className="erp-tabla-wrap">
-            <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--linea)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: 'var(--texto-2)' }}>
-                Mostrando <b>{clientesFiltrados.length}</b> de <b>{analiticaClientes.totalRegistrados}</b> clientes · Haz clic en una fila para ver historial
+          <div className="erp-card" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '13px 18px', borderBottom: '1px solid var(--erp-divider)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <span className="met-num" style={{ fontSize: 12.5, color: 'var(--erp-text-muted)' }}>
+                Mostrando <b style={{ color: 'var(--erp-text)' }}>{clientesFiltrados.length}</b> de <b style={{ color: 'var(--erp-text)' }}>{analiticaClientes.totalRegistrados}</b> clientes · Haz clic en una fila para ver historial
               </span>
-              <span className="erp-badge erp-badge--uva">Exportable con diseño Excel</span>
+              <span className="met-chip met-chip--neutro">Exportable a Excel</span>
             </div>
 
-            <table className="erp-tabla">
-              <thead>
-                <tr>
-                  <th>Cliente</th>
-                  <th>Segmento</th>
-                  <th>Contacto</th>
-                  <th style={{ textAlign: 'right' }}>Pedidos</th>
-                  <th style={{ textAlign: 'right' }}>Productos</th>
-                  <th style={{ textAlign: 'right' }}>Gasto Total</th>
-                  <th>Última Compra</th>
-                  <th style={{ textAlign: 'right' }}>WhatsApp</th>
-                </tr>
-              </thead>
-              <tbody>
-                {clientesFiltrados.length === 0 ? (
+            <div className="erp-tabla-wrap" style={{ border: 'none', borderRadius: 0 }}>
+              <table className="erp-tabla">
+                <thead>
                   <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', padding: 40, color: 'var(--tenue)' }}>
-                      No hay clientes que coincidan con los filtros seleccionados.
-                    </td>
+                    <th>Cliente</th>
+                    <th>Segmento</th>
+                    <th>Contacto</th>
+                    <th style={{ textAlign: 'right' }}>Pedidos</th>
+                    <th style={{ textAlign: 'right' }}>Productos</th>
+                    <th style={{ textAlign: 'right' }}>Gasto Total</th>
+                    <th>Última Compra</th>
+                    <th style={{ textAlign: 'right' }}>WhatsApp</th>
+                    <th style={{ width: 28 }} aria-label="Detalle" />
                   </tr>
-                ) : (
-                  clientesFiltrados.map(c => {
-                    const telDig = soloDigitos(c.telefono);
-                    const waUrl =
-                      telDig.length >= 10
-                        ? `https://wa.me/52${telDig.slice(-10)}?text=${encodeURIComponent(
-                            `¡Hola ${c.nombre.split(' ')[0]}! Te saludamos de Dulcerías Candy. Tenemos novedades y promociones especiales para ti.`
-                          )}`
-                        : null;
+                </thead>
+                <tbody>
+                  {clientesFiltrados.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} style={{ textAlign: 'center', padding: 40, color: 'var(--erp-text-muted)' }}>
+                        No hay clientes que coincidan con los filtros seleccionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    clientesFiltrados.map(c => {
+                      const telDig = soloDigitos(c.telefono);
+                      const waUrl =
+                        telDig.length >= 10
+                          ? `https://wa.me/52${telDig.slice(-10)}?text=${encodeURIComponent(
+                              `¡Hola ${c.nombre.split(' ')[0]}! Te saludamos de Dulcerías Candy. Tenemos novedades y promociones especiales para ti.`
+                            )}`
+                          : null;
 
-                    return (
-                      <tr
-                        key={c.id_cliente}
-                        className="met-clickable-row"
-                        onClick={() => {
-                          setCerrandoInspector(false);
-                          setInspector({ tipo: 'cliente', item: c });
-                        }}
-                      >
-                        <td>
-                          <b style={{ display: 'block', fontSize: 13 }}>{c.nombre}</b>
-                          <small style={{ color: 'var(--tenue)', fontSize: 11 }}>{c.sucursal}</small>
-                        </td>
-                        <td>
-                          <span
-                            className={`erp-badge ${
-                              c.esVip
-                                ? 'erp-badge--marca'
-                                : c.esDormido
-                                ? 'erp-badge--naranja'
-                                : c.pedidos > 0
-                                ? 'erp-badge--verde'
-                                : 'erp-badge--uva'
-                            }`}
-                          >
-                            {c.segmentoLabel}
-                          </span>
-                        </td>
-                        <td>
-                          <span style={{ display: 'block', fontSize: 12.5 }}>{c.correo}</span>
-                          <small style={{ color: 'var(--texto-2)', fontFamily: 'monospace', fontSize: 11 }}>
-                            {c.telefono || 'Sin teléfono'}
-                          </small>
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 700 }}>{c.pedidos}</td>
-                        <td style={{ textAlign: 'right' }}>
-                          <span className={`erp-badge ${c.piezas >= 10 ? 'erp-badge--verde' : 'erp-badge--uva'}`}>
-                            {c.piezas} pzas
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 800, color: 'var(--texto)' }}>
-                          {dineroMX(c.gasto)}
-                        </td>
-                        <td style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                          {c.ultima_compra ? tiempoRelativo(c.ultima_compra) : 'Sin compras'}
-                        </td>
-                        <td style={{ textAlign: 'right' }} onClick={e => e.stopPropagation()}>
-                          {c.acepta_promos_wa && waUrl ? (
-                            <a
-                              href={waUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="erp-btn erp-btn--secundario"
-                              style={{ padding: '4px 10px', fontSize: 11.5, color: '#007A3B', borderColor: '#BFEAD2', background: '#EEFBF4' }}
+                      return (
+                        <tr
+                          key={c.id_cliente}
+                          className="met-clickable-row"
+                          onClick={() => {
+                            setCerrandoInspector(false);
+                            setInspector({ tipo: 'cliente', item: c });
+                          }}
+                        >
+                          <td>
+                            <b style={{ display: 'block', fontSize: 13, color: 'var(--erp-text)' }}>{c.nombre}</b>
+                            <small style={{ color: 'var(--erp-text-muted)', fontSize: 11 }}>{c.sucursal}</small>
+                          </td>
+                          <td>
+                            <span
+                              className={`met-chip ${
+                                c.esVip
+                                  ? 'met-chip--magenta'
+                                  : c.esDormido
+                                  ? 'met-chip--ambar'
+                                  : c.pedidos > 0
+                                  ? 'met-chip--verde'
+                                  : 'met-chip--neutro'
+                              }`}
                             >
-                              <span>Escribir</span>
-                              <ErpIcon name="external" size={12} />
-                            </a>
-                          ) : (
-                            <span className={`erp-badge ${c.acepta_promos_wa ? 'erp-badge--verde' : 'erp-badge--uva'}`}>
-                              {c.acepta_promos_wa ? 'Sin tel.' : 'No promos'}
+                              {c.segmentoLabel}
                             </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                          </td>
+                          <td>
+                            <span style={{ display: 'block', fontSize: 12.5 }}>{c.correo}</span>
+                            <small className="met-num" style={{ color: 'var(--erp-text-muted)', fontFamily: 'monospace', fontSize: 11 }}>
+                              {c.telefono || 'Sin teléfono'}
+                            </small>
+                          </td>
+                          <td className="met-num" style={{ textAlign: 'right', fontWeight: 700 }}>{c.pedidos}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <span className={`met-chip ${c.piezas >= 10 ? 'met-chip--verde' : 'met-chip--neutro'}`}>
+                              {pluralizar(c.piezas, 'pza', 'pzas')}
+                            </span>
+                          </td>
+                          <td className="met-num" style={{ textAlign: 'right', fontWeight: 800, color: 'var(--erp-text)' }}>
+                            {dineroMX(c.gasto)}
+                          </td>
+                          <td style={{ fontSize: 12, color: 'var(--erp-text-muted)' }}>
+                            {c.ultima_compra ? tiempoRelativo(c.ultima_compra) : 'Sin compras'}
+                          </td>
+                          <td style={{ textAlign: 'right' }} onClick={e => e.stopPropagation()}>
+                            {c.acepta_promos_wa && waUrl ? (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="met-btn-pill met-btn-pill--sm"
+                                style={{ padding: '4px 11px', fontSize: 11.5, color: 'var(--erp-success-text)', borderColor: 'var(--erp-success-border)', background: 'var(--erp-success-bg)' }}
+                              >
+                                <span>Escribir</span>
+                                <ErpIcon name="external" size={12} />
+                              </a>
+                            ) : (
+                              <span className={`met-chip ${c.acepta_promos_wa ? 'met-chip--verde' : 'met-chip--neutro'}`}>
+                                {c.acepta_promos_wa ? 'Sin tel.' : 'No promos'}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right', color: 'var(--erp-text-muted)' }}>
+                            <ErpIcon name="chevron-right" size={14} className="met-chev" />
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
 
-      {/* ══════════ PESTAÑA 3: OPERACIÓN Y EQUIPO (ERP) ══════════ */}
+      {/* ══════════ PESTAÑA 3: OPERACIÓN Y EQUIPO ══════════ */}
       {tab === 'erp' && (
-        <div className="erp-anim-2" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <div className="erp-kpi-grid" style={{ marginBottom: 0 }}>
-            <div className="erp-kpi" style={{ '--c': '#3C1053' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Movimientos en SIGE</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#3C1053' }}>
-                  <ErpIcon name="shield" size={18} />
+        <div key={`tab-erp-${presetPeriodo}-${temporadaId}`} className="met-view-swap" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="met-kpi-grid">
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Movimientos en SIGE Candy</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="shield" size={17} />
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-                <div className="erp-kpi__valor">{analiticaErp.totalMovimientos}</div>
+                <div className="met-kpi-card__val">{analiticaErp.totalMovimientos}</div>
                 {variaciones.movimientos && (
-                  <span className={`met-delta ${variaciones.movimientos.sube ? 'met-delta--up' : 'met-delta--down'}`}>
+                  <span className={`met-chip ${variaciones.movimientos.sube ? 'met-chip--verde' : 'met-chip--danger'}`}>
                     {variaciones.movimientos.texto}
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                {analiticaErp.colaboradoresConActividad} colaborador(es) con actividad
+              <span className="met-kpi-card__foot met-num">
+                {pluralizar(analiticaErp.colaboradoresConActividad, 'colaborador', 'colaboradores')} con actividad
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#008A43' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Tasa de Entrega</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#008A43' }}>
-                  <ErpIcon name="check" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Tasa de Entrega</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="check" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">{analiticaErp.tasaEntrega}%</div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                {analiticaErp.entregados} de {analiticaErp.pedidosPeriodo} pedidos completados
+              <div className="met-kpi-card__val">{analiticaErp.tasaEntrega}%</div>
+              <span className="met-kpi-card__foot met-num">
+                {analiticaErp.entregados} de {pluralizar(analiticaErp.pedidosPeriodo, 'pedido completado', 'pedidos completados')}
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#EC008C' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Corte Operativo 4:30 PM</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#EC008C' }}>
-                  <ErpIcon name="clock" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Corte Operativo 4:30 PM</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="clock" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">{analiticaErp.mismoDia}</div>
-              <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
+              <div className="met-kpi-card__val">{analiticaErp.mismoDia}</div>
+              <span className="met-kpi-card__foot met-num">
                 Mismo día · {analiticaErp.siguienteDia} turno siguiente
               </span>
             </div>
 
-            <div className="erp-kpi" style={{ '--c': '#C8320A' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 700 }}>Alertas de Acceso</span>
-                <span className="erp-kpi__ico" style={{ '--c': '#C8320A' }}>
-                  <ErpIcon name="lock" size={18} />
+            <div className="met-kpi-card">
+              <div className="met-kpi-card__top">
+                <span className="met-kpi-card__label">Alertas de Acceso</span>
+                <span className="met-kpi-card__ico">
+                  <ErpIcon name="lock" size={17} />
                 </span>
               </div>
-              <div className="erp-kpi__valor">{analiticaErp.intentosFallidos}</div>
-              <span style={{ fontSize: 12, color: analiticaErp.intentosFallidos > 0 ? '#C8320A' : 'var(--texto-2)', fontWeight: analiticaErp.intentosFallidos > 0 ? 700 : 400 }}>
-                {analiticaErp.intentosFallidos > 0 ? 'Intentos fallidos bloqueados' : 'Sin incidentes de seguridad'}
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                <div className="met-kpi-card__val">{analiticaErp.intentosFallidos}</div>
+                <span className={`met-chip ${analiticaErp.intentosFallidos > 0 ? 'met-chip--danger' : 'met-chip--verde'}`}>
+                  {analiticaErp.intentosFallidos > 0 ? 'Revisar' : 'Sin incidentes'}
+                </span>
+              </div>
+              <span className="met-kpi-card__foot" style={{ color: analiticaErp.intentosFallidos > 0 ? 'var(--erp-danger-text)' : 'var(--erp-text-muted)' }}>
+                {analiticaErp.intentosFallidos > 0 ? 'Intentos fallidos bloqueados' : 'Accesos verificados sin anomalías'}
               </span>
             </div>
           </div>
 
-          <div className="erp-tabla-wrap">
-            <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--linea)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="erp-card" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '15px 20px', borderBottom: '1px solid var(--erp-divider)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               <div>
-                <b style={{ fontSize: 14.5, color: 'var(--texto)' }}>Rendimiento y Actividad por Colaborador</b>
-                <p style={{ fontSize: 12, color: 'var(--texto-2)', margin: '2px 0 0' }}>
+                <b style={{ fontSize: 14.5, color: 'var(--erp-text)' }}>Rendimiento y Actividad por Colaborador</b>
+                <p style={{ fontSize: 12, color: 'var(--erp-text-muted)', margin: '2px 0 0' }}>
                   Resumen de sesiones y acciones registradas en SIGE Candy durante el periodo seleccionado.
                 </p>
               </div>
-              <Link href="/auditoria" className="link" style={{ fontSize: 12, fontWeight: 700 }}>
-                Ver detalle en Bitácora →
+              <Link href="/auditoria" className="met-btn-pill met-btn-pill--sm" style={{ color: 'var(--erp-magenta)' }}>
+                <span>Ver detalle en Bitácora</span>
+                <ErpIcon name="chevron-right" size={14} className="met-chev" />
               </Link>
             </div>
 
-            <table className="erp-tabla">
-              <thead>
-                <tr>
-                  <th>Colaborador</th>
-                  <th>Rol</th>
-                  <th style={{ textAlign: 'right' }}>Inicios Sesión</th>
-                  <th style={{ textAlign: 'right' }}>Días Activos</th>
-                  <th style={{ textAlign: 'right' }}>Gestión Catálogo</th>
-                  <th style={{ textAlign: 'right' }}>Operación / Almacén</th>
-                  <th style={{ textAlign: 'right' }}>Total Acciones</th>
-                  <th>Última Actividad</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analiticaErp.equipoLista.length === 0 ? (
+            <div className="erp-tabla-wrap" style={{ border: 'none', borderRadius: 0 }}>
+              <table className="erp-tabla">
+                <thead>
                   <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', padding: 36, color: 'var(--tenue)' }}>
-                      No hay actividad registrada en este periodo.
-                    </td>
+                    <th>Colaborador</th>
+                    <th>Rol</th>
+                    <th style={{ textAlign: 'right' }}>Inicios Sesión</th>
+                    <th style={{ textAlign: 'right' }}>Días Activos</th>
+                    <th style={{ textAlign: 'right' }}>Gestión Catálogo</th>
+                    <th style={{ textAlign: 'right' }}>Operación / Almacén</th>
+                    <th style={{ textAlign: 'right' }}>Total Acciones</th>
+                    <th>Última Actividad</th>
                   </tr>
-                ) : (
-                  analiticaErp.equipoLista.map(c => (
-                    <tr key={c.clave}>
-                      <td>
-                        <b style={{ display: 'block', fontSize: 13 }}>{c.nombre}</b>
-                        <small style={{ color: 'var(--tenue)', fontSize: 11 }}>{c.correo || 'Cuenta operativa'}</small>
-                      </td>
-                      <td>
-                        <span className={`erp-badge ${c.activo ? 'erp-badge--uva' : 'erp-badge--naranja'}`}>
-                          {c.rolEtiqueta}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{c.inicios}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 600 }}>{c.diasActivosCount}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 600, color: 'var(--marca)' }}>{c.cambiosCatalogo}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 600, color: '#007A3B' }}>{c.cambiosOperacion}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <b style={{ fontSize: 14, color: 'var(--texto)' }}>{c.totalAcciones}</b>
-                      </td>
-                      <td style={{ fontSize: 12, color: 'var(--texto-2)' }}>
-                        {tiempoRelativo(c.ultimaActividad)}
+                </thead>
+                <tbody>
+                  {analiticaErp.equipoLista.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} style={{ textAlign: 'center', padding: 36, color: 'var(--erp-text-muted)' }}>
+                        No hay actividad registrada en este periodo.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    analiticaErp.equipoLista.map(c => (
+                      <tr key={c.clave}>
+                        <td>
+                          <b style={{ display: 'block', fontSize: 13, color: 'var(--erp-text)' }}>{c.nombre}</b>
+                          <small style={{ color: 'var(--erp-text-muted)', fontSize: 11 }}>{c.correo || 'Cuenta operativa'}</small>
+                        </td>
+                        <td>
+                          <span className={`met-chip ${c.activo ? 'met-chip--neutro' : 'met-chip--ambar'}`}>
+                            {c.rolEtiqueta}
+                          </span>
+                        </td>
+                        <td className="met-num" style={{ textAlign: 'right', fontWeight: 700 }}>{c.inicios}</td>
+                        <td className="met-num" style={{ textAlign: 'right', fontWeight: 600 }}>{c.diasActivosCount}</td>
+                        <td className="met-num" style={{ textAlign: 'right', fontWeight: 600, color: 'var(--erp-magenta)' }}>{c.cambiosCatalogo}</td>
+                        <td className="met-num" style={{ textAlign: 'right', fontWeight: 600, color: 'var(--erp-success-text)' }}>{c.cambiosOperacion}</td>
+                        <td className="met-num" style={{ textAlign: 'right' }}>
+                          <b style={{ fontSize: 14, color: 'var(--erp-text)' }}>{c.totalAcciones}</b>
+                        </td>
+                        <td style={{ fontSize: 12, color: 'var(--erp-text-muted)' }}>
+                          {tiempoRelativo(c.ultimaActividad)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div className="met-split">
             <div className="erp-card" style={{ margin: 0 }}>
               <div className="erp-card__header">
                 <div className="erp-card__title">
-                  <ErpIcon name="folder" size={17} style={{ color: 'var(--uva)' }} />
+                  <ErpIcon name="folder" size={16} style={{ color: 'var(--erp-uva)' }} />
                   <span>Carga de Trabajo por Módulo</span>
                 </div>
               </div>
 
               {analiticaErp.modulosLista.length === 0 ? (
-                <p style={{ fontSize: 12.5, color: 'var(--tenue)', textAlign: 'center', padding: '18px 0', margin: 0 }}>
+                <p style={{ fontSize: 12.5, color: 'var(--erp-text-muted)', textAlign: 'center', padding: '18px 0', margin: 0 }}>
                   Sin registros en este rango.
                 </p>
               ) : (
-                <div style={{ display: 'grid', gap: 11 }}>
+                <div style={{ display: 'grid', gap: 12 }}>
                   {analiticaErp.modulosLista.map(m => {
-                    const pct = Math.round((m.total / analiticaErp.maxModulo) * 100);
+                    const proporcion = Math.max(0.05, Math.min(1, m.total / analiticaErp.maxModulo));
                     return (
                       <div key={m.modulo}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
-                          <b style={{ color: 'var(--texto)' }}>{m.modulo}</b>
-                          <span style={{ color: 'var(--texto-2)', fontWeight: 700 }}>{m.total} mov.</span>
+                        <div className="met-num" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 5 }}>
+                          <b style={{ color: 'var(--erp-text)', fontWeight: 600 }}>{m.modulo}</b>
+                          <span style={{ color: 'var(--erp-text-muted)', fontWeight: 600 }}>{m.total} mov.</span>
                         </div>
-                        <div className="met-bar-track" style={{ height: 9 }}>
+                        <div className="met-bar-track" style={{ height: 8 }}>
                           <div
                             className="met-bar-fill"
                             style={{
-                              width: `${Math.max(5, pct)}%`,
+                              '--bar-scale': proporcion,
                               background: 'linear-gradient(90deg, #3C1053 0%, #EC008C 100%)'
                             }}
                           />
@@ -3159,17 +3617,19 @@ export default function MetricasPage() {
                 </div>
               )}
 
-              <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--linea)', display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--texto-2)' }}>
+              <div className="met-num" style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--erp-divider)', display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--erp-text-muted)' }}>
                 <span>Avance de publicación del catálogo:</span>
-                <b>{analiticaErp.pubCat} publicados · {analiticaErp.borrCat} borradores</b>
+                <b style={{ color: 'var(--erp-text)' }}>
+                  {pluralizar(analiticaErp.pubCat, 'publicado', 'publicados')} · {pluralizar(analiticaErp.borrCat, 'borrador', 'borradores')}
+                </b>
               </div>
             </div>
 
             <div className="erp-card" style={{ margin: 0 }}>
               <div className="erp-card__header">
                 <div className="erp-card__title">
-                  <ErpIcon name="clock" size={17} style={{ color: 'var(--uva)' }} />
-                  <span>Horarios Pico de Uso del ERP (08:00 – 20:00)</span>
+                  <ErpIcon name="clock" size={16} style={{ color: 'var(--erp-uva)' }} />
+                  <span>Actividad del Equipo por Horario (08:00 – 20:00)</span>
                 </div>
               </div>
 
@@ -3178,31 +3638,37 @@ export default function MetricasPage() {
                 style={{ gridTemplateColumns: `repeat(${analiticaErp.horasLista.length}, minmax(0, 1fr))` }}
               >
                 {analiticaErp.horasLista.map(h => {
-                  const pct = h.total > 0 ? Math.max(12, Math.round((h.total / analiticaErp.maxHora) * 100)) : 5;
+                  const escalaY = h.total > 0 ? Math.max(0.14, h.total / analiticaErp.maxHora) : 0;
                   return (
-                    <div key={h.hora} className="met-hour-col" title={`${h.etiqueta}: ${h.total} movimientos`}>
-                      <small style={{ fontSize: 10, fontWeight: 700, color: h.total > 0 ? 'var(--uva)' : 'transparent', marginBottom: 3 }}>
+                    <div key={h.hora} className="met-hour-col" title={`${h.etiqueta}: ${pluralizar(h.total, 'movimiento', 'movimientos')}`}>
+                      <small className="met-num" style={{ fontSize: 10, fontWeight: 700, color: h.total > 0 ? 'var(--erp-uva)' : 'transparent', marginBottom: 4 }}>
                         {h.total}
                       </small>
-                      <div
-                        className={`met-hour-bar ${h.total === 0 ? 'vacio' : h.hora === 16 ? 'pico' : ''}`}
-                        style={{ height: `${pct}%` }}
-                      />
+                      {h.total > 0 ? (
+                        <div className="met-hour-track">
+                          <div
+                            className={`met-hour-bar ${h.hora === 16 ? 'met-hour-bar--pico' : ''}`}
+                            style={{ '--bar-y': escalaY }}
+                          />
+                        </div>
+                      ) : (
+                        <div className="met-hour-bar--vacio" />
+                      )}
                     </div>
                   );
                 })}
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(13, minmax(0, 1fr))', gap: 5, marginTop: 6, textAlign: 'center' }}>
+              <div className="met-num" style={{ display: 'grid', gridTemplateColumns: 'repeat(13, minmax(0, 1fr))', gap: 5, marginTop: 7, textAlign: 'center' }}>
                 {analiticaErp.horasLista.map(h => (
-                  <span key={h.hora} style={{ fontSize: 10, color: h.hora === 16 ? 'var(--marca)' : 'var(--tenue)', fontWeight: h.hora === 16 ? 800 : 600 }}>
+                  <span key={h.hora} style={{ fontSize: 10, color: h.hora === 16 ? 'var(--erp-magenta)' : 'var(--erp-text-muted)', fontWeight: h.hora === 16 ? 800 : 500 }}>
                     {h.etiqueta}
                   </span>
                 ))}
               </div>
 
-              <p style={{ fontSize: 11.5, color: 'var(--texto-2)', marginTop: 12, marginBottom: 0 }}>
-                La hora <b>16h</b> está resaltada en rosa como referencia del corte operativo de las <b>4:30 PM</b>.
+              <p style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 12, marginBottom: 0 }}>
+                La hora <b style={{ color: 'var(--erp-text-2)' }}>16h</b> está resaltada en magenta como referencia del corte operativo de las <b style={{ color: 'var(--erp-text-2)' }}>4:30 PM</b>.
               </p>
             </div>
           </div>
@@ -3508,7 +3974,7 @@ export default function MetricasPage() {
                     <div><b>Categoría:</b> {inspector.item.categoria}</div>
                     <div><b>Marca:</b> {inspector.item.marca}</div>
                     <div><b>Precio actual:</b> {dineroMX(inspector.item.precio)}</div>
-                    <div><b>Stock Web actual:</b> {inspector.item.stock ?? 'No vinculado'}</div>
+                    <div><b>Existencia actual:</b> {inspector.item.stock ?? 'Sin vincular'}</div>
                     <div><b>Tasa de conversión:</b> {inspector.item.convPct}%</div>
                     <div><b>Clics cotizar WhatsApp:</b> {inspector.item.clicsWa}</div>
                     <div>

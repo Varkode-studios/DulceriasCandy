@@ -54,6 +54,36 @@ const ROLES_ERP_PERMITIDOS = [
 ];
 
 /**
+ * Bandera modular para mostrar u ocultar las tarjetas de acceso rápido por rol de prueba.
+ * Al establecerla en `false`, la columna izquierda muestra automáticamente 3 pilares operativos
+ * ejecutivos para conservar una composición visual balanceada en producción.
+ */
+// TODO: desactivar al pasar a producción
+const MOSTRAR_ACCESOS_PRUEBA_ROLES = true;
+
+/**
+ * Pilares operativos mostrados en la columna de identidad cuando `MOSTRAR_ACCESOS_PRUEBA_ROLES`
+ * está desactivada en producción.
+ */
+const PILARES_SISTEMA = [
+  {
+    icono: 'box',
+    titulo: 'Control de inventario PEPS',
+    desc: 'Lotes con trazabilidad de caducidad, alertas tempranas y sincronización directa con la tienda web.'
+  },
+  {
+    icono: 'qrcode',
+    titulo: 'Logística Click & Collect',
+    desc: 'Surtido operativo en Sucursal 2 Norte con corte 4:30 PM y validación por folio/QR en sucursales.'
+  },
+  {
+    icono: 'shield',
+    titulo: 'Seguridad RBAC y auditoría',
+    desc: 'Control estricto por perfil interno y bitácora completa de accesos, precios, catálogo y saldos.'
+  }
+];
+
+/**
  * Perfiles de demostración rápida para pruebas operativas de cada rol RBAC en el Nodo Central 2 Norte.
  */
 const CUENTAS_ROLES = [
@@ -64,6 +94,7 @@ const CUENTAS_ROLES = [
     icono: 'shield',
     desc: 'Control total de catálogo, inventario PEPS, surtido, entregas QR, CRM y áreas.',
     codigo: 'ADMIN',
+    varianteTag: 'admin',
     modo: 'demo'
   },
   {
@@ -73,6 +104,7 @@ const CUENTAS_ROLES = [
     icono: 'box',
     desc: 'Recepción de lotes con caducidad PEPS y surtido de pedidos con corte 4:30 PM.',
     codigo: 'ALMACÉN',
+    varianteTag: 'almacen',
     modo: 'demo'
   },
   {
@@ -82,6 +114,7 @@ const CUENTAS_ROLES = [
     icono: 'qrcode',
     desc: 'Recepción de paquetes en sucursal y validación de código QR de entrega.',
     codigo: 'SUCURSAL',
+    varianteTag: 'sucursal',
     modo: 'demo'
   },
   {
@@ -91,9 +124,61 @@ const CUENTAS_ROLES = [
     icono: 'users',
     desc: 'Cotizaciones mayoristas por WhatsApp y atención de garantías.',
     codigo: 'CRM',
+    varianteTag: 'crm',
     modo: 'demo'
   }
 ];
+
+/**
+ * Bloque modular y desmontable de accesos rápidos por rol para entorno de pruebas.
+ * Se controla centralmente mediante `MOSTRAR_ACCESOS_PRUEBA_ROLES`.
+ *
+ * @param {object} props
+ * @param {boolean} props.cargando - Deshabilita interacciones mientras se autentica un perfil.
+ * @param {string|null} props.rolActivo - Clave del rol actualmente seleccionado en proceso de ingreso.
+ * @param {(perfil: object) => void} props.onSeleccionar - Callback que ejecuta `entrarConPerfil`.
+ * @returns {JSX.Element} Lista compacta de tarjetas ejecutivas de acceso rápido por rol.
+ */
+function BloqueAccesosPruebaRoles({ cargando, rolActivo, onSeleccionar }) {
+  return (
+    <section aria-label="Accesos rápidos de prueba por rol">
+      <p className="erp-login-roles__eyebrow">
+        Entorno de pruebas · Acceso rápido por rol
+      </p>
+      <div className="erp-login-roles__list">
+        {CUENTAS_ROLES.map(c => {
+          const esActivo = rolActivo === c.rol;
+          return (
+            <button
+              key={c.rol}
+              type="button"
+              disabled={cargando}
+              onClick={() => onSeleccionar(c)}
+              aria-pressed={esActivo}
+              className={`erp-login-role${esActivo ? ' erp-login-role--activo' : ''}`}
+            >
+              <span className="erp-login-role__ico" aria-hidden="true">
+                <ErpIcon name={c.icono} size={16} />
+              </span>
+              <span className="erp-login-role__body">
+                <span className="erp-login-role__head">
+                  <span className="erp-login-role__name">{c.nombre}</span>
+                  <span className={`erp-login-role__tag erp-login-role__tag--${c.varianteTag}`}>
+                    {c.codigo}
+                  </span>
+                </span>
+                <span className="erp-login-role__desc">{c.desc}</span>
+              </span>
+              <span className="erp-login-role__chev" aria-hidden="true">
+                <ErpIcon name="chevron-right" size={15} />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 /* ─────────── COMPONENTE PRINCIPAL DE AUTENTICACIÓN SIGE CANDY ─────────── */
 
@@ -128,6 +213,7 @@ export default function LoginErpPage() {
 
   const [error, setError] = useState('');
   const [cargando, setCargando] = useState(false);
+  const [rolActivoDemo, setRolActivoDemo] = useState(null);
 
   /* ─────────── INTERCEPCIÓN DE ENLACES DE CORREO (PKCE Y HASH) ─────────── */
 
@@ -491,6 +577,9 @@ export default function LoginErpPage() {
    */
   async function entrarConPerfil(perfil) {
     setCargando(true);
+    if (perfil?.modo === 'demo') {
+      setRolActivoDemo(perfil.rol || null);
+    }
     localStorage.setItem('candy_erp_sesion', JSON.stringify(perfil));
 
     try {
@@ -501,435 +590,438 @@ export default function LoginErpPage() {
   }
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--fondo)', display: 'grid', placeItems: 'center', padding: 24 }}>
-      <div
-        className="erp-anim-1"
-        style={{
-          width: 'min(1020px, 100%)',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
-          background: '#fff',
-          borderRadius: 16,
-          overflow: 'hidden',
-          border: '1px solid var(--linea)',
-          boxShadow: '0 20px 50px rgba(38, 35, 43, 0.12)'
-        }}
-      >
-        {/* PANEL IZQUIERDO: IDENTIDAD CORPORATIVA Y ROLES RBAC */}
-        <div
-          style={{
-            background: 'linear-gradient(165deg, var(--uva) 0%, #230832 100%)',
-            color: '#fff',
-            padding: '40px 34px',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between'
-          }}
-        >
+    <div className="erp-login-page">
+      <div className="erp-login-shell">
+        {/* PANEL IZQUIERDO: IDENTIDAD EJECUTIVA Y BLOQUE DESMONTABLE DE ROLES */}
+        <aside className="erp-login-brand">
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
+            <div className="erp-login-brand__top">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src="/img/LOGO CANDY.png"
                 alt="Dulcerías Candy"
-                style={{ height: 42 }}
+                className="erp-login-brand__logo"
                 onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
               />
-              <span className="erp-sidebar__tag">SIGE Candy</span>
+              <span className="erp-login-brand__sep" aria-hidden="true" />
+              <div className="erp-login-brand__id">
+                <span className="erp-login-brand__name">SIGE Candy</span>
+                <span className="erp-login-brand__erp">ERP</span>
+              </div>
             </div>
 
-            <h2 style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em', marginBottom: 6 }}>
-              Sistema Integral de Gestión Empresarial (SIGE Candy)
+            <h2 className="erp-login-brand__title">
+              Sistema Integral de Gestión Empresarial
             </h2>
-            <p style={{ fontSize: 13, color: 'rgba(237, 231, 242, 0.72)', lineHeight: 1.55, marginBottom: 24 }}>
-              Plataforma centralizada para control de inventario PEPS, sincronización comercial en tiempo real y logística Click & Collect.
+            <p className="erp-login-brand__sub">
+              Plataforma centralizada para control de inventario PEPS, sincronización comercial en tiempo real y logística Click &amp; Collect.
             </p>
 
-            <p style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--amarillo)', marginBottom: 10 }}>
-              Perfiles Operativos Autorizados (Acceso Directo)
-            </p>
-
-            <div style={{ display: 'grid', gap: 9 }}>
-              {CUENTAS_ROLES.map(c => (
-                <button
-                  key={c.rol}
-                  type="button"
-                  disabled={cargando}
-                  onClick={() => entrarConPerfil(c)}
-                  className="erp-rol-btn"
-                >
-                  <div
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: 8,
-                      background: 'rgba(236, 0, 140, 0.2)',
-                      border: '1px solid rgba(236, 0, 140, 0.45)',
-                      color: '#fff',
-                      display: 'grid',
-                      placeItems: 'center',
-                      marginTop: 2
-                    }}
-                  >
-                    <ErpIcon name={c.icono} size={17} />
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <b style={{ fontSize: 13 }}>{c.nombre}</b>
-                      <span style={{ fontSize: 10.5, color: 'var(--amarillo)', fontFamily: 'monospace' }}>{c.codigo}</span>
+            {MOSTRAR_ACCESOS_PRUEBA_ROLES ? (
+              <BloqueAccesosPruebaRoles
+                cargando={cargando}
+                rolActivo={rolActivoDemo}
+                onSeleccionar={entrarConPerfil}
+              />
+            ) : (
+              <div className="erp-login-pillars">
+                {PILARES_SISTEMA.map(pilar => (
+                  <div key={pilar.titulo} className="erp-login-pillar">
+                    <span className="erp-login-pillar__ico" aria-hidden="true">
+                      <ErpIcon name={pilar.icono} size={16} />
+                    </span>
+                    <div>
+                      <b>{pilar.titulo}</b>
+                      <p>{pilar.desc}</p>
                     </div>
-                    <p style={{ fontSize: 11.5, color: 'rgba(237, 231, 242, 0.68)', marginTop: 3, lineHeight: 1.35 }}>
-                      {c.desc}
-                    </p>
                   </div>
-                </button>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div style={{ marginTop: 24, paddingTop: 14, borderTop: '1px solid rgba(255,255,255,0.1)', display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'rgba(255,255,255,0.55)' }}>
-            <span>Nodo Central: Sucursal 2 Norte, Puebla</span>
-            <span>Conexión TLS Encriptada</span>
-          </div>
-        </div>
+          <footer className="erp-login-brand__foot">
+            <span className="erp-login-brand__meta">
+              <ErpIcon name="map-pin" size={14} />
+              <span>Nodo Central: Sucursal 2 Norte, Puebla</span>
+            </span>
+            <span className="erp-login-brand__meta">
+              <span className="erp-login-tls-dot" aria-hidden="true" />
+              <ErpIcon name="shield" size={14} />
+              <span>Conexión TLS Encriptada</span>
+            </span>
+          </footer>
+        </aside>
 
-        {/* PANEL DERECHO: FORMULARIOS */}
-        <div style={{ padding: '42px 38px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-          {vista === 'login' && (
-            <div key="login-form" className="erp-anim-1">
-              <div style={{ marginBottom: 24 }}>
-                <span className="erp-badge erp-badge--uva" style={{ marginBottom: 10 }}>
+        {/* PANEL DERECHO: FORMULARIOS CORPORATIVOS */}
+        <main className="erp-login-panel">
+          <div className="erp-login-panel__main">
+            {vista === 'login' && (
+              <div key="login-form" className="erp-login-view">
+                <span className="erp-login-eyebrow">
                   <ErpIcon name="lock" size={13} />
                   <span>Acceso Institucional</span>
                 </span>
-                <h1 style={{ fontSize: 24, fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--texto)' }}>
-                  Iniciar sesión
-                </h1>
-                <p style={{ fontSize: 13.5, color: 'var(--texto-2)', marginTop: 4 }}>
+                <h1 className="erp-login-h1">Iniciar sesión</h1>
+                <p className="erp-login-lead">
                   Ingresa tus credenciales de colaborador para acceder a SIGE Candy.
                 </p>
+
+                {error && (
+                  <div className="erp-login-alert" role="alert">
+                    <ErpIcon name="alert" size={16} />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <form onSubmit={iniciarConFormulario} className="erp-login-form">
+                  <div>
+                    <label htmlFor="erp-correo" className="erp-login-label">
+                      Correo electrónico corporativo
+                    </label>
+                    <div className="erp-login-field">
+                      <span className="erp-login-field__ico" aria-hidden="true">
+                        <ErpIcon name="mail" size={16} />
+                      </span>
+                      <input
+                        id="erp-correo"
+                        type="email"
+                        required
+                        autoComplete="username"
+                        className="erp-login-field__input"
+                        placeholder="nombre@dulceriascandy.com"
+                        value={correo}
+                        onChange={e => setCorreo(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="erp-login-label-row">
+                      <label htmlFor="erp-password" className="erp-login-label">
+                        Contraseña
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError('');
+                          setCorreoRecuperacion(correo);
+                          setVista('recuperar');
+                        }}
+                        className="erp-login-forgot"
+                      >
+                        ¿Olvidaste tu contraseña?
+                      </button>
+                    </div>
+
+                    <div className="erp-login-field">
+                      <span className="erp-login-field__ico" aria-hidden="true">
+                        <ErpIcon name="lock" size={16} />
+                      </span>
+                      <input
+                        id="erp-password"
+                        type={verPass ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        className="erp-login-field__input erp-login-field__input--pass"
+                        placeholder="••••••••"
+                        value={password}
+                        onChange={e => setPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setVerPass(!verPass)}
+                        aria-label={verPass ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        aria-pressed={verPass}
+                        className="erp-login-eye"
+                      >
+                        <ErpIcon name={verPass ? 'eye-off' : 'eye'} size={16} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <button type="submit" disabled={cargando} className="erp-login-submit">
+                    {cargando ? (
+                      <>
+                        <span className="erp-login-spinner" aria-hidden="true" />
+                        <span>Validando credenciales...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Acceder a SIGE Candy</span>
+                        <span className="erp-login-submit__ico" aria-hidden="true">
+                          <ErpIcon name="arrow-right" size={16} />
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </form>
               </div>
+            )}
 
-              {error && (
-                <div style={{ background: '#FDECE8', border: '1px solid #F7C5B8', color: '#C8320A', padding: '10px 12px', borderRadius: 8, fontSize: 12.5, fontWeight: 600, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <ErpIcon name="alert" size={16} />
-                  <span>{error}</span>
-                </div>
-              )}
+            {vista === 'recuperar' && (
+              <div key="recuperar-form" className="erp-login-view">
+                <span className="erp-login-eyebrow erp-login-eyebrow--ambar">
+                  <ErpIcon name="lock" size={13} />
+                  <span>Restablecimiento de Credenciales</span>
+                </span>
+                <h1 className="erp-login-h1">¿Olvidaste tu contraseña?</h1>
+                <p className="erp-login-lead">
+                  Ingresa tu correo registrado en SIGE Candy para enviarte el enlace seguro de restablecimiento. Abre el enlace en este mismo navegador.
+                </p>
 
-              <form onSubmit={iniciarConFormulario} style={{ display: 'grid', gap: 16 }}>
-                <div>
-                  <label className="erp-label">Correo electrónico corporativo</label>
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type="email"
-                      required
-                      className="erp-input"
-                      style={{ paddingLeft: 36 }}
-                      placeholder="nombre@dulceriascandy.com"
-                      value={correo}
-                      onChange={e => setCorreo(e.target.value)}
-                    />
-                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
-                      <ErpIcon name="mail" size={16} />
-                    </span>
+                {error && (
+                  <div className="erp-login-alert" role="alert">
+                    <ErpIcon name="alert" size={16} />
+                    <span>{error}</span>
                   </div>
-                </div>
+                )}
 
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <label className="erp-label" style={{ margin: 0 }}>Contraseña</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError('');
-                        setCorreoRecuperacion(correo);
-                        setVista('recuperar');
-                      }}
-                      className="link"
-                      style={{ fontSize: 12 }}
-                    >
-                      ¿Olvidaste tu contraseña?
-                    </button>
+                <form onSubmit={enviarRecuperacionPassword} className="erp-login-form">
+                  <div>
+                    <label htmlFor="erp-correo-rec" className="erp-login-label">
+                      Correo electrónico registrado *
+                    </label>
+                    <div className="erp-login-field">
+                      <span className="erp-login-field__ico" aria-hidden="true">
+                        <ErpIcon name="mail" size={16} />
+                      </span>
+                      <input
+                        id="erp-correo-rec"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        className="erp-login-field__input"
+                        placeholder="colaborador@dulceriascandy.com"
+                        value={correoRecuperacion}
+                        onChange={e => setCorreoRecuperacion(e.target.value)}
+                      />
+                    </div>
                   </div>
 
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type={verPass ? 'text' : 'password'}
-                      required
-                      className="erp-input"
-                      style={{ paddingLeft: 36, paddingRight: 38 }}
-                      placeholder="••••••••"
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
-                    />
-                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
-                      <ErpIcon name="lock" size={16} />
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setVerPass(!verPass)}
-                      aria-label="Mostrar u ocultar contraseña"
-                      style={{
-                        position: 'absolute',
-                        right: 10,
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        border: 'none',
-                        background: 'none',
-                        cursor: 'pointer',
-                        color: 'var(--texto-2)'
-                      }}
-                    >
-                      <ErpIcon name={verPass ? 'eye-off' : 'eye'} size={16} />
-                    </button>
-                  </div>
-                </div>
+                  <button type="submit" disabled={cargando} className="erp-login-submit">
+                    {cargando ? (
+                      <>
+                        <span className="erp-login-spinner" aria-hidden="true" />
+                        <span>Enviando enlace...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ErpIcon name="mail" size={16} />
+                        <span>Enviar enlace de recuperación</span>
+                      </>
+                    )}
+                  </button>
 
-                <button type="submit" disabled={cargando} className="erp-btn erp-btn--primario" style={{ width: '100%', padding: '11px 18px', marginTop: 4 }}>
-                  <span>{cargando ? 'Validando credenciales...' : 'Acceder a SIGE Candy'}</span>
-                  <ErpIcon name="arrow-right" size={16} />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setVista('login');
+                    }}
+                    className="erp-login-btn-sec"
+                  >
+                    <ErpIcon name="chevron-left" size={15} />
+                    <span>Volver al inicio de sesión</span>
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {vista === 'recuperar_exito' && (
+              <div key="recuperar-ok" className="erp-login-view erp-login-status">
+                <div className="erp-login-status__ico erp-login-status__ico--ok" aria-hidden="true">
+                  <ErpIcon name="check" size={24} />
+                </div>
+                <h2>Correo enviado</h2>
+                <p>
+                  Si <b>{correoRecuperacion}</b> está registrado, recibirás un correo de <b>Dulcerías Candy</b> con el enlace para crear una nueva contraseña.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setVista('login')}
+                  className="erp-login-submit"
+                >
+                  <span>Regresar al inicio de sesión</span>
                 </button>
-              </form>
-            </div>
-          )}
+              </div>
+            )}
 
-          {vista === 'recuperar' && (
-            <div key="recuperar-form" className="erp-anim-1">
-              <span className="erp-badge erp-badge--amarillo" style={{ marginBottom: 10 }}>
-                <ErpIcon name="lock" size={13} />
-                <span>Restablecimiento de Credenciales</span>
-              </span>
-              <h1 style={{ fontSize: 22, fontWeight: 700, color: 'var(--texto)', marginBottom: 6 }}>
-                ¿Olvidaste tu contraseña?
-              </h1>
-              <p style={{ fontSize: 13, color: 'var(--texto-2)', marginBottom: 20, lineHeight: 1.55 }}>
-                Ingresa tu correo registrado en SIGE Candy para enviarte el enlace seguro de restablecimiento. Abre el enlace en este mismo navegador.
-              </p>
-
-              {error && (
-                <div style={{ background: '#FDECE8', border: '1px solid #F7C5B8', color: '#C8320A', padding: '10px 12px', borderRadius: 8, fontSize: 12.5, fontWeight: 600, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <ErpIcon name="alert" size={16} />
-                  <span>{error}</span>
+            {vista === 'validando_enlace' && (
+              <div key="validando-link" className="erp-login-view erp-login-status">
+                <div className="erp-login-status__ico erp-login-status__ico--uva" aria-hidden="true">
+                  <ErpIcon name="lock" size={22} />
                 </div>
-              )}
+                <h2>Validando enlace seguro...</h2>
+                <p>Verificando tu correo con los servidores de SIGE Candy.</p>
+              </div>
+            )}
 
-              <form onSubmit={enviarRecuperacionPassword} style={{ display: 'grid', gap: 15 }}>
-                <div>
-                  <label className="erp-label">Correo electrónico registrado *</label>
-                  <input
-                    type="email"
-                    required
-                    className="erp-input"
-                    placeholder="colaborador@dulceriascandy.com"
-                    value={correoRecuperacion}
-                    onChange={e => setCorreoRecuperacion(e.target.value)}
-                  />
+            {vista === 'nueva_password' && (
+              <div key="nueva-password-form" className="erp-login-view">
+                <span className="erp-login-eyebrow erp-login-eyebrow--verde">
+                  <ErpIcon name="shield" size={13} />
+                  <span>{esActivacionCuenta ? 'Correo verificado · Activación' : 'Enlace verificado'}</span>
+                </span>
+                <h1 className="erp-login-h1">
+                  {esActivacionCuenta ? 'Activa tu cuenta en SIGE Candy' : 'Crear nueva contraseña'}
+                </h1>
+                <p className="erp-login-lead">
+                  {esActivacionCuenta
+                    ? 'Tu correo ya fue confirmado. Define tu contraseña personal para empezar a usar SIGE Candy (mínimo 6 caracteres).'
+                    : 'Ingresa y confirma tu nueva contraseña de acceso a SIGE Candy (mínimo 6 caracteres).'}
+                </p>
+
+                {error && (
+                  <div className="erp-login-alert" role="alert">
+                    <ErpIcon name="alert" size={16} />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <form onSubmit={guardarNuevaPassword} className="erp-login-form">
+                  <div>
+                    <label htmlFor="erp-nueva-pass" className="erp-login-label">
+                      Nueva contraseña *
+                    </label>
+                    <div className="erp-login-field">
+                      <span className="erp-login-field__ico" aria-hidden="true">
+                        <ErpIcon name="lock" size={16} />
+                      </span>
+                      <input
+                        id="erp-nueva-pass"
+                        type={verNuevaPass ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        className="erp-login-field__input erp-login-field__input--pass"
+                        placeholder="Mínimo 6 caracteres"
+                        value={nuevaPassword}
+                        onChange={e => setNuevaPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setVerNuevaPass(!verNuevaPass)}
+                        aria-label={verNuevaPass ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        aria-pressed={verNuevaPass}
+                        className="erp-login-eye"
+                      >
+                        <ErpIcon name={verNuevaPass ? 'eye-off' : 'eye'} size={16} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="erp-confirm-pass" className="erp-login-label">
+                      Confirmar contraseña *
+                    </label>
+                    <div className="erp-login-field">
+                      <span className="erp-login-field__ico" aria-hidden="true">
+                        <ErpIcon name="lock" size={16} />
+                      </span>
+                      <input
+                        id="erp-confirm-pass"
+                        type={verNuevaPass ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        className="erp-login-field__input"
+                        placeholder="Repite tu contraseña"
+                        value={confirmarPassword}
+                        onChange={e => setConfirmarPassword(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <button type="submit" disabled={cargando} className="erp-login-submit">
+                    {cargando ? (
+                      <>
+                        <span className="erp-login-spinner" aria-hidden="true" />
+                        <span>Guardando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ErpIcon name="check" size={16} />
+                        <span>
+                          {esActivacionCuenta
+                            ? 'Activar cuenta y guardar contraseña'
+                            : 'Guardar nueva contraseña'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {vista === 'password_actualizada' && (
+              <div key="pass-ok" className="erp-login-view erp-login-status">
+                <div className="erp-login-status__ico erp-login-status__ico--ok" aria-hidden="true">
+                  <ErpIcon name="check" size={24} />
                 </div>
-
-                <button type="submit" disabled={cargando} className="erp-btn erp-btn--primario" style={{ width: '100%' }}>
-                  <ErpIcon name="mail" size={16} />
-                  <span>{cargando ? 'Enviando enlace...' : 'Enviar enlace de recuperación'}</span>
+                <h2>{esActivacionCuenta ? '¡Cuenta activada!' : '¡Contraseña actualizada!'}</h2>
+                <p>
+                  {esActivacionCuenta
+                    ? 'Tu correo quedó validado y tu contraseña está lista. Ya puedes iniciar sesión en SIGE Candy.'
+                    : 'Tu contraseña se guardó correctamente. Ya puedes ingresar a SIGE Candy con tus nuevas credenciales.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setEsActivacionCuenta(false);
+                    setVista('login');
+                  }}
+                  className="erp-login-submit"
+                >
+                  <span>Iniciar sesión ahora</span>
+                  <span className="erp-login-submit__ico" aria-hidden="true">
+                    <ErpIcon name="arrow-right" size={16} />
+                  </span>
                 </button>
+              </div>
+            )}
 
+            {vista === 'correo_confirmado' && (
+              <div key="email-ok" className="erp-login-view erp-login-status">
+                <div className="erp-login-status__ico erp-login-status__ico--ok" aria-hidden="true">
+                  <ErpIcon name="mail" size={24} />
+                </div>
+                <h2>¡Nuevo correo confirmado!</h2>
+                <p>
+                  Tu dirección de correo electrónico ha sido validada y actualizada en SIGE Candy. Inicia sesión usando tu nuevo correo.
+                </p>
                 <button
                   type="button"
                   onClick={() => {
                     setError('');
                     setVista('login');
                   }}
-                  className="erp-btn erp-btn--secundario"
-                  style={{ width: '100%' }}
+                  className="erp-login-submit"
                 >
-                  <ErpIcon name="arrow-left" size={15} />
-                  <span>Volver al inicio de sesión</span>
-                </button>
-              </form>
-            </div>
-          )}
-
-          {vista === 'recuperar_exito' && (
-            <div key="recuperar-ok" className="erp-anim-1" style={{ textAlign: 'center', padding: '12px 0' }}>
-              <div style={{ width: 52, height: 52, borderRadius: 12, background: '#E8F7EF', color: '#007A3B', display: 'grid', placeItems: 'center', margin: '0 auto 14px', border: '1px solid #BFEAD2' }}>
-                <ErpIcon name="check" size={24} />
-              </div>
-              <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>Correo enviado</h2>
-              <p style={{ fontSize: 13, color: 'var(--texto-2)', lineHeight: 1.6, marginBottom: 20 }}>
-                Si <b>{correoRecuperacion}</b> está registrado, recibirás un correo de <b>Dulcerías Candy</b> con el enlace para crear una nueva contraseña.
-              </p>
-              <button
-                type="button"
-                onClick={() => setVista('login')}
-                className="erp-btn erp-btn--primario"
-                style={{ width: '100%' }}
-              >
-                Regresar al inicio de sesión
-              </button>
-            </div>
-          )}
-
-          {vista === 'validando_enlace' && (
-            <div key="validando-link" className="erp-anim-1" style={{ textAlign: 'center', padding: '24px 0' }}>
-              <div style={{ width: 48, height: 48, borderRadius: 12, background: 'rgba(59, 13, 84, 0.1)', color: 'var(--uva)', display: 'grid', placeItems: 'center', margin: '0 auto 14px' }}>
-                <ErpIcon name="lock" size={22} />
-              </div>
-              <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>Validando enlace seguro...</h2>
-              <p style={{ fontSize: 13, color: 'var(--texto-2)' }}>
-                Verificando tu correo con los servidores de SIGE Candy.
-              </p>
-            </div>
-          )}
-
-          {vista === 'nueva_password' && (
-            <div key="nueva-password-form" className="erp-anim-1">
-              <span className="erp-badge erp-badge--verde" style={{ marginBottom: 10 }}>
-                <ErpIcon name="shield" size={13} />
-                <span>{esActivacionCuenta ? 'Correo verificado · Activación' : 'Enlace verificado'}</span>
-              </span>
-              <h1 style={{ fontSize: 22, fontWeight: 700, color: 'var(--texto)', marginBottom: 6 }}>
-                {esActivacionCuenta ? 'Activa tu cuenta en SIGE Candy' : 'Crear nueva contraseña'}
-              </h1>
-              <p style={{ fontSize: 13, color: 'var(--texto-2)', marginBottom: 20, lineHeight: 1.55 }}>
-                {esActivacionCuenta
-                  ? 'Tu correo ya fue confirmado. Define tu contraseña personal para empezar a usar SIGE Candy (mínimo 6 caracteres).'
-                  : 'Ingresa y confirma tu nueva contraseña de acceso a SIGE Candy (mínimo 6 caracteres).'}
-              </p>
-
-              {error && (
-                <div style={{ background: '#FDECE8', border: '1px solid #F7C5B8', color: '#C8320A', padding: '10px 12px', borderRadius: 8, fontSize: 12.5, fontWeight: 600, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <ErpIcon name="alert" size={16} />
-                  <span>{error}</span>
-                </div>
-              )}
-
-              <form onSubmit={guardarNuevaPassword} style={{ display: 'grid', gap: 15 }}>
-                <div>
-                  <label className="erp-label">Nueva contraseña *</label>
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type={verNuevaPass ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      className="erp-input"
-                      style={{ paddingLeft: 36, paddingRight: 38 }}
-                      placeholder="Mínimo 6 caracteres"
-                      value={nuevaPassword}
-                      onChange={e => setNuevaPassword(e.target.value)}
-                    />
-                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
-                      <ErpIcon name="lock" size={16} />
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setVerNuevaPass(!verNuevaPass)}
-                      aria-label="Mostrar u ocultar contraseña"
-                      style={{
-                        position: 'absolute',
-                        right: 10,
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        border: 'none',
-                        background: 'none',
-                        cursor: 'pointer',
-                        color: 'var(--texto-2)'
-                      }}
-                    >
-                      <ErpIcon name={verNuevaPass ? 'eye-off' : 'eye'} size={16} />
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="erp-label">Confirmar contraseña *</label>
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type={verNuevaPass ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      className="erp-input"
-                      style={{ paddingLeft: 36 }}
-                      placeholder="Repite tu contraseña"
-                      value={confirmarPassword}
-                      onChange={e => setConfirmarPassword(e.target.value)}
-                    />
-                    <span style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--tenue)' }}>
-                      <ErpIcon name="lock" size={16} />
-                    </span>
-                  </div>
-                </div>
-
-                <button type="submit" disabled={cargando} className="erp-btn erp-btn--primario" style={{ width: '100%' }}>
-                  <ErpIcon name="check" size={16} />
-                  <span>
-                    {cargando
-                      ? 'Guardando...'
-                      : esActivacionCuenta
-                      ? 'Activar cuenta y guardar contraseña'
-                      : 'Guardar nueva contraseña'}
+                  <span>Ir a iniciar sesión</span>
+                  <span className="erp-login-submit__ico" aria-hidden="true">
+                    <ErpIcon name="arrow-right" size={16} />
                   </span>
                 </button>
-              </form>
-            </div>
-          )}
-
-          {vista === 'password_actualizada' && (
-            <div key="pass-ok" className="erp-anim-1" style={{ textAlign: 'center', padding: '12px 0' }}>
-              <div style={{ width: 52, height: 52, borderRadius: 12, background: '#E8F7EF', color: '#007A3B', display: 'grid', placeItems: 'center', margin: '0 auto 14px', border: '1px solid #BFEAD2' }}>
-                <ErpIcon name="check" size={24} />
               </div>
-              <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>
-                {esActivacionCuenta ? '¡Cuenta activada!' : '¡Contraseña actualizada!'}
-              </h2>
-              <p style={{ fontSize: 13, color: 'var(--texto-2)', lineHeight: 1.6, marginBottom: 20 }}>
-                {esActivacionCuenta
-                  ? 'Tu correo quedó validado y tu contraseña está lista. Ya puedes iniciar sesión en SIGE Candy.'
-                  : 'Tu contraseña se guardó correctamente. Ya puedes ingresar a SIGE Candy con tus nuevas credenciales.'}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setError('');
-                  setEsActivacionCuenta(false);
-                  setVista('login');
-                }}
-                className="erp-btn erp-btn--primario"
-                style={{ width: '100%' }}
-              >
-                Iniciar sesión ahora
-              </button>
-            </div>
-          )}
+            )}
+          </div>
 
-          {vista === 'correo_confirmado' && (
-            <div key="email-ok" className="erp-anim-1" style={{ textAlign: 'center', padding: '12px 0' }}>
-              <div style={{ width: 52, height: 52, borderRadius: 12, background: '#E8F7EF', color: '#007A3B', display: 'grid', placeItems: 'center', margin: '0 auto 14px', border: '1px solid #BFEAD2' }}>
-                <ErpIcon name="mail" size={24} />
-              </div>
-              <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>¡Nuevo correo confirmado!</h2>
-              <p style={{ fontSize: 13, color: 'var(--texto-2)', lineHeight: 1.6, marginBottom: 20 }}>
-                Tu dirección de correo electrónico ha sido validada y actualizada en SIGE Candy. Inicia sesión usando tu nuevo correo.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setError('');
-                  setVista('login');
-                }}
-                className="erp-btn erp-btn--primario"
-                style={{ width: '100%' }}
-              >
-                Ir a iniciar sesión
-              </button>
-            </div>
-          )}
-
-          <div style={{ marginTop: 28, paddingTop: 16, borderTop: '1px solid var(--linea)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5 }}>
-            <a href="/" className="link" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <ErpIcon name="arrow-left" size={14} />
+          <footer className="erp-login-panel__foot">
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+            <a href="/" className="erp-login-back">
+              <span className="erp-login-back__ico" aria-hidden="true">
+                <ErpIcon name="chevron-left" size={15} />
+              </span>
               <span>Ir a la tienda pública</span>
             </a>
-            <span style={{ color: 'var(--tenue)', fontSize: 12 }}>Soporte Sistemas · Ext. 204</span>
-          </div>
-        </div>
+            <span className="erp-login-support">
+              <ErpIcon name="headphones" size={14} />
+              <span>Soporte Sistemas · Ext. 204</span>
+            </span>
+          </footer>
+        </main>
       </div>
     </div>
   );

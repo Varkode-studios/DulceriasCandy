@@ -13,7 +13,7 @@
  * Renderiza un ícono SVG por nombre simbólico; si el nombre no coincide, devuelve un círculo neutro.
  *
  * @param {object} props - Propiedades de renderizado del ícono.
- * @param {'dashboard'|'tag'|'box'|'clipboard'|'qrcode'|'users'|'truck'|'folder'|'building'|'shield'|'plus'|'store'|'logout'|'clock'|'alert'|'check'|'search'|'trash'|'lock'|'mail'|'eye'|'eye-off'|'arrow-right'|'arrow-left'|'refresh'|'external'|'chart'|'megaphone'|'briefcase'|'chevron-down'|'star'|'wallet'|'download'|string} props.name - Clave del ícono a dibujar.
+ * @param {'dashboard'|'tag'|'box'|'clipboard'|'qrcode'|'users'|'truck'|'folder'|'building'|'shield'|'plus'|'store'|'logout'|'clock'|'alert'|'check'|'search'|'trash'|'lock'|'mail'|'eye'|'eye-off'|'arrow-right'|'arrow-left'|'refresh'|'external'|'chart'|'megaphone'|'briefcase'|'chevron-down'|'chevron-right'|'chevron-left'|'map-pin'|'headphones'|'star'|'wallet'|'download'|string} props.name - Clave del ícono a dibujar.
  * @param {number} [props.size=18] - Ancho y alto en píxeles del SVG.
  * @param {string} [props.className=''] - Clases CSS opcionales aplicadas al elemento `<svg>`.
  * @param {object} [props.style={}] - Estilos en línea adicionales (se mezclan sobre `fill: 'none'` y `flexShrink: 0`).
@@ -282,6 +282,33 @@ export default function ErpIcon({ name, size = 18, className = '', style = {} })
       return (
         <svg {...props}>
           <path d="m6 9 6 6 6-6" />
+        </svg>
+      );
+    case 'chevron-right':
+      return (
+        <svg {...props}>
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      );
+    case 'chevron-left':
+      return (
+        <svg {...props}>
+          <path d="m15 18-6-6 6-6" />
+        </svg>
+      );
+    case 'map-pin':
+      return (
+        <svg {...props}>
+          <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+          <circle cx="12" cy="10" r="3" />
+        </svg>
+      );
+    case 'headphones':
+      return (
+        <svg {...props}>
+          <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+          <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z" />
+          <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
         </svg>
       );
     case 'star':
