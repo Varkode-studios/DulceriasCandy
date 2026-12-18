@@ -2893,15 +2893,27 @@ svg{width:1em;height:1em;fill:currentColor}
   transform: translateY(0) scale(0.975);
 }
 
-/* Layout General del ERP (Tokens corporativos --erp-*) */
+/* Layout General del ERP (Tokens corporativos --erp-*, sidebar colapsable) */
 .erp-shell {
-  display: grid;
-  grid-template-columns: 264px 1fr;
+  --erp-sidebar-w: 256px;
+  display: flex;
+  align-items: stretch;
   min-height: 100vh;
   background: var(--erp-bg, #F6F5F9);
   color: var(--erp-text, var(--texto));
   font-family: var(--texto-fam);
   scroll-behavior: smooth;
+}
+
+.erp-shell--colapsado {
+  --erp-sidebar-w: 74px;
+}
+
+.erp-content-wrap {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* Scrollbar sutil aislado al Back-Office SIGE Candy (sin flechas ni borde blanco) */
@@ -2942,8 +2954,10 @@ svg{width:1em;height:1em;fill:currentColor}
   background: transparent;
 }
 
-/* Sidebar Corporativo SaaS SIGE Candy */
+/* Sidebar Corporativo SaaS SIGE Candy (expandible / colapsable solo íconos) */
 .erp-sidebar {
+  flex: 0 0 var(--erp-sidebar-w);
+  width: var(--erp-sidebar-w);
   background: #1B0726;
   background-image:
     radial-gradient(240px 180px at 18% 0%, rgba(236, 0, 140, 0.14), transparent 72%),
@@ -2955,29 +2969,128 @@ svg{width:1em;height:1em;fill:currentColor}
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow: hidden;
+  overflow: visible;
+  z-index: 70;
   border-right: 1px solid rgba(255, 255, 255, 0.08);
+  transition:
+    width 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    flex-basis 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+/* Botón circular flotante sobre la línea divisoria entre sidebar y Topbar */
+.erp-sidebar__toggle {
+  position: absolute;
+  top: 17px;
+  right: -13px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 1px solid #E2D9EE;
+  color: var(--erp-uva, #3C1053);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 75;
+  padding: 0;
+  box-shadow: 0 4px 12px rgba(27, 7, 38, 0.18), 0 1px 3px rgba(27, 7, 38, 0.08);
+  transition:
+    background-color 180ms var(--erp-ease),
+    border-color 180ms var(--erp-ease),
+    color 180ms var(--erp-ease),
+    transform 180ms var(--erp-ease),
+    box-shadow 180ms var(--erp-ease);
+}
+
+.erp-sidebar__toggle:hover {
+  background: #FFF4FA;
+  border-color: rgba(236, 0, 140, 0.45);
+  color: var(--erp-magenta, #EC008C);
+  box-shadow: 0 6px 16px rgba(236, 0, 140, 0.22);
+}
+
+.erp-sidebar__toggle:active {
+  transform: scale(0.92);
+}
+
+.erp-sidebar__toggle:focus-visible {
+  outline: 2px solid var(--erp-magenta, #EC008C);
+  outline-offset: 2px;
+}
+
+.erp-sidebar__toggle-chev {
+  transition: transform 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.erp-sidebar__toggle-chev.rotado {
+  transform: rotate(180deg);
 }
 
 .erp-sidebar__brand {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 16px 16px 15px;
+  height: 60px;
+  min-height: 60px;
+  padding: 0 19px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
-.erp-sidebar__logo-wrap {
-  width: 42px;
-  height: 42px;
-  border-radius: 11px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+.erp-sidebar__brand--link {
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 180ms var(--erp-ease);
+}
+
+.erp-sidebar__brand--link:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.erp-sidebar__brand--link:focus-visible {
+  outline: 2px solid var(--erp-magenta, #EC008C);
+  outline-offset: -2px;
+}
+
+.erp-sidebar__brand-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: #FFFFFF;
   display: grid;
   place-items: center;
-  padding: 4px;
   flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(10, 2, 16, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.16);
+  transition: transform 200ms var(--erp-ease), box-shadow 200ms var(--erp-ease);
+}
+
+.erp-sidebar__brand--link:hover .erp-sidebar__brand-circle {
+  transform: scale(1.05);
+  box-shadow: 0 6px 16px rgba(236, 0, 140, 0.28), 0 0 0 2px rgba(236, 0, 140, 0.32);
+}
+
+.erp-sidebar__brand-ico {
+  transition: transform 200ms var(--erp-ease), opacity 200ms ease;
+}
+
+/* Textos del sidebar anti-reflow: permanecen montados y se desvanecen sin salto ni captura de hover */
+.erp-sidebar__label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+  opacity: 1;
+  transition: opacity 180ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.erp-shell--colapsado .erp-sidebar__label {
+  opacity: 0;
+  max-width: 0;
+  flex: 0 0 0;
+  pointer-events: none;
 }
 
 .erp-sidebar__brand img {
@@ -2992,7 +3105,9 @@ svg{width:1em;height:1em;fill:currentColor}
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 3px;
+  gap: 2px;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .erp-sidebar__brand-row {
@@ -3002,9 +3117,9 @@ svg{width:1em;height:1em;fill:currentColor}
 }
 
 .erp-sidebar__brand-title {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   color: #FFFFFF;
   line-height: 1.15;
 }
@@ -3069,13 +3184,18 @@ svg{width:1em;height:1em;fill:currentColor}
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8.5px 12px 8.5px 14px;
+  gap: 11px;
+  height: 38px;
+  min-height: 38px;
+  flex-shrink: 0;
+  padding: 0 18px;
   border-radius: 10px;
   font-size: 13px;
   font-weight: 500;
   color: rgba(237, 231, 242, 0.76);
   text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
   transition: background-color 180ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)),
     color 180ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)),
     border-color 180ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)),
@@ -3120,8 +3240,14 @@ svg{width:1em;height:1em;fill:currentColor}
 }
 
 .erp-nav__link--activo {
-  background: linear-gradient(90deg, rgba(236, 0, 140, 0.22) 0%, rgba(255, 255, 255, 0.05) 100%);
-  border-color: rgba(236, 0, 140, 0.28);
+  background: linear-gradient(
+    90deg,
+    rgba(236, 0, 140, 0.24) 0%,
+    rgba(236, 0, 140, 0.09) 48%,
+    rgba(236, 0, 140, 0) 100%
+  );
+  border-color: transparent;
+  box-shadow: none;
   color: #FFFFFF;
   font-weight: 600;
 }
@@ -3132,8 +3258,14 @@ svg{width:1em;height:1em;fill:currentColor}
 }
 
 .erp-nav__link--activo:hover {
-  background: linear-gradient(90deg, rgba(236, 0, 140, 0.27) 0%, rgba(255, 255, 255, 0.07) 100%);
-  border-color: rgba(236, 0, 140, 0.36);
+  background: linear-gradient(
+    90deg,
+    rgba(236, 0, 140, 0.30) 0%,
+    rgba(236, 0, 140, 0.12) 52%,
+    rgba(236, 0, 140, 0) 100%
+  );
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .erp-nav__link--activo::before {
@@ -3146,6 +3278,61 @@ svg{width:1em;height:1em;fill:currentColor}
   border-radius: 999px;
   background: var(--erp-magenta, #EC008C);
   box-shadow: 0 0 8px rgba(236, 0, 140, 0.55);
+}
+
+/* Modo colapsado: los íconos conservan el mismo eje X exacto sin salto horizontal */
+.erp-shell--colapsado .erp-nav__link:hover > svg {
+  transform: scale(1.06);
+}
+
+.erp-shell--colapsado .erp-nav__link--activo::before {
+  left: 2px;
+  top: 9px;
+  bottom: 9px;
+}
+
+/* Tooltip oscuro corporativo portaleado en document.body para modo colapsado */
+@keyframes erpTooltipIn {
+  from {
+    opacity: 0;
+    transform: translate(-4px, -50%);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%);
+  }
+}
+
+.erp-sidebar-tooltip {
+  position: fixed;
+  transform: translate(0, -50%);
+  z-index: 980;
+  pointer-events: none;
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: #1B0726;
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 24px -6px rgba(17, 4, 24, 0.42);
+  font-family: var(--texto-fam);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  animation: erpTooltipIn 150ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+.erp-sidebar-tooltip::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  background: #1B0726;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  transform: translateY(-50%) rotate(45deg);
 }
 
 .erp-nav__code {
@@ -3165,7 +3352,7 @@ svg{width:1em;height:1em;fill:currentColor}
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid #EAE5F1;
   box-shadow: 0 2px 10px -4px rgba(36, 11, 48, 0.06);
-  padding: 0 28px;
+  padding: 0 28px 0 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3180,6 +3367,14 @@ svg{width:1em;height:1em;fill:currentColor}
   max-width: 1400px;
   width: 100%;
   margin: 0 auto;
+  transition: padding 240ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.erp-main--welcome {
+  padding: 0;
+  max-width: none;
+  margin: 0;
+  overflow: hidden;
 }
 
 /* Encabezado de Página Corporativo */
@@ -6728,6 +6923,365 @@ textarea.erp-input {
 
 .erp-audit-row--critica {
   background: linear-gradient(90deg, rgba(236, 0, 140, 0.045) 0%, rgba(255, 255, 255, 0) 45%);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   VISTA UNIVERSAL DE INICIO / BIENVENIDA (/inicio) (--erp-*)
+   ═══════════════════════════════════════════════════════════ */
+
+@keyframes erpWelcomeIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes erpWelcomeArtIn {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 0.23;
+    transform: translateX(0);
+  }
+}
+
+.erp-welcome {
+  position: relative;
+  width: 100%;
+  height: calc(100vh - 60px);
+  height: calc(100dvh - 60px);
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* Resplandor ambiental ultra sutil en tonos ciruela/magenta */
+.erp-welcome::before {
+  content: '';
+  position: absolute;
+  left: -80px;
+  top: 46%;
+  width: 560px;
+  height: 560px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(
+    circle,
+    rgba(236, 0, 140, 0.045) 0%,
+    rgba(60, 16, 83, 0.03) 40%,
+    rgba(246, 245, 249, 0) 72%
+  );
+}
+
+/* Contenedor central unido al 100% del lienzo: texto + abejitaCandy.png centrados como una sola composición */
+.erp-welcome__middle {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(40px, 5.5vw, 96px);
+  padding: 0 36px;
+}
+
+/* Sello editorial limpio (sin máscara/difuminado, transparencia uniforme, z-index: 0 detrás del texto) */
+.erp-welcome__art {
+  position: relative;
+  z-index: 0;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  opacity: 0.23;
+  pointer-events: none;
+  user-select: none;
+  animation: erpWelcomeArtIn 560ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.erp-welcome__art-img {
+  height: clamp(500px, 84vh, 760px);
+  max-height: calc(100% - 24px);
+  width: auto;
+  max-width: none;
+  object-fit: contain;
+  display: block;
+}
+
+.erp-welcome__stagger-1 {
+  animation: erpWelcomeIn 360ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both;
+}
+
+.erp-welcome__stagger-2 {
+  animation: erpWelcomeIn 400ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+.erp-welcome__stagger-3 {
+  animation: erpWelcomeIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+.erp-welcome__stagger-4 {
+  animation: erpWelcomeIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 200ms both;
+}
+
+.erp-welcome__stagger-5 {
+  animation: erpWelcomeIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 260ms both;
+}
+
+/* Píldora ligera superior de estado (fija en esquina superior izquierda, z-index: 2) */
+.erp-welcome__top {
+  position: absolute;
+  top: 20px;
+  left: 28px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+}
+
+.erp-welcome__status-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 15px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid #EAE4F2;
+  box-shadow: 0 6px 18px -12px rgba(36, 11, 48, 0.14);
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.erp-welcome__status-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--erp-uva, #3C1053);
+  white-space: nowrap;
+}
+
+.erp-welcome__status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--erp-magenta, #EC008C);
+  flex-shrink: 0;
+  animation: erpMagentaPulse 2s infinite;
+}
+
+.erp-welcome__status-div {
+  width: 1px;
+  height: 13px;
+  background: #E4DCEE;
+  flex-shrink: 0;
+}
+
+.erp-welcome__status-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--erp-text-2, #5A4F6B);
+  white-space: nowrap;
+}
+
+.erp-welcome__status-role svg {
+  color: var(--erp-uva, #3C1053);
+}
+
+/* Bloque central editorial (z-index: 1 siempre sobre la ilustración) */
+.erp-welcome__hero {
+  position: relative;
+  z-index: 1;
+  flex: 0 1 560px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 12px;
+}
+
+.erp-welcome__greeting {
+  margin: 0;
+  font-family: var(--texto-fam);
+  font-size: clamp(1.1rem, 1.55vw, 1.32rem);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--erp-text-2, #4E4260);
+  line-height: 1.35;
+}
+
+.erp-welcome__greeting span {
+  color: var(--erp-magenta, #EC008C);
+  font-weight: 800;
+}
+
+.erp-welcome__headline {
+  margin: 2px 0 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  font-family: var(--texto-fam);
+  font-size: clamp(3.6rem, 6.6vw, 5.5rem);
+  font-weight: 900;
+  letter-spacing: -0.045em;
+  line-height: 0.94;
+}
+
+@keyframes erpBrandShimmer {
+  0% {
+    background-position: 100% 0, 0 0;
+  }
+  100% {
+    background-position: 0% 0, 0 0;
+  }
+}
+
+.erp-welcome__headline-sige {
+  color: #1E102B;
+  background-image:
+    linear-gradient(110deg, transparent 42%, rgba(255, 255, 255, 0.50) 50%, transparent 58%),
+    linear-gradient(135deg, #1E102B 0%, #1E102B 100%);
+  background-size: 300% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: erpBrandShimmer 3.4s linear infinite;
+}
+
+.erp-welcome__headline-candy {
+  color: var(--erp-magenta, #EC008C);
+  background-image:
+    linear-gradient(110deg, transparent 42%, rgba(255, 255, 255, 0.55) 50%, transparent 58%),
+    linear-gradient(135deg, #3C1053 0%, #7B1E7A 52%, #EC008C 100%);
+  background-size: 300% 100%, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 100% 0, 0 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  padding-bottom: 4px;
+  animation: erpBrandShimmer 3.4s linear 0.18s infinite;
+}
+
+.erp-welcome__sub {
+  margin: 4px 0 0;
+  font-family: var(--texto-fam);
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--erp-text-muted, #766A86);
+  max-width: 520px;
+}
+
+/* Reloj digital en vivo fijo en esquina inferior izquierda (z-index: 2) */
+.erp-welcome__clock {
+  position: absolute;
+  bottom: 22px;
+  left: 28px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.erp-welcome__time-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.erp-welcome__clock-ico {
+  display: inline-flex;
+  color: var(--erp-magenta, #EC008C);
+  flex-shrink: 0;
+}
+
+.erp-welcome__time {
+  display: inline-flex;
+  align-items: baseline;
+  font-size: 25px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.05;
+  color: var(--erp-uva, #3C1053);
+  font-variant-numeric: tabular-nums;
+}
+
+.erp-welcome__secs {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--erp-text-muted, #8C809E);
+  margin-left: 1px;
+}
+
+.erp-welcome__period {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--erp-uva, #3C1053);
+  margin-left: 6px;
+  letter-spacing: -0.01em;
+}
+
+.erp-welcome__date {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--erp-text-2, #5A4F6B);
+  line-height: 1.35;
+}
+
+@media (max-width: 1020px) {
+  .erp-welcome__middle {
+    gap: 24px;
+    padding: 0 24px;
+  }
+  .erp-welcome__art {
+    opacity: 0.16;
+  }
+  .erp-welcome__art-img {
+    height: clamp(360px, 64vh, 500px);
+  }
+}
+
+@media (max-width: 720px) {
+  .erp-welcome {
+    height: calc(100vh - 60px);
+    height: calc(100dvh - 60px);
+    padding: 0;
+  }
+  .erp-welcome__top {
+    top: 16px;
+    left: 18px;
+  }
+  .erp-welcome__clock {
+    bottom: 18px;
+    left: 18px;
+  }
+  .erp-welcome__middle {
+    justify-content: flex-start;
+    padding: 0 18px;
+  }
+  .erp-welcome__art {
+    display: none;
+  }
+  .erp-welcome__time {
+    font-size: 22px;
+  }
 }
 
 @media (max-width: 600px) {
@@ -12585,8 +13139,22 @@ textarea.erp-input {
   .erp-toast-check polyline,
   .erp-user-status-activo .erp-badge__dot,
   .erp-audit-alert-pill__dot,
-  .erp-audit-dot--pulse {
+  .erp-audit-dot--pulse,
+  .erp-welcome__stagger-1,
+  .erp-welcome__stagger-2,
+  .erp-welcome__stagger-3,
+  .erp-welcome__stagger-4,
+  .erp-welcome__stagger-5,
+  .erp-welcome__art,
+  .erp-welcome__status-dot,
+  .erp-welcome__headline-sige,
+  .erp-welcome__headline-candy,
+  .erp-sidebar-tooltip {
     animation: none !important;
+  }
+  .erp-welcome__headline-sige,
+  .erp-welcome__headline-candy {
+    background-position: 100% 0, 0 0 !important;
   }
   .erp-login-spinner {
     animation-duration: 1.6s;
@@ -12639,7 +13207,15 @@ textarea.erp-input {
   .erp-checkbox-card,
   .erp-page-btn,
   .erp-btn-audit-detail__chev,
-  .erp-audit-pill-wrap {
+  .erp-audit-pill-wrap,
+  .erp-sidebar,
+  .erp-sidebar__toggle,
+  .erp-sidebar__toggle-chev,
+  .erp-sidebar__brand-circle,
+  .erp-sidebar__brand-ico,
+  .erp-sidebar__brand--link,
+  .erp-sidebar__label,
+  .erp-main {
     transition: none !important;
   }
   .erp-spin {

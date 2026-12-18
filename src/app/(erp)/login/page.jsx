@@ -234,14 +234,16 @@ export default function LoginErpPage() {
     const errorDesc = params.get('error_description') || hashParams.get('error_description');
 
     if (errorCode || errorDesc) {
-      setError(
+      const msgEnlace =
         errorCode === 'otp_expired'
           ? 'El enlace expiró o ya fue utilizado. Solicita uno nuevo.'
-          : 'El enlace de verificación no es válido. Solicita uno nuevo.'
-      );
-      setVista('login');
+          : 'El enlace de verificación no es válido. Solicita uno nuevo.';
       window.history.replaceState({}, '', '/login');
-      return;
+      const rafErr = requestAnimationFrame(() => {
+        setError(msgEnlace);
+        setVista('login');
+      });
+      return () => cancelAnimationFrame(rafErr);
     }
 
     const esCambioCorreo =
@@ -570,7 +572,8 @@ export default function LoginErpPage() {
 
   /**
    * Guarda el perfil operativo autorizado en `localStorage.candy_erp_sesion`, registra el
-   * evento `INICIO_SESION` en `tbl_bitacora_auditoria` y redirige al Panel Ejecutivo (`/dashboard`).
+   * evento `INICIO_SESION` en `tbl_bitacora_auditoria` y redirige a la vista universal de
+   * bienvenida (`/inicio`).
    *
    * @param {object} perfil Datos validados del colaborador (id_usuario, rol, nombre, correo, sucursal_asignada, modo).
    * @returns {Promise<void>}
@@ -586,7 +589,7 @@ export default function LoginErpPage() {
       await registrarInicioSesion(supabase, perfil);
     } catch (_) {}
 
-    router.push('/dashboard');
+    router.push('/inicio');
   }
 
   return (

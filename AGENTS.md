@@ -81,6 +81,13 @@
 - **Selects e íconos en SIGE Candy:** Reutilizar siempre `<ErpSelect>` (`value`, `onChange(valorString)`, `options: [{ value, label, badge }]`) y `<ErpIcon>`. No usar `<select>` nativos salvo que ya exista una razón específica.
 - **Notificaciones en la tienda pública:** Usar `notificarTienda(...)` + `<TiendaToastHost />` (diseño blanco limpio con borde izquierdo de color, sin barra de tiempo y sin fondos morados antiguos).
 
+### Activos de Identidad Visual ERP
+- **Ícono vectorial oficial (`src/components/erp/ErpAbejitaIcon.jsx`):** Reutilizar este componente SVG en 3 variantes según la superficie:
+  - `magenta`: cabecera del sidebar dentro del círculo blanco limpio, favicon y acentos de marca sobre fondos claros o neutros.
+  - `contorno`: estados vacíos (*empty states*), fondos claros y documentos/reportes.
+  - `blanco`: superficies magenta, encabezados oscuros (`/login`) y estados de carga sobre fondo oscuro.
+- **Regla de uso:** Al crear nuevos módulos, estados vacíos o pantallas de SIGE Candy, reutilizar siempre `ErpAbejitaIcon` (nunca insertar logos PNG antiguos ni emojis). Reservar la ilustración completa `public/img/abejitaCandy.png` exclusivamente para la pantalla de bienvenida `/inicio`.
+
 ## 7. Reglas de Seguridad y Trabajo del Agente
 - **Repositorio público:** NUNCA escribir ni commitear `.env.local`, `SUPABASE_SERVICE_ROLE_KEY`, tokens PAT ni contraseñas SMTP en código o documentación.
 - **Archivos grandes:** En `catalogo-admin/page.jsx`, `TiendaCandy.jsx`, `MiCuentaPanel.jsx` y `globals.css`, hacer ediciones mínimas y quirúrgicas; evitar reescribir archivos completos innecesariamente.

@@ -4,19 +4,23 @@
  * @module src/app/(erp)/layout.jsx
  * @description Shell corporativo principal de SIGE Candy (grupo de rutas `(erp)`).
  * Envuelve todas las pantallas internas con la barra lateral RBAC, cabecera con
- * breadcrumbs, reloj de corte operativo en Puebla y host global de notificaciones.
+ * breadcrumbs, perfil del colaborador activo y host global de notificaciones.
  *
  * Cómo funciona internamente:
  * - Omite el shell en `/login` para renderizar la pantalla de autenticación a pantalla completa.
  * - Verifica la sesión activa del colaborador desde `localStorage.getItem('candy_erp_sesion')`
  *   y redirige a `/login` si no existe o está corrupta (`RN_S01`).
- * - Construye la navegación lateral en 5 secciones plegables (`Administración`,
+ * - Construye la navegación lateral con un acceso universal superior a `Inicio` (`/inicio`)
+ *   visible para todos los roles autenticados, seguido de 5 secciones plegables (`Administración`,
  *   `Marketing y publicidad`, `Ventas`, `Almacén`, `Usuarios`) más `Áreas Personalizadas`,
  *   filtrando cada módulo según el rol autenticado (`admin`, `almacen_2norte`, `cajero_sucursal`, `asesor_crm`).
  * - Sincroniza en tiempo real los módulos personalizados desde `tbl_modulos_erp` vía
  *   Supabase Realtime y permite al rol `admin` crear nuevas áreas dinámicas (`/modulo/[slug]`).
- * - Ejecuta un reloj en vivo en zona horaria `America/Mexico_City` para monitorear el
- *   corte operativo de las **16:30:00 hrs** (antes = surtido inmediato mismo día; después = turno siguiente).
+ * - Incluye barra lateral moderna colapsable (`256px` expandida / `74px` modo solo íconos con
+ *   persistencia en `localStorage['sige_erp_sidebar_colapsado']`, botón flotante en el borde
+ *   derecho por encima del Topbar, tooltips portaleados sin recorte, emblema vectorial
+ *   `<ErpAbejitaIcon variant="magenta" />` en círculo blanco limpio, transición anti-reflow y
+ *   acción `Nueva Área / Módulo` integrada en `Administración`).
  * - Registra el cierre de sesión en `tbl_bitacora_auditoria` antes de limpiar `localStorage`
  *   y ejecutar `supabase.auth.signOut()`.
  *
@@ -26,12 +30,14 @@
  * - `localStorage['candy_erp_sesion']` y evento `window` personalizado `sige-catalogo-tab`.
  */
 
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { registrarCierreSesion } from '@/lib/erp/auditoria';
 import { notificarError, notificarExito } from '@/lib/erp/notificaciones';
+import ErpAbejitaIcon from '@/components/erp/ErpAbejitaIcon';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpToastHost from '@/components/erp/ErpToastHost';
@@ -248,78 +254,12 @@ const ICONOS_DISPONIBLES = [
   { value: 'briefcase', label: 'Comercial / Ventas' }
 ];
 
-/**
- * Píldora aislada del reloj de corte operativo 16:30 hrs (Puebla) en la barra superior.
- * Por qué: aislar el intervalo de 1 segundo en un subcomponente memoizado evita re-renderizar
- * todo el shell `ErpLayout` (y sus árboles hijos) 60 veces por minuto.
- *
- * @returns {JSX.Element} Indicador de corte operativo con hora exacta en tooltip.
- */
-const TopbarCortePill = memo(function TopbarCortePill() {
-  const [estado, setEstado] = useState({ horaPuebla: '', antesDeCorte: true });
-
-  useEffect(() => {
-    const actualizarReloj = () => {
-      const ahora = new Date();
-      const formato = new Intl.DateTimeFormat('es-MX', {
-        timeZone: 'America/Mexico_City',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-      }).format(ahora);
-      setEstado({ horaPuebla: formato, antesDeCorte: formato <= '16:30:00' });
-    };
-
-    const raf = requestAnimationFrame(actualizarReloj);
-    const timer = setInterval(actualizarReloj, 1000);
-    return () => {
-      cancelAnimationFrame(raf);
-      clearInterval(timer);
-    };
-  }, []);
-
-  return (
-    <span
-      title={estado.horaPuebla ? `Hora oficial Puebla: ${estado.horaPuebla}` : undefined}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 7,
-        padding: '5px 11px',
-        borderRadius: 999,
-        fontSize: 12,
-        fontWeight: 600,
-        background: estado.antesDeCorte ? 'var(--erp-success-bg)' : 'var(--erp-amber-bg)',
-        color: estado.antesDeCorte ? 'var(--erp-success-text)' : 'var(--erp-amber-text)',
-        border: `1px solid ${estado.antesDeCorte ? 'var(--erp-success-border)' : 'var(--erp-amber-border)'}`,
-        whiteSpace: 'nowrap',
-        transition: 'background 200ms var(--erp-ease), color 200ms var(--erp-ease), border-color 200ms var(--erp-ease)'
-      }}
-    >
-      <span
-        style={{
-          width: 6,
-          height: 6,
-          borderRadius: '50%',
-          background: estado.antesDeCorte ? '#10B981' : 'var(--erp-amber-accent)',
-          flexShrink: 0
-        }}
-      />
-      <ErpIcon name="clock" size={13} />
-      <span>
-        {estado.antesDeCorte ? 'Surtido Inmediato · < 16:30' : 'Turno Siguiente · > 16:30'}
-      </span>
-    </span>
-  );
-});
-
 /* ─────────── COMPONENTE PRINCIPAL DEL SHELL SIGE CANDY ─────────── */
 
 /**
  * Layout envolvente del Back-Office SIGE Candy.
  * Gestiona la sesión del colaborador en cliente, navegación RBAC fija y dinámica,
- * reloj de corte 16:30 hrs (Puebla), creación de módulos dinámicos y cierre de sesión.
+ * creación de módulos dinámicos y cierre de sesión.
  *
  * @param {object} props Propiedades del layout de Next.js App Router.
  * @param {React.ReactNode} props.children Contenido de la página activa dentro de `(erp)`.
@@ -340,6 +280,67 @@ export default function ErpLayout({ children }) {
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
   const [tabCatalogoActivo, setTabCatalogoActivo] = useState('productos');
   const [seccionesPlegadas, setSeccionesPlegadas] = useState({});
+  const [sidebarColapsado, setSidebarColapsado] = useState(false);
+  const [tooltipSidebar, setTooltipSidebar] = useState(null);
+
+  // Hidrata la preferencia de sidebar colapsado en cliente sin provocar saltos ni warnings SSR.
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      try {
+        setSidebarColapsado(localStorage.getItem('sige_erp_sidebar_colapsado') === '1');
+      } catch {
+        setSidebarColapsado(false);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  /**
+   * Alterna el modo expandido (`256px`) y colapsado solo íconos (`74px`) del sidebar,
+   * persistiendo la preferencia en `localStorage` y limpiando tooltips activos.
+   *
+   * @returns {void}
+   */
+  const alternarSidebar = useCallback(() => {
+    setTooltipSidebar(null);
+    setSidebarColapsado(prev => {
+      const siguiente = !prev;
+      try {
+        localStorage.setItem('sige_erp_sidebar_colapsado', siguiente ? '1' : '0');
+      } catch {}
+      return siguiente;
+    });
+  }, []);
+
+  /**
+   * Posiciona y muestra el tooltip corporativo flotante al pasar el cursor o enfocar un ícono
+   * cuando el sidebar está en modo colapsado (renderizado vía portal para evitar recorte por scroll).
+   *
+   * @param {React.SyntheticEvent<HTMLElement>} e Evento `mouseenter` o `focus` del enlace/botón.
+   * @param {string} texto Etiqueta completa del módulo o acción.
+   * @returns {void}
+   */
+  const mostrarTooltipSidebar = useCallback(
+    (e, texto) => {
+      if (!sidebarColapsado || !texto) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      setTooltipSidebar({
+        texto,
+        top: rect.top + rect.height / 2,
+        left: rect.right + 12
+      });
+    },
+    [sidebarColapsado]
+  );
+
+  /**
+   * Oculta el tooltip flotante del sidebar colapsado.
+   *
+   * @returns {void}
+   */
+  const ocultarTooltipSidebar = useCallback(() => {
+    setTooltipSidebar(null);
+  }, []);
 
   const [nuevoModulo, setNuevoModulo] = useState({
     nombre_modulo: '',
@@ -603,21 +604,26 @@ export default function ErpLayout({ children }) {
     return permitidos.includes(usuario.rol) && resolverSeccionDinamica(mod.area_departamento) === 'personalizadas';
   });
 
+  const esInicioActivo = pathname === '/inicio';
   let seccionActivaNombre = '';
   let moduloActivoObj = null;
-  for (const sec of seccionesVisibles) {
-    const hit = sec.items.find(it => esModuloActivo(it));
-    if (hit) {
-      seccionActivaNombre = sec.titulo;
-      moduloActivoObj = hit;
-      break;
+  if (!esInicioActivo) {
+    for (const sec of seccionesVisibles) {
+      const hit = sec.items.find(it => esModuloActivo(it));
+      if (hit) {
+        seccionActivaNombre = sec.titulo;
+        moduloActivoObj = hit;
+        break;
+      }
     }
   }
   const moduloDinamicoExtra = dinamicosPersonalizados.find(m => `/modulo/${m.slug}` === pathname);
-  if (!moduloActivoObj && moduloDinamicoExtra) {
+  if (!esInicioActivo && !moduloActivoObj && moduloDinamicoExtra) {
     seccionActivaNombre = moduloDinamicoExtra.area_departamento || 'Áreas Personalizadas';
   }
-  const tituloActual = moduloActivoObj?.nombre || moduloDinamicoExtra?.nombre_modulo || 'Módulo Operativo';
+  const tituloActual = esInicioActivo
+    ? 'Inicio'
+    : moduloActivoObj?.nombre || moduloDinamicoExtra?.nombre_modulo || 'Módulo Operativo';
 
   /**
    * Alterna el estado plegado/expandido de una sección del menú lateral.
@@ -630,7 +636,7 @@ export default function ErpLayout({ children }) {
   }
 
   return (
-    <div className="erp-shell">
+    <div className={`erp-shell ${sidebarColapsado ? 'erp-shell--colapsado' : ''}`}>
       <style>{`
         /* Por qué: globals.css define border: 3px solid var(--fondo) en el thumb global;
            al reiniciar border: none aquí y separar Firefox vía @supports not selector(...),
@@ -640,7 +646,7 @@ export default function ErpLayout({ children }) {
           min-height: 0;
           overflow-x: hidden;
           overflow-y: auto;
-          padding: 12px 10px 16px 12px;
+          padding: 12px 10px 16px;
           -webkit-mask-image: linear-gradient(
             to bottom,
             transparent 0%,
@@ -690,15 +696,45 @@ export default function ErpLayout({ children }) {
         .erp-sidebar__scroll::-webkit-scrollbar-corner {
           background: transparent;
         }
-        /* Secciones plegables limpias (espaciado respirable sin líneas divisorias) */
-        .erp-nav__seccion {
-          margin-top: 14px;
+        /* Enlace superior universal Inicio (antes de ADMINISTRACIÓN) */
+        .erp-nav__home-wrap {
+          margin-bottom: 10px;
+          padding-bottom: 10px;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         }
-        .erp-nav__seccion:first-child {
+        /* Secciones plegables con slot de altura fija (24px) para cero salto vertical al expandir */
+        .erp-nav__seccion {
+          margin-top: 12px;
+        }
+        .erp-nav__seccion:first-of-type {
           margin-top: 0;
+        }
+        .erp-nav__seccion-head {
+          position: relative;
+          height: 24px;
+          min-height: 24px;
+          margin: 0 0 3px;
+          display: flex;
+          align-items: center;
+          flex-shrink: 0;
+        }
+        .erp-nav__seccion-line {
+          position: absolute;
+          left: 10px;
+          right: 10px;
+          top: 50%;
+          height: 1px;
+          background: rgba(255, 255, 255, 0.09);
+          opacity: 0;
+          pointer-events: none;
+          transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .erp-shell--colapsado .erp-nav__seccion-line {
+          opacity: 1;
         }
         .erp-nav__grupo-btn {
           width: 100%;
+          height: 24px;
           display: flex;
           align-items: center;
           justify-content: space-between;
@@ -706,15 +742,25 @@ export default function ErpLayout({ children }) {
           background: none;
           border: none;
           cursor: pointer;
-          padding: 5px 10px;
-          margin: 0 0 3px;
+          padding: 0 10px;
+          margin: 0;
           border-radius: 8px;
           font-size: 10.5px;
           font-weight: 700;
           text-transform: uppercase;
           letter-spacing: 0.08em;
           color: rgba(224, 206, 242, 0.5);
-          transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+          white-space: nowrap;
+          overflow: hidden;
+          opacity: 1;
+          transition:
+            color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+            background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .erp-shell--colapsado .erp-nav__grupo-btn {
+          opacity: 0;
+          pointer-events: none;
         }
         .erp-nav__grupo-btn:hover {
           color: rgba(255, 255, 255, 0.88);
@@ -753,106 +799,90 @@ export default function ErpLayout({ children }) {
         .erp-nav__collapse--plegado .erp-nav__collapse-inner > nav {
           transform: translateY(-4px);
         }
-        /* Botón estilizado + Nueva Área / Módulo */
-        .erp-nav__add-wrap {
-          margin-top: 14px;
-        }
-        .erp-nav__add-btn {
-          width: 100%;
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          padding: 8px 11px;
-          border-radius: 10px;
-          border: 1px dashed rgba(255, 255, 255, 0.18);
-          background: rgba(255, 255, 255, 0.02);
-          color: rgba(237, 231, 242, 0.82);
-          font-size: 12.5px;
-          font-weight: 600;
-          cursor: pointer;
-          text-align: left;
-          transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-        }
-        .erp-nav__add-btn:hover {
-          border-color: rgba(236, 0, 140, 0.55);
-          background: rgba(236, 0, 140, 0.09);
-          color: #FFFFFF;
-        }
-        .erp-nav__add-btn:active {
-          transform: scale(0.985);
-        }
-        .erp-nav__add-ico {
-          width: 22px;
-          height: 22px;
-          border-radius: 7px;
-          background: rgba(255, 255, 255, 0.08);
-          color: rgba(255, 255, 255, 0.9);
-          display: grid;
-          place-items: center;
-          flex-shrink: 0;
-          transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, color 180ms ease;
-        }
-        .erp-nav__add-btn:hover .erp-nav__add-ico {
-          transform: rotate(90deg);
-          background: rgba(236, 0, 140, 0.25);
-          color: #FFFFFF;
-        }
-        /* Pie anclado del sidebar con superficie diferenciada */
+        /* Pie anclado del sidebar unificado al estilo plano de los ítems del menú */
         .erp-sidebar__footer {
-          background: rgba(12, 3, 18, 0.32);
-          border-top: 1px solid rgba(255, 255, 255, 0.07);
-          padding: 12px;
+          background: transparent;
+          border-top: 1px solid rgba(255, 255, 255, 0.08);
+          padding: 10px 10px 22px;
           flex-shrink: 0;
           display: flex;
           flex-direction: column;
-          gap: 6px;
+          gap: 2px;
         }
         .erp-sidebar__store-link {
+          height: 38px;
+          min-height: 38px;
+          flex-shrink: 0;
           display: flex;
           align-items: center;
-          gap: 10px;
-          padding: 9px 12px;
+          gap: 11px;
+          padding: 0 18px;
           border-radius: 10px;
-          background: rgba(255, 255, 255, 0.05);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          color: rgba(255, 255, 255, 0.9);
-          font-size: 12.5px;
-          font-weight: 600;
+          background: transparent;
+          border: 1px solid transparent;
+          color: rgba(237, 231, 242, 0.76);
+          font-size: 13px;
+          font-weight: 500;
           text-decoration: none;
-          transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+          white-space: nowrap;
+          overflow: hidden;
+          transition:
+            background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+            color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+            transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .erp-sidebar__store-link > svg {
+          opacity: 0.72;
+          flex-shrink: 0;
+          transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
         }
         .erp-sidebar__store-link:hover {
-          background: rgba(255, 255, 255, 0.09);
-          border-color: rgba(236, 0, 140, 0.38);
+          background: rgba(255, 255, 255, 0.06);
           color: #FFFFFF;
+        }
+        .erp-sidebar__store-link:hover > svg {
+          opacity: 1;
         }
         .erp-sidebar__store-link:active {
           transform: scale(0.985);
         }
         .erp-sidebar__store-ext {
-          opacity: 0.65;
+          opacity: 0.55;
           transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
           flex-shrink: 0;
         }
+        .erp-shell--colapsado .erp-sidebar__store-ext {
+          opacity: 0;
+          width: 0;
+          pointer-events: none;
+        }
         .erp-sidebar__store-link:hover .erp-sidebar__store-ext {
           transform: translate(2px, -2px);
-          opacity: 1;
+          opacity: 0.95;
         }
         .erp-sidebar__logout-btn {
+          height: 38px;
+          min-height: 38px;
+          flex-shrink: 0;
           display: flex;
           align-items: center;
-          gap: 10px;
+          gap: 11px;
           width: 100%;
-          padding: 8.5px 12px;
+          padding: 0 18px;
           border-radius: 10px;
           border: 1px solid transparent;
           background: transparent;
           color: #FDA4AF;
-          font-size: 12.5px;
-          font-weight: 600;
+          font-size: 13px;
+          font-weight: 500;
           cursor: pointer;
           text-align: left;
-          transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, border-color 180ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+          white-space: nowrap;
+          overflow: hidden;
+          transition:
+            background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+            color 180ms ease,
+            transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
         }
         .erp-sidebar__logout-ico {
           display: inline-flex;
@@ -860,12 +890,14 @@ export default function ErpLayout({ children }) {
           flex-shrink: 0;
         }
         .erp-sidebar__logout-btn:hover:not(:disabled) {
-          background: rgba(244, 63, 94, 0.14);
-          border-color: rgba(251, 113, 133, 0.24);
+          background: rgba(236, 0, 140, 0.14);
           color: #FFE4E6;
         }
         .erp-sidebar__logout-btn:hover:not(:disabled) .erp-sidebar__logout-ico {
           transform: translateX(-2px);
+        }
+        .erp-shell--colapsado .erp-sidebar__logout-btn:hover:not(:disabled) .erp-sidebar__logout-ico {
+          transform: none;
         }
         .erp-sidebar__logout-btn:active:not(:disabled) {
           transform: scale(0.985);
@@ -875,19 +907,17 @@ export default function ErpLayout({ children }) {
           cursor: default;
         }
         @media (prefers-reduced-motion: reduce) {
+          .erp-nav__seccion-line,
+          .erp-nav__grupo-btn,
           .erp-nav__chevron,
           .erp-nav__collapse,
           .erp-nav__collapse-inner > nav,
-          .erp-nav__add-btn,
-          .erp-nav__add-ico,
           .erp-sidebar__store-link,
           .erp-sidebar__store-ext,
           .erp-sidebar__logout-btn,
           .erp-sidebar__logout-ico {
             transition: none !important;
           }
-          .erp-nav__add-btn:active,
-          .erp-nav__add-btn:hover .erp-nav__add-ico,
           .erp-sidebar__store-link:active,
           .erp-sidebar__store-link:hover .erp-sidebar__store-ext,
           .erp-sidebar__logout-btn:active,
@@ -898,40 +928,87 @@ export default function ErpLayout({ children }) {
       `}</style>
 
       <aside className="erp-sidebar">
-        <div className="erp-sidebar__brand">
-          <div className="erp-sidebar__logo-wrap">
-            <img src="/img/LOGO CANDY.png" alt="Dulcerías Candy" onError={e => { e.currentTarget.src = '/img/ICONO.png'; }} />
-          </div>
-          <div className="erp-sidebar__brand-text">
-            <div className="erp-sidebar__brand-row">
-              <span className="erp-sidebar__brand-title">SIGE Candy</span>
-              <span className="erp-sidebar__erp-badge">ERP</span>
-            </div>
+        {/* Botón circular flotante en el borde derecho para colapsar / expandir el sidebar */}
+        <button
+          type="button"
+          onClick={alternarSidebar}
+          aria-expanded={!sidebarColapsado}
+          aria-label={sidebarColapsado ? 'Expandir menú lateral' : 'Colapsar menú lateral'}
+          title={sidebarColapsado ? 'Expandir menú' : 'Colapsar menú'}
+          className="erp-sidebar__toggle"
+        >
+          <ErpIcon
+            name="chevron-left"
+            size={14}
+            className={`erp-sidebar__toggle-chev ${sidebarColapsado ? 'rotado' : ''}`}
+          />
+        </button>
+
+        <Link
+          href="/inicio"
+          className="erp-sidebar__brand erp-sidebar__brand--link"
+          aria-label="Ir a Inicio de SIGE Candy"
+          onMouseEnter={e => mostrarTooltipSidebar(e, 'SIGE Candy · Inicio')}
+          onMouseLeave={ocultarTooltipSidebar}
+          onFocus={e => mostrarTooltipSidebar(e, 'SIGE Candy · Inicio')}
+          onBlur={ocultarTooltipSidebar}
+        >
+          <span className="erp-sidebar__brand-circle" aria-hidden="true">
+            <ErpAbejitaIcon
+              variant="magenta"
+              size={22}
+              className="erp-sidebar__brand-ico"
+              aria-hidden
+            />
+          </span>
+          <div className="erp-sidebar__brand-text erp-sidebar__label">
+            <span className="erp-sidebar__brand-title">SIGE Candy</span>
             <span className="erp-sidebar__brand-sub">
               <span className="erp-sidebar__status-dot" aria-hidden="true" />
               <span>Sucursal 2 Norte</span>
             </span>
           </div>
-        </div>
+        </Link>
 
-        <div className="erp-sidebar__scroll">
-          {seccionesVisibles.map(sec => {
-            const plegada = Boolean(seccionesPlegadas[sec.id]);
+        <div className="erp-sidebar__scroll" onScroll={ocultarTooltipSidebar}>
+          {/* Acceso universal de Inicio visible para todos los roles autenticados */}
+          <nav className="erp-nav__home-wrap" aria-label="Inicio de SIGE Candy">
+            <Link
+              href="/inicio"
+              onClick={ocultarTooltipSidebar}
+              onMouseEnter={e => mostrarTooltipSidebar(e, 'Inicio')}
+              onMouseLeave={ocultarTooltipSidebar}
+              onFocus={e => mostrarTooltipSidebar(e, 'Inicio')}
+              onBlur={ocultarTooltipSidebar}
+              aria-label="Inicio"
+              className={`erp-nav__link ${esInicioActivo ? 'erp-nav__link--activo' : ''}`}
+            >
+              <ErpIcon name="home" size={16} />
+              <span className="erp-sidebar__label">Inicio</span>
+            </Link>
+          </nav>
+
+          {seccionesVisibles.map((sec, idxSec) => {
+            const plegada = !sidebarColapsado && Boolean(seccionesPlegadas[sec.id]);
             return (
               <div key={sec.id} className="erp-nav__seccion">
-                <button
-                  type="button"
-                  onClick={() => alternarSeccion(sec.id)}
-                  className="erp-nav__grupo-btn"
-                  aria-expanded={!plegada}
-                >
-                  <span>{sec.titulo}</span>
-                  <ErpIcon
-                    name="chevron-down"
-                    size={13}
-                    className={`erp-nav__chevron ${plegada ? 'erp-nav__chevron--plegado' : ''}`}
-                  />
-                </button>
+                <div className="erp-nav__seccion-head">
+                  {idxSec > 0 && <span className="erp-nav__seccion-line" aria-hidden="true" />}
+                  <button
+                    type="button"
+                    tabIndex={sidebarColapsado ? -1 : undefined}
+                    onClick={() => alternarSeccion(sec.id)}
+                    className="erp-nav__grupo-btn"
+                    aria-expanded={!plegada}
+                  >
+                    <span>{sec.titulo}</span>
+                    <ErpIcon
+                      name="chevron-down"
+                      size={13}
+                      className={`erp-nav__chevron ${plegada ? 'erp-nav__chevron--plegado' : ''}`}
+                    />
+                  </button>
+                </div>
 
                 <div
                   className={`erp-nav__collapse ${plegada ? 'erp-nav__collapse--plegado' : ''}`}
@@ -946,7 +1023,13 @@ export default function ErpLayout({ children }) {
                             key={m.id}
                             href={m.href}
                             tabIndex={plegada ? -1 : undefined}
+                            aria-label={m.nombre}
+                            onMouseEnter={e => mostrarTooltipSidebar(e, m.nombre)}
+                            onMouseLeave={ocultarTooltipSidebar}
+                            onFocus={e => mostrarTooltipSidebar(e, m.nombre)}
+                            onBlur={ocultarTooltipSidebar}
                             onClick={() => {
+                              ocultarTooltipSidebar();
                               if (m.pathnameBase === '/catalogo-admin') {
                                 const destTab = m.tabCatalogo === 'banners' ? 'banners' : 'productos';
                                 setTabCatalogoActivo(destTab);
@@ -958,10 +1041,31 @@ export default function ErpLayout({ children }) {
                             className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
                           >
                             <ErpIcon name={m.icono} size={16} />
-                            <span style={{ flex: 1 }}>{m.nombre}</span>
+                            <span className="erp-sidebar__label">{m.nombre}</span>
                           </Link>
                         );
                       })}
+                      {/* Acción Nueva Área / Módulo integrada en ADMINISTRACIÓN con el mismo diseño de menú */}
+                      {sec.id === 'administracion' && usuario.rol === 'admin' && (
+                        <button
+                          type="button"
+                          tabIndex={plegada ? -1 : undefined}
+                          aria-label="Nueva Área o Módulo"
+                          onMouseEnter={e => mostrarTooltipSidebar(e, 'Nueva Área / Módulo')}
+                          onMouseLeave={ocultarTooltipSidebar}
+                          onFocus={e => mostrarTooltipSidebar(e, 'Nueva Área / Módulo')}
+                          onBlur={ocultarTooltipSidebar}
+                          onClick={() => {
+                            ocultarTooltipSidebar();
+                            setCerrandoModal(false);
+                            setModalAbierto(true);
+                          }}
+                          className="erp-nav__link"
+                        >
+                          <ErpIcon name="plus" size={16} />
+                          <span className="erp-sidebar__label">Nueva Área / Módulo</span>
+                        </button>
+                      )}
                     </nav>
                   </div>
                 </div>
@@ -971,23 +1075,27 @@ export default function ErpLayout({ children }) {
 
           {dinamicosPersonalizados.length > 0 && (
             <div className="erp-nav__seccion">
-              <button
-                type="button"
-                onClick={() => alternarSeccion('personalizadas')}
-                className="erp-nav__grupo-btn"
-                aria-expanded={!seccionesPlegadas.personalizadas}
-              >
-                <span>Áreas Personalizadas</span>
-                <ErpIcon
-                  name="chevron-down"
-                  size={13}
-                  className={`erp-nav__chevron ${seccionesPlegadas.personalizadas ? 'erp-nav__chevron--plegado' : ''}`}
-                />
-              </button>
+              <div className="erp-nav__seccion-head">
+                <span className="erp-nav__seccion-line" aria-hidden="true" />
+                <button
+                  type="button"
+                  tabIndex={sidebarColapsado ? -1 : undefined}
+                  onClick={() => alternarSeccion('personalizadas')}
+                  className="erp-nav__grupo-btn"
+                  aria-expanded={!seccionesPlegadas.personalizadas}
+                >
+                  <span>Áreas Personalizadas</span>
+                  <ErpIcon
+                    name="chevron-down"
+                    size={13}
+                    className={`erp-nav__chevron ${seccionesPlegadas.personalizadas ? 'erp-nav__chevron--plegado' : ''}`}
+                  />
+                </button>
+              </div>
 
               <div
-                className={`erp-nav__collapse ${seccionesPlegadas.personalizadas ? 'erp-nav__collapse--plegado' : ''}`}
-                aria-hidden={Boolean(seccionesPlegadas.personalizadas)}
+                className={`erp-nav__collapse ${!sidebarColapsado && seccionesPlegadas.personalizadas ? 'erp-nav__collapse--plegado' : ''}`}
+                aria-hidden={!sidebarColapsado && Boolean(seccionesPlegadas.personalizadas)}
               >
                 <div className="erp-nav__collapse-inner">
                   <nav>
@@ -999,14 +1107,19 @@ export default function ErpLayout({ children }) {
                         <Link
                           key={mod.id_modulo}
                           href={ruta}
-                          tabIndex={seccionesPlegadas.personalizadas ? -1 : undefined}
+                          tabIndex={!sidebarColapsado && seccionesPlegadas.personalizadas ? -1 : undefined}
+                          aria-label={mod.nombre_modulo}
+                          onClick={ocultarTooltipSidebar}
+                          onMouseEnter={e => mostrarTooltipSidebar(e, mod.nombre_modulo)}
+                          onMouseLeave={ocultarTooltipSidebar}
+                          onFocus={e => mostrarTooltipSidebar(e, mod.nombre_modulo)}
+                          onBlur={ocultarTooltipSidebar}
                           className={`erp-nav__link ${activo ? 'erp-nav__link--activo' : ''}`}
                         >
                           <ErpIcon name={nombreIcono} size={16} />
-                          <div style={{ flex: 1, lineHeight: 1.25 }}>
-                            <div style={{ fontSize: 13 }}>{mod.nombre_modulo}</div>
-                            <small style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.5)' }}>{mod.area_departamento}</small>
-                          </div>
+                          <span className="erp-sidebar__label" style={{ lineHeight: 1.25 }}>
+                            {mod.nombre_modulo}
+                          </span>
                         </Link>
                       );
                     })}
@@ -1015,47 +1128,49 @@ export default function ErpLayout({ children }) {
               </div>
             </div>
           )}
-
-          {usuario.rol === 'admin' && (
-            <div className="erp-nav__add-wrap">
-              <button
-                type="button"
-                onClick={() => {
-                  setCerrandoModal(false);
-                  setModalAbierto(true);
-                }}
-                className="erp-nav__add-btn"
-              >
-                <span className="erp-nav__add-ico" aria-hidden="true">
-                  <ErpIcon name="plus" size={13} />
-                </span>
-                <span>Nueva Área / Módulo</span>
-              </button>
-            </div>
-          )}
         </div>
 
         <div className="erp-sidebar__footer">
-          <a href="/" target="_blank" rel="noopener noreferrer" className="erp-sidebar__store-link">
+          <a
+            href="/"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Tienda en Línea"
+            onMouseEnter={e => mostrarTooltipSidebar(e, 'Tienda en Línea')}
+            onMouseLeave={ocultarTooltipSidebar}
+            onFocus={e => mostrarTooltipSidebar(e, 'Tienda en Línea')}
+            onBlur={ocultarTooltipSidebar}
+            className="erp-sidebar__store-link"
+          >
             <ErpIcon name="store" size={16} />
-            <span style={{ flex: 1 }}>Tienda en Línea</span>
+            <span className="erp-sidebar__label">Tienda en Línea</span>
             <ErpIcon name="external" size={13} className="erp-sidebar__store-ext" />
           </a>
           <button
             type="button"
-            onClick={cerrarSesion}
+            onClick={() => {
+              ocultarTooltipSidebar();
+              cerrarSesion();
+            }}
             disabled={cerrandoSesion}
+            aria-label="Cerrar Sesión"
+            onMouseEnter={e => mostrarTooltipSidebar(e, cerrandoSesion ? 'Cerrando sesión...' : 'Cerrar Sesión')}
+            onMouseLeave={ocultarTooltipSidebar}
+            onFocus={e => mostrarTooltipSidebar(e, cerrandoSesion ? 'Cerrando sesión...' : 'Cerrar Sesión')}
+            onBlur={ocultarTooltipSidebar}
             className="erp-sidebar__logout-btn"
           >
             <span className="erp-sidebar__logout-ico" aria-hidden="true">
               <ErpIcon name="logout" size={16} />
             </span>
-            <span>{cerrandoSesion ? 'Cerrando sesión...' : 'Cerrar Sesión'}</span>
+            <span className="erp-sidebar__label">
+              {cerrandoSesion ? 'Cerrando sesión...' : 'Cerrar Sesión'}
+            </span>
           </button>
         </div>
       </aside>
 
-      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div className="erp-content-wrap">
         <header className="erp-topbar" style={{ zIndex: 'var(--erp-z-topbar)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, minWidth: 0 }}>
             <span style={{ color: 'var(--erp-text-muted)', fontWeight: 500 }}>SIGE Candy</span>
@@ -1071,42 +1186,36 @@ export default function ErpLayout({ children }) {
             </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexShrink: 0 }}>
-            <TopbarCortePill />
-
-            <div style={{ height: 22, width: 1, background: 'var(--erp-border)' }} />
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ textAlign: 'right', lineHeight: 1.25 }}>
-                <b style={{ fontSize: 13, fontWeight: 600, display: 'block', color: 'var(--erp-text)' }}>
-                  {usuario.nombre}
-                </b>
-                <small style={{ fontSize: 11, color: 'var(--erp-text-muted)', fontWeight: 500 }}>
-                  {obtenerSubtituloPerfil(usuario)}
-                </small>
-              </div>
-              <div
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 10,
-                  background: 'var(--erp-uva)',
-                  color: '#FFFFFF',
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontWeight: 700,
-                  fontSize: 13,
-                  letterSpacing: '0.02em',
-                  flexShrink: 0
-                }}
-              >
-                {usuario.nombre?.charAt(0).toUpperCase()}
-              </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+            <div style={{ textAlign: 'right', lineHeight: 1.25 }}>
+              <b style={{ fontSize: 13, fontWeight: 600, display: 'block', color: 'var(--erp-text)' }}>
+                {usuario.nombre}
+              </b>
+              <small style={{ fontSize: 11, color: 'var(--erp-text-muted)', fontWeight: 500 }}>
+                {obtenerSubtituloPerfil(usuario)}
+              </small>
+            </div>
+            <div
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                background: 'var(--erp-uva)',
+                color: '#FFFFFF',
+                display: 'grid',
+                placeItems: 'center',
+                fontWeight: 700,
+                fontSize: 13,
+                letterSpacing: '0.02em',
+                flexShrink: 0
+              }}
+            >
+              {usuario.nombre?.charAt(0).toUpperCase()}
             </div>
           </div>
         </header>
 
-        <main key={pathname} className="erp-main erp-page-transition">{children}</main>
+        <main key={pathname} className={`erp-main erp-page-transition ${esInicioActivo ? 'erp-main--welcome' : ''}`}>{children}</main>
       </div>
 
       {modalAbierto && (
@@ -1228,6 +1337,17 @@ export default function ErpLayout({ children }) {
             </div>
           </form>
         </div>
+      )}
+
+      {sidebarColapsado && tooltipSidebar && typeof document !== 'undefined' && createPortal(
+        <div
+          className="erp-sidebar-tooltip"
+          role="tooltip"
+          style={{ top: tooltipSidebar.top, left: tooltipSidebar.left }}
+        >
+          {tooltipSidebar.texto}
+        </div>,
+        document.body
       )}
 
       <ErpToastHost />
