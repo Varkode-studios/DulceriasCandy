@@ -258,7 +258,7 @@ export async function GET(request) {
       supabaseAdmin
         .from('tbl_perfiles_usuarios')
         .select(
-          'id_usuario, nombre_completo, email, telefono, rol, sucursal_asignada, fecha_registro, activo, fecha_baja, motivo_baja'
+          'id_usuario, nombre_completo, email, telefono, rol, sucursal_asignada, fecha_registro, activo, fecha_baja, motivo_baja, intentos_fallidos, bloqueado, fecha_bloqueo'
         )
         .in('rol', ROLES_ERP_VALIDOS)
         .order('fecha_registro', { ascending: false }),
@@ -543,6 +543,55 @@ export async function PATCH(request) {
         mensaje: nuevoActivo
           ? `Cuenta de "${actualizado.nombre_completo}" reactivada correctamente.`
           : `Usuario "${actualizado.nombre_completo}" dado de baja. Su acceso a SIGE Candy ha sido bloqueado.`,
+      });
+    }
+
+    // =========================================================================
+    // ACCIÓN 1B: DESBLOQUEO EXCLUSIVO DE CUENTA BLOQUEADA POR 3 INTENTOS FALLIDOS
+    // =========================================================================
+    if (accion === 'desbloquear_usuario') {
+      const { data: previo, error: prevErr } = await supabaseAdmin
+        .from('tbl_perfiles_usuarios')
+        .select('id_usuario, nombre_completo, email, intentos_fallidos, bloqueado, fecha_bloqueo')
+        .eq('id_usuario', id_usuario)
+        .maybeSingle();
+
+      if (prevErr || !previo) {
+        return NextResponse.json(
+          { error: 'No se encontró la cuenta del colaborador en SIGE Candy.' },
+          { status: 404 }
+        );
+      }
+
+      const { data: actualizado, error: dbErr } = await supabaseAdmin
+        .from('tbl_perfiles_usuarios')
+        .update({
+          bloqueado: false,
+          intentos_fallidos: 0,
+          fecha_bloqueo: null,
+        })
+        .eq('id_usuario', id_usuario)
+        .select(
+          'id_usuario, nombre_completo, email, telefono, rol, sucursal_asignada, fecha_registro, activo, fecha_baja, motivo_baja, intentos_fallidos, bloqueado, fecha_bloqueo'
+        )
+        .single();
+
+      if (dbErr) {
+        return NextResponse.json({ error: dbErr.message }, { status: 400 });
+      }
+
+      await registrarAuditoria(supabaseAdmin, check.perfil, {
+        tipo_accion: 'DESBLOQUEO_CUENTA',
+        id_referencia: id_usuario,
+        nombre_referencia: actualizado.nombre_completo,
+        descripcion_cambio: `Cuenta desbloqueada manualmente por ${check.perfil.nombre_completo || 'Administrador'} (${actualizado.email}). Contador de intentos fallidos restablecido de ${previo.intentos_fallidos || 3} a 0.`,
+        valor_anterior: `Bloqueado (${previo.intentos_fallidos || 3} intentos fallidos${previo.fecha_bloqueo ? ` · ${previo.fecha_bloqueo}` : ''})`,
+        valor_nuevo: 'Desbloqueado (0 intentos fallidos)',
+      });
+
+      return NextResponse.json({
+        usuario: actualizado,
+        mensaje: `Cuenta de "${actualizado.nombre_completo}" desbloqueada correctamente. Sus intentos se restablecieron a 0.`,
       });
     }
 

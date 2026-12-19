@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 import { MODULOS_AUDITORIA, registrarAuditoria } from '@/lib/erp/auditoria';
 import { notificarError, notificarExito } from '@/lib/erp/notificaciones';
 import {
@@ -528,39 +529,25 @@ export default function ErpSubidaMasivaFotos({
 
       {/* Indicador discreto de prefijos de Excel persistidos en localStorage */}
       {totalPrefijosGuardados > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 8,
-            padding: '8px 12px',
-            marginBottom: 12,
-            borderRadius: 10,
-            background: 'var(--erp-success-bg)',
-            border: '1px solid var(--erp-success-border)',
-            fontSize: 12,
-            color: 'var(--erp-success-text)',
-          }}
+        <ErpAlerta
+          variante="exito"
+          compacto
+          style={{ marginBottom: 12 }}
+          acciones={
+            onLimpiarPrefijosExcel && !subiendo ? (
+              <button
+                type="button"
+                onClick={onLimpiarPrefijosExcel}
+                className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                style={{ height: 28, fontSize: 11.5 }}
+              >
+                Limpiar prefijos
+              </button>
+            ) : null
+          }
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-            <ErpIcon name="check" size={14} />
-            <span>
-              {pluralizar(totalPrefijosGuardados, 'prefijo de Excel guardado', 'prefijos de Excel guardados')} en este navegador (emparejamiento exacto activo por <code>Prefijo_Foto</code>).
-            </span>
-          </span>
-          {onLimpiarPrefijosExcel && !subiendo && (
-            <button
-              type="button"
-              onClick={onLimpiarPrefijosExcel}
-              className="erp-btn erp-btn--ghost erp-btn--sm erp-btn--pill"
-              style={{ color: 'var(--erp-success-text)', height: 26, fontSize: 11.5 }}
-            >
-              Limpiar prefijos
-            </button>
-          )}
-        </div>
+          <strong>{pluralizar(totalPrefijosGuardados, 'prefijo de Excel guardado', 'prefijos de Excel guardados')}</strong> en este navegador (emparejamiento exacto activo por <code>Prefijo_Foto</code>).
+        </ErpAlerta>
       )}
 
       {/* Guía rápida colapsable de nomenclatura y orden recomendado */}
@@ -813,25 +800,9 @@ export default function ErpSubidaMasivaFotos({
 
           {/* Advertencia ámbar visible cuando el usuario desactiva el modo seguro y hay productos con fotos previas */}
           {!omitirYaConFotos && contadores.reemplazables > 0 && !subiendo && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 9,
-                padding: '9px 13px',
-                borderRadius: 10,
-                background: 'var(--erp-amber-bg)',
-                border: '1px solid var(--erp-amber-border)',
-                color: 'var(--erp-amber-text)',
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            >
-              <ErpIcon name="alert" size={15} />
-              <span>
-                Modo reemplazo activo: {pluralizar(contadores.reemplazables, 'producto seleccionado ya tiene', 'productos seleccionados ya tienen')} galería previa y se sustituirá de forma segura (los archivos antiguos en Storage se limpiarán solo tras confirmar éxito en base de datos).
-              </span>
-            </div>
+            <ErpAlerta variante="alerta" compacto titulo="Modo reemplazo activo">
+              {pluralizar(contadores.reemplazables, 'producto seleccionado ya tiene', 'productos seleccionados ya tienen')} galería previa y se sustituirá de forma segura (los archivos antiguos en Storage se limpiarán solo tras confirmar éxito en base de datos).
+            </ErpAlerta>
           )}
 
           {/* Filtros, acciones y botón de arranque */}

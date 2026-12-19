@@ -18,8 +18,8 @@
  * - Control de alertas revisadas por operador (`localStorage`, desacoplado de Supabase) con
  *   descuento automático al abrir `Ver detalle` y acuse masivo sin alterar la inmutabilidad.
  * - Lectura opcional del parámetro `?modulo=...` para aterrizar pre-filtrado desde otro módulo.
- * - KPIs clicables calculados en zona horaria `America/Mexico_City` (Puebla) y píldora ejecutiva
- *   ciruela con colapso suave al llegar a `0` pendientes.
+ * - KPIs clicables calculados en zona horaria `America/Mexico_City` (Puebla) y franja
+ *   degradada de alertas pendientes (`<ErpAlerta />`) con colapso suave al llegar a `0`.
  * - Barra de filtros `.erp-workbar` con acordeón GPU `Más filtros` (`Tipo de evento`, `Colaborador`,
  *   `Desde` y `Hasta`) y paginación estilo píldora con elipsis reales (`…`).
  * - Drawer lateral derecho `"Detalle del movimiento"` vía `createPortal(..., document.body)`.
@@ -49,6 +49,7 @@ import {
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpDatePicker from '@/components/erp/ErpDatePicker';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 
 /* ─────────── HELPERS DE FECHA, INICIALES Y PAGINACIÓN ─────────── */
 
@@ -732,58 +733,55 @@ export default function AuditoriaGlobalPage() {
         </button>
       </div>
 
-      {/* PÍLDORA EJECUTIVA DE ALERTAS PENDIENTES (colapsa suavemente al llegar a 0) */}
+      {/* FRANJA DEGRADADA DE ALERTAS PENDIENTES (colapsa suavemente al llegar a 0) */}
       {usuarioActual?.rol === 'admin' && (
         <div
           className={`erp-audit-pill-wrap ${kpis.pendientes === 0 ? 'erp-audit-pill-wrap--hidden' : 'erp-anim-2'}`}
           aria-hidden={kpis.pendientes === 0}
         >
           <div className="erp-audit-pill-inner">
-            <div className="erp-audit-alert-pill" role="status">
-              <div className="erp-audit-alert-pill__left">
-                <span className="erp-audit-alert-pill__dot" aria-hidden="true" />
-                <span>
-                  <strong style={{ color: '#FFFFFF' }}>
-                    {kpis.pendientes > 0
-                      ? `${kpis.pendientes} ${kpis.pendientes === 1 ? 'alerta pendiente por revisar' : 'alertas pendientes por revisar'}`
-                      : 'Todas las alertas revisadas'}
-                  </strong>
-                  {kpis.pendientes > 0 && kpis.fueraCortePendientes > 0 && (
-                    <span style={{ color: 'rgba(255, 255, 255, 0.78)' }}>
-                      {' '}· {kpis.fueraCortePendientes} fuera de horario (&gt; 17:00)
-                    </span>
+            <ErpAlerta
+              variante="alerta"
+              banner
+              titulo={
+                kpis.pendientes > 0
+                  ? `${kpis.pendientes} ${kpis.pendientes === 1 ? 'alerta pendiente por revisar' : 'alertas pendientes por revisar'}`
+                  : 'Todas las alertas revisadas'
+              }
+              acciones={
+                <>
+                  {(filtroNivel === 'pendiente' || kpis.pendientes > 1) && (
+                    <button
+                      type="button"
+                      onClick={marcarPendientesComoRevisadas}
+                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                    >
+                      <ErpIcon name="check" size={13} />
+                      <span>Marcar como revisadas</span>
+                    </button>
                   )}
-                </span>
-              </div>
 
-              <div className="erp-audit-alert-pill__actions">
-                {(filtroNivel === 'pendiente' || kpis.pendientes > 1) && (
                   <button
                     type="button"
-                    onClick={marcarPendientesComoRevisadas}
-                    className="erp-btn erp-btn--sm erp-btn--pill erp-audit-pill-ghost"
+                    onClick={() => {
+                      setVistaRapida('todos');
+                      setFiltroAccion('todos');
+                      setFiltroNivel('pendiente');
+                    }}
+                    className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
                   >
-                    <ErpIcon name="check" size={13} />
-                    <span>Marcar como revisadas</span>
+                    <span>Revisar alertas</span>
+                    <span className="erp-btn-audit-detail__chev" aria-hidden="true">
+                      <ErpIcon name="chevron-right" size={13} />
+                    </span>
                   </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVistaRapida('todos');
-                    setFiltroAccion('todos');
-                    setFiltroNivel('pendiente');
-                  }}
-                  className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
-                >
-                  <span>Revisar alertas</span>
-                  <span className="erp-btn-audit-detail__chev" aria-hidden="true">
-                    <ErpIcon name="chevron-right" size={13} />
-                  </span>
-                </button>
-              </div>
-            </div>
+                </>
+              }
+            >
+              {kpis.pendientes > 0 && kpis.fueraCortePendientes > 0
+                ? `${kpis.fueraCortePendientes} fuera de horario (> 17:00 hrs). Revisa el detalle para confirmar que corresponden a operación autorizada.`
+                : 'Revisa los eventos detectados para confirmar que corresponden a operación autorizada.'}
+            </ErpAlerta>
           </div>
         </div>
       )}
@@ -1341,29 +1339,27 @@ export default function AuditoriaGlobalPage() {
                   </div>
 
                   {ev.motivosAlerta.length > 0 || ev.fueraDeCorte ? (
-                    <div className="erp-user-callout erp-user-callout--warm" style={{ alignItems: 'flex-start' }}>
-                      <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
-                        <ErpIcon name="alert" size={15} />
-                      </span>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <strong>
-                          {esCritica
-                            ? 'Alerta crítica detectada'
-                            : ev.nivel === 'atencion'
-                            ? 'Movimiento marcado para atención'
-                            : 'Registrado fuera del horario operativo'}
-                        </strong>
-                        {ev.motivosAlerta.length > 0 ? (
-                          <ul style={{ margin: '2px 0 0', paddingLeft: 16, fontSize: 12.5, lineHeight: 1.5 }}>
-                            {ev.motivosAlerta.map(motivo => (
-                              <li key={motivo}>{motivo}</li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <span>Movimiento realizado fuera de la jornada operativa normal (corte 17:00 hrs).</span>
-                        )}
-                      </div>
-                    </div>
+                    <ErpAlerta
+                      variante={esCritica ? 'error' : 'alerta'}
+                      compacto
+                      titulo={
+                        esCritica
+                          ? 'Alerta crítica detectada'
+                          : ev.nivel === 'atencion'
+                          ? 'Movimiento marcado para atención'
+                          : 'Registrado fuera del horario operativo'
+                      }
+                    >
+                      {ev.motivosAlerta.length > 0 ? (
+                        <ul style={{ margin: '3px 0 0', paddingLeft: 16, fontSize: 12.5, lineHeight: 1.5 }}>
+                          {ev.motivosAlerta.map(motivo => (
+                            <li key={motivo}>{motivo}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span>Movimiento realizado fuera de la jornada operativa normal (corte 17:00 hrs).</span>
+                      )}
+                    </ErpAlerta>
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="erp-badge erp-badge--verde">

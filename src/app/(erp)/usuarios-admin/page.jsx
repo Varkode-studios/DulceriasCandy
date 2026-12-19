@@ -30,6 +30,7 @@ import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 
 /* ─────────── CATÁLOGO DE ROLES RBAC Y CONSTANTES ─────────── */
 
@@ -131,6 +132,11 @@ export default function UsuariosAdminPage() {
   const [motivoBaja, setMotivoBaja] = useState('');
   const [procesandoEstatus, setProcesandoEstatus] = useState(false);
   const [reenviandoId, setReenviandoId] = useState(null);
+
+  // Modal compacta de confirmación de Desbloqueo (3 intentos fallidos)
+  const [usuarioDesbloqueo, setUsuarioDesbloqueo] = useState(null);
+  const [cerrandoModalDesbloqueo, setCerrandoModalDesbloqueo] = useState(false);
+  const [desbloqueando, setDesbloqueando] = useState(false);
 
   /* ─────────── AUTENTICACIÓN DE PETICIONES Y CARGA DE DATOS ─────────── */
 
@@ -239,6 +245,7 @@ export default function UsuariosAdminPage() {
 
   const opcionesFiltroEstatus = useMemo(() => {
     const activos = usuarios.filter(u => u.activo).length;
+    const bloqueados = usuarios.filter(u => Boolean(u.bloqueado)).length;
     const inactivos = usuarios.filter(u => !u.activo).length;
     const pendientes = usuarios.filter(
       u => u.activo && (!u.email_confirmado || Boolean(u.correo_pendiente))
@@ -247,6 +254,7 @@ export default function UsuariosAdminPage() {
     return [
       { value: 'todos', label: 'Todos los estatus', badge: usuarios.length },
       { value: 'activos', label: 'Activos', badge: activos },
+      { value: 'bloqueados', label: 'Bloqueados', badge: bloqueados },
       { value: 'pendientes', label: 'Pendientes de verificar', badge: pendientes },
       { value: 'inactivos', label: 'Inactivos / Baja', badge: inactivos },
     ];
@@ -297,6 +305,7 @@ export default function UsuariosAdminPage() {
 
       let coincideEstatus = true;
       if (filtroEstatus === 'activos') coincideEstatus = u.activo;
+      if (filtroEstatus === 'bloqueados') coincideEstatus = Boolean(u.bloqueado);
       if (filtroEstatus === 'inactivos') coincideEstatus = !u.activo;
       if (filtroEstatus === 'pendientes') {
         coincideEstatus = u.activo && (!u.email_confirmado || Boolean(u.correo_pendiente));
@@ -321,8 +330,14 @@ export default function UsuariosAdminPage() {
       u => u.activo && (!u.email_confirmado || Boolean(u.correo_pendiente))
     ).length;
     const inactivos = usuarios.filter(u => !u.activo).length;
-    return { total, activos, pendientes, inactivos };
+    const bloqueados = usuarios.filter(u => Boolean(u.bloqueado)).length;
+    return { total, activos, pendientes, inactivos, bloqueados };
   }, [usuarios]);
+
+  const usuarioEditandoActual = useMemo(
+    () => (modoEdicion && form.id_usuario ? usuarios.find(u => u.id_usuario === form.id_usuario) || null : null),
+    [modoEdicion, form.id_usuario, usuarios]
+  );
 
   /* ─────────── MANEJADORES DE DRAWERS Y OPERACIONES CRUD ─────────── */
 
@@ -435,13 +450,103 @@ export default function UsuariosAdminPage() {
     }, 200);
   }
 
-  // Bloqueo de scroll del body y cierre por tecla Escape para ambos drawers portaleados
+  /**
+   * Abre la modal compacta de confirmación para desbloquear una cuenta bloqueada por intentos fallidos.
+   *
+   * @param {object} u Registro del colaborador bloqueado.
+   * @returns {void}
+   */
+  function abrirModalDesbloqueo(u) {
+    setCerrandoModalDesbloqueo(false);
+    setUsuarioDesbloqueo(u);
+  }
+
+  /**
+   * Cierra la modal de confirmación de desbloqueo respetando su transición de salida (180 ms).
+   *
+   * @returns {void}
+   */
+  function cerrarModalDesbloqueo() {
+    if (cerrandoModalDesbloqueo || desbloqueando) return;
+    setCerrandoModalDesbloqueo(true);
+    setTimeout(() => {
+      setUsuarioDesbloqueo(null);
+      setCerrandoModalDesbloqueo(false);
+    }, 180);
+  }
+
+  /**
+   * Confirma el desbloqueo exclusivo por Administrador en `PATCH /api/admin/usuarios`
+   * (`accion: 'desbloquear_usuario'`), actualiza el directorio en memoria y dispara el toast corporativo.
+   *
+   * @returns {Promise<void>}
+   */
+  async function confirmarDesbloqueoUsuario() {
+    if (!usuarioDesbloqueo || desbloqueando) return;
+    setDesbloqueando(true);
+
+    try {
+      const authHeaders = await obtenerHeadersAuth();
+      if (!authHeaders) {
+        throw new Error('Sesión expirada. Vuelve a iniciar sesión como Administrador.');
+      }
+
+      const res = await fetch('/api/admin/usuarios', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          accion: 'desbloquear_usuario',
+          id_usuario: usuarioDesbloqueo.id_usuario,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo desbloquear la cuenta del colaborador.');
+      }
+
+      setUsuarios(prev =>
+        prev.map(item =>
+          item.id_usuario === usuarioDesbloqueo.id_usuario
+            ? {
+                ...item,
+                bloqueado: false,
+                intentos_fallidos: 0,
+                fecha_bloqueo: null,
+              }
+            : item
+        )
+      );
+
+      notificarExito(
+        'Cuenta desbloqueada',
+        data.mensaje || `La cuenta de "${usuarioDesbloqueo.nombre_completo}" ya puede iniciar sesión nuevamente.`
+      );
+
+      setCerrandoModalDesbloqueo(true);
+      setTimeout(() => {
+        setUsuarioDesbloqueo(null);
+        setCerrandoModalDesbloqueo(false);
+      }, 180);
+    } catch (err) {
+      notificarError('Error al desbloquear cuenta', err.message);
+    } finally {
+      setDesbloqueando(false);
+    }
+  }
+
+  // Bloqueo de scroll del body y cierre por tecla Escape para drawers y modal de desbloqueo
   useEffect(() => {
-    if (modalAbierto || usuarioBaja) {
+    if (modalAbierto || usuarioBaja || usuarioDesbloqueo) {
       document.body.style.overflow = 'hidden';
       const alEscape = e => {
         if (e.key !== 'Escape') return;
-        if (usuarioBaja) {
+        if (usuarioDesbloqueo) {
+          cerrarModalDesbloqueo();
+        } else if (usuarioBaja) {
           cerrarDrawerEstatus();
         } else if (modalAbierto) {
           cerrarDrawerForm();
@@ -455,7 +560,7 @@ export default function UsuariosAdminPage() {
     }
     document.body.style.overflow = '';
     return undefined;
-  }, [modalAbierto, usuarioBaja]);
+  }, [modalAbierto, usuarioBaja, usuarioDesbloqueo]);
 
   /**
    * Actualiza el rol seleccionado en el modal y preasigna automáticamente `Sucursal 2 Norte`
@@ -716,18 +821,18 @@ export default function UsuariosAdminPage() {
   return (
     <div style={{ display: 'grid', gap: 18 }}>
       {/* Encabezado ejecutivo corporativo */}
-      <div className="erp-page-header erp-anim-1" style={{ alignItems: 'flex-end', gap: 12 }}>
+      <div className="erp-page-header erp-users-header erp-anim-1" style={{ alignItems: 'flex-end', gap: 14 }}>
         <div>
-          <h1 className="erp-page-title">Usuarios y Accesos</h1>
-          <p className="erp-page-subtitle">
-            Administra las cuentas del personal, su activación por correo y permisos de acceso.
+          <h1 className="erp-page-title erp-users-title">Usuarios y Accesos</h1>
+          <p className="erp-page-subtitle erp-users-subtitle">
+            Administra las cuentas del personal interno, su verificación por correo y permisos de acceso.
           </p>
         </div>
 
         <button
           type="button"
           onClick={abrirModalCrear}
-          className="erp-btn erp-btn--primario erp-btn--pill"
+          className="erp-btn erp-btn--primario erp-btn--pill erp-btn-user-primary"
         >
           <ErpIcon name="plus" size={15} />
           <span>Registrar Usuario</span>
@@ -736,60 +841,90 @@ export default function UsuariosAdminPage() {
 
       {/* Alerta crítica solo si falla la carga inicial del directorio */}
       {errorGeneral && (
-        <div className="erp-users-alert erp-users-alert--error" role="alert">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ErpIcon name="alert" size={16} />
-            <span>{errorGeneral}</span>
+        <div className="erp-soft-alert erp-soft-alert--error" role="alert">
+          <span className="erp-soft-alert__ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="17" y1="7" x2="7" y2="17" />
+              <line x1="7" y1="7" x2="17" y2="17" />
+            </svg>
+          </span>
+          <div className="erp-soft-alert__body">
+            <strong className="erp-soft-alert__title">No se pudo cargar el directorio</strong>
+            <p className="erp-soft-alert__desc">{errorGeneral}</p>
           </div>
         </div>
       )}
 
-      {/* 4 Tarjetas KPI homogéneas --erp-* (ceros siempre en gris neutro) */}
+      {/* 4 Tarjetas KPI ejecutivas --erp-* con íconos pastel y micro-contexto */}
       <div className="erp-user-kpi-grid erp-anim-2">
         <div className="erp-user-kpi">
-          <span className="erp-user-kpi__label">Total de personal</span>
+          <div className="erp-user-kpi__head">
+            <span className="erp-user-kpi__label">Total de personal</span>
+            <span className="erp-user-kpi__ico erp-user-kpi__ico--uva" aria-hidden="true">
+              <ErpIcon name="users" size={16} />
+            </span>
+          </div>
           <div className={`erp-user-kpi__value ${metricas.total === 0 ? 'erp-user-kpi__value--neutro' : ''}`}>
             {metricas.total}
           </div>
+          <span className="erp-user-kpi__meta">Colaboradores en SIGE Candy</span>
         </div>
 
         <div className="erp-user-kpi">
-          <span className="erp-user-kpi__label">Cuentas activas</span>
+          <div className="erp-user-kpi__head">
+            <span className="erp-user-kpi__label">Cuentas activas</span>
+            <span className="erp-user-kpi__ico erp-user-kpi__ico--exito" aria-hidden="true">
+              <ErpIcon name="check" size={16} />
+            </span>
+          </div>
           <div className={`erp-user-kpi__value ${metricas.activos > 0 ? 'erp-user-kpi__value--exito' : 'erp-user-kpi__value--neutro'}`}>
             {metricas.activos}
           </div>
+          <span className="erp-user-kpi__meta">Con acceso habilitado</span>
         </div>
 
         <div className="erp-user-kpi">
-          <span className="erp-user-kpi__label">Pendientes por activar</span>
+          <div className="erp-user-kpi__head">
+            <span className="erp-user-kpi__label">Pendientes por activar</span>
+            <span className="erp-user-kpi__ico erp-user-kpi__ico--alerta" aria-hidden="true">
+              <ErpIcon name="clock" size={16} />
+            </span>
+          </div>
           <div className={`erp-user-kpi__value ${metricas.pendientes > 0 ? 'erp-user-kpi__value--alerta' : 'erp-user-kpi__value--neutro'}`}>
             {metricas.pendientes}
           </div>
+          <span className="erp-user-kpi__meta">En espera de verificación</span>
         </div>
 
         <div className="erp-user-kpi">
-          <span className="erp-user-kpi__label">Dados de baja</span>
+          <div className="erp-user-kpi__head">
+            <span className="erp-user-kpi__label">Dados de baja</span>
+            <span className="erp-user-kpi__ico erp-user-kpi__ico--baja" aria-hidden="true">
+              <ErpIcon name="shield" size={16} />
+            </span>
+          </div>
           <div className={`erp-user-kpi__value ${metricas.inactivos > 0 ? 'erp-user-kpi__value--peligro' : 'erp-user-kpi__value--neutro'}`}>
             {metricas.inactivos}
           </div>
+          <span className="erp-user-kpi__meta">Acceso revocado</span>
         </div>
       </div>
 
       {/* Barra moderna de búsqueda y filtros (.erp-workbar) */}
-      <div className="erp-workbar erp-anim-3" style={{ marginBottom: 0 }}>
+      <div className="erp-workbar erp-workbar--users erp-anim-3" style={{ marginBottom: 0 }}>
         <div className="erp-workbar__filters" style={{ justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, flexWrap: 'wrap', minWidth: 260 }}>
-            <div className="erp-workbar__search" style={{ maxWidth: 380 }}>
+            <div className="erp-workbar__search erp-users-search" style={{ maxWidth: 380 }}>
               <input
                 type="text"
-                className="erp-input"
+                className="erp-input erp-users-search__input"
                 style={{ paddingRight: busqueda ? 34 : 14 }}
                 placeholder="Buscar por nombre, correo o teléfono..."
                 value={busqueda}
                 onChange={e => setBusqueda(e.target.value)}
                 aria-label="Buscar usuarios por nombre, correo o teléfono"
               />
-              <span style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)', pointerEvents: 'none', display: 'inline-flex' }}>
+              <span style={{ position: 'absolute', left: 13, top: '50%', transform: 'translateY(-50%)', color: 'var(--erp-text-muted)', pointerEvents: 'none', display: 'inline-flex' }}>
                 <ErpIcon name="search" size={15} />
               </span>
               {busqueda && (
@@ -832,7 +967,7 @@ export default function UsuariosAdminPage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--erp-text-muted)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+            <span className="erp-users-count-pill">
               {usuariosFiltrados.length} {usuariosFiltrados.length === 1 ? 'registro' : 'registros'}
             </span>
             <button
@@ -893,12 +1028,43 @@ export default function UsuariosAdminPage() {
         )}
       </div>
 
+      {/* Aviso degradado limpio sobre la tabla únicamente cuando existan cuentas bloqueadas por 3 intentos */}
+      {metricas.bloqueados > 0 && (
+        <div className="erp-soft-alert erp-soft-alert--warning erp-soft-alert--banner" role="status">
+          <span className="erp-soft-alert__ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="12" y1="6.5" x2="12" y2="13.5" />
+              <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <div className="erp-soft-alert__body">
+            <strong className="erp-soft-alert__title">
+              {metricas.bloqueados === 1
+                ? '1 cuenta bloqueada por seguridad'
+                : `${metricas.bloqueados} cuentas bloqueadas por seguridad`}
+            </strong>
+            <p className="erp-soft-alert__desc">
+              Se superaron los 3 intentos fallidos de inicio de sesión. Puedes desbloquearla desde la tabla.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setFiltroEstatus(prev => (prev === 'bloqueados' ? 'todos' : 'bloqueados'))
+            }
+            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-user-lock-banner__btn"
+          >
+            {filtroEstatus === 'bloqueados' ? 'Ver todos' : 'Filtrar bloqueados'}
+          </button>
+        </div>
+      )}
+
       {/* Directorio en tabla corporativa .erp-tabla */}
       <div
         key={`usuarios-tabla-${filtroRol}-${filtroEstatus}`}
-        className="erp-tabla-wrap erp-view-switch"
+        className="erp-tabla-wrap erp-tabla-wrap--users erp-view-switch"
       >
-        <table className="erp-tabla">
+        <table className="erp-tabla erp-tabla--users">
           <thead>
             <tr>
               <th>Usuario</th>
@@ -990,18 +1156,15 @@ export default function UsuariosAdminPage() {
                     </td>
 
                     {/* Activación / Verificación de correo */}
-                    <td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
                       {!u.email_confirmado ? (
-                        <span className="erp-badge erp-badge--alerta">
+                        <span className="erp-badge erp-user-verif erp-user-verif--pending">
                           <ErpIcon name="clock" size={12} />
                           <span>Pendiente</span>
                         </span>
                       ) : u.correo_pendiente ? (
                         <div>
-                          <span
-                            className="erp-badge"
-                            style={{ background: '#DBEAFE', color: '#1E40AF' }}
-                          >
+                          <span className="erp-badge erp-user-verif erp-user-verif--info">
                             <ErpIcon name="mail" size={12} />
                             <span>Cambio pendiente</span>
                           </span>
@@ -1010,7 +1173,7 @@ export default function UsuariosAdminPage() {
                           </div>
                         </div>
                       ) : (
-                        <span className="erp-badge erp-badge--exito">
+                        <span className="erp-badge erp-user-verif erp-user-verif--ok">
                           <ErpIcon name="check" size={12} />
                           <span>Verificado</span>
                         </span>
@@ -1018,8 +1181,18 @@ export default function UsuariosAdminPage() {
                     </td>
 
                     {/* Estatus */}
-                    <td>
-                      {u.activo ? (
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {u.bloqueado ? (
+                        <div>
+                          <span className="erp-badge erp-user-status-bloqueado">
+                            <span className="erp-badge__dot" />
+                            <span>Bloqueado</span>
+                          </span>
+                          <div className="erp-user-status-sub">
+                            {Number(u.intentos_fallidos || 3)} intentos fallidos
+                          </div>
+                        </div>
+                      ) : u.activo ? (
                         <span className="erp-badge erp-user-status-activo">
                           <span className="erp-badge__dot" />
                           <span>Activo</span>
@@ -1031,7 +1204,7 @@ export default function UsuariosAdminPage() {
                             <span>Inactivo</span>
                           </span>
                           {u.motivo_baja && (
-                            <div style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 3, maxWidth: 180 }}>
+                            <div style={{ fontSize: 11.5, color: 'var(--erp-text-muted)', marginTop: 3, maxWidth: 180, whiteSpace: 'normal' }}>
                               {u.motivo_baja}
                             </div>
                           )}
@@ -1044,19 +1217,34 @@ export default function UsuariosAdminPage() {
                       {formatearFecha(u.fecha_registro)}
                     </td>
 
-                    {/* Acciones */}
+                    {/* Acciones en una sola línea horizontal */}
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <div className="erp-user-actions-row">
                         {requiereReenvio && (
                           <button
                             type="button"
                             disabled={reenviandoId === u.id_usuario}
                             onClick={() => reenviarVerificacion(u)}
-                            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-btn-user-compact"
                             title="Reenviar enlace de verificación por correo"
                           >
                             <ErpIcon name="mail" size={13} />
                             <span>{reenviandoId === u.id_usuario ? 'Enviando...' : 'Reenviar'}</span>
+                          </button>
+                        )}
+
+                        {u.bloqueado && (
+                          <button
+                            type="button"
+                            onClick={() => abrirModalDesbloqueo(u)}
+                            className="erp-btn erp-btn--sm erp-btn--pill erp-btn-user-desbloquear"
+                            title="Desbloquear cuenta tras intentos fallidos"
+                          >
+                            <svg className="erp-btn-user-desbloquear__ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                              <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+                            </svg>
+                            <span>Desbloquear</span>
                           </button>
                         )}
 
@@ -1136,9 +1324,43 @@ export default function UsuariosAdminPage() {
 
             <div className="erp-drawer__body">
               {errorForm && (
-                <div className="erp-user-callout erp-user-callout--danger" role="alert">
-                  <ErpIcon name="alert" size={16} style={{ marginTop: 1, flexShrink: 0 }} />
-                  <span style={{ fontWeight: 600 }}>{errorForm}</span>
+                <ErpAlerta variante="error" compacto titulo="Revisa la información">
+                  {errorForm}
+                </ErpAlerta>
+              )}
+
+              {usuarioEditandoActual?.bloqueado && (
+                <div className="erp-soft-alert erp-soft-alert--warning erp-soft-alert--stack" role="status">
+                  <div className="erp-soft-alert__row">
+                    <span className="erp-soft-alert__ico" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                        <line x1="12" y1="6.5" x2="12" y2="13.5" />
+                        <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none" />
+                      </svg>
+                    </span>
+                    <div className="erp-soft-alert__body">
+                      <strong className="erp-soft-alert__title">Cuenta bloqueada por seguridad</strong>
+                      <p className="erp-soft-alert__desc">
+                        Se registraron {Number(usuarioEditandoActual.intentos_fallidos || 3)} intentos fallidos de sesión
+                        {usuarioEditandoActual.fecha_bloqueo
+                          ? ` el ${formatearFecha(usuarioEditandoActual.fecha_bloqueo)}`
+                          : ''}
+                        .
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => abrirModalDesbloqueo(usuarioEditandoActual)}
+                    className="erp-btn erp-btn--sm erp-btn--pill erp-btn-user-desbloquear"
+                    style={{ alignSelf: 'flex-start', marginLeft: 38 }}
+                  >
+                    <svg className="erp-btn-user-desbloquear__ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                      <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+                    </svg>
+                    <span>Desbloquear cuenta</span>
+                  </button>
                 </div>
               )}
 
@@ -1194,21 +1416,15 @@ export default function UsuariosAdminPage() {
 
                 {/* Aviso corporativo de activación por correo */}
                 {!modoEdicion && (
-                  <div className="erp-user-callout">
-                    <ErpIcon name="mail" size={16} style={{ marginTop: 2, flexShrink: 0, color: 'var(--erp-uva)' }} />
-                    <span>
-                      Al registrar al usuario, <strong>SIGE Candy enviará un enlace de activación</strong> al correo capturado. El colaborador deberá abrirlo para validar su cuenta y crear su propia contraseña.
-                    </span>
-                  </div>
+                  <ErpAlerta variante="morado" compacto titulo="Activación por correo">
+                    Al registrar al usuario, <strong>SIGE Candy enviará un enlace de activación</strong> al correo capturado. El colaborador deberá abrirlo para validar su cuenta y crear su propia contraseña.
+                  </ErpAlerta>
                 )}
 
                 {correoCambioEnModal && (
-                  <div className="erp-user-callout erp-user-callout--info">
-                    <ErpIcon name="mail" size={16} style={{ marginTop: 2, flexShrink: 0 }} />
-                    <span>
-                      Detectamos un cambio de correo. Al guardar, se enviará un enlace de confirmación a <strong>{form.email}</strong> para verificar que exista antes de reemplazar el correo actual.
-                    </span>
-                  </div>
+                  <ErpAlerta variante="morado" compacto titulo="Confirmación de nuevo correo">
+                    Detectamos un cambio de correo. Al guardar, se enviará un enlace de confirmación a <strong>{form.email}</strong> para verificar que exista antes de reemplazar el correo actual.
+                  </ErpAlerta>
                 )}
               </section>
 
@@ -1346,25 +1562,15 @@ export default function UsuariosAdminPage() {
                   </div>
                 </div>
 
-                {/* Bloque informativo de impacto (amarillo cálido para baja / lavanda limpio para reactivación) */}
+                {/* Bloque informativo de impacto (ámbar para baja / verde esmeralda para reactivación) */}
                 {esBaja ? (
-                  <div className="erp-user-callout erp-user-callout--warm">
-                    <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
-                      <ErpIcon name="alert" size={15} />
-                    </span>
-                    <span>
-                      El acceso de <strong>{usuarioBaja.nombre_completo}</strong> a <strong>SIGE Candy</strong> se bloqueará de inmediato. Su historial en la bitácora y registros permanecerá intacto.
-                    </span>
-                  </div>
+                  <ErpAlerta variante="alerta" compacto titulo="Bloqueo inmediato de acceso">
+                    El acceso de <strong>{usuarioBaja.nombre_completo}</strong> a <strong>SIGE Candy</strong> se bloqueará de inmediato. Su historial en la bitácora y registros permanecerá intacto.
+                  </ErpAlerta>
                 ) : (
-                  <div className="erp-user-callout">
-                    <span className="erp-user-callout__ico erp-user-callout__ico--uva" aria-hidden="true">
-                      <ErpIcon name="check" size={15} />
-                    </span>
-                    <span>
-                      Al confirmar, se restablecerá el acceso de <strong>{usuarioBaja.nombre_completo}</strong> a <strong>SIGE Candy</strong> con su rol asignado, manteniendo su historial intacto.
-                    </span>
-                  </div>
+                  <ErpAlerta variante="exito" compacto titulo="Restablecimiento de acceso">
+                    Al confirmar, se restablecerá el acceso de <strong>{usuarioBaja.nombre_completo}</strong> a <strong>SIGE Candy</strong> con su rol asignado, manteniendo su historial intacto.
+                  </ErpAlerta>
                 )}
 
                 {esBaja && (
@@ -1416,6 +1622,113 @@ export default function UsuariosAdminPage() {
           </div>
         );
       })(), document.body)}
+
+      {/* ══════════ MODAL COMPACTA DE CONFIRMACIÓN DE DESBLOQUEO (PORTAL) ══════════ */}
+      {usuarioDesbloqueo && typeof document !== 'undefined' && createPortal(
+        <div
+          className={`erp-unlock-backdrop ${cerrandoModalDesbloqueo ? 'cerrando' : ''}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="erp-modal-desbloqueo-titulo"
+          onClick={cerrarModalDesbloqueo}
+        >
+          <div
+            className={`erp-unlock-modal ${cerrandoModalDesbloqueo ? 'cerrando' : ''}`}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="erp-unlock-modal__head">
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <span className="erp-unlock-eyebrow">
+                  <ErpIcon name="shield" size={12.5} />
+                  <span>Seguridad de acceso</span>
+                </span>
+                <h2 id="erp-modal-desbloqueo-titulo" className="erp-unlock-modal__title">
+                  Confirmar desbloqueo de cuenta
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={cerrarModalDesbloqueo}
+                disabled={desbloqueando}
+                className="erp-modal__close"
+                aria-label="Cerrar confirmación de desbloqueo"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="erp-unlock-modal__body">
+              <div className="erp-soft-alert erp-soft-alert--warning erp-soft-alert--compact">
+                <span className="erp-soft-alert__ico" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                    <line x1="12" y1="6.5" x2="12" y2="13.5" />
+                    <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none" />
+                  </svg>
+                </span>
+                <div className="erp-soft-alert__body">
+                  <strong className="erp-soft-alert__title">
+                    Cuenta bloqueada por intento de sesión fallido más de una vez
+                  </strong>
+                  <p className="erp-soft-alert__desc">
+                    {Number(usuarioDesbloqueo.intentos_fallidos || 3)} intentos fallidos
+                    {usuarioDesbloqueo.fecha_bloqueo
+                      ? ` · Bloqueada el ${new Date(usuarioDesbloqueo.fecha_bloqueo).toLocaleString('es-MX', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="erp-unlock-modal__user">
+                <div className="erp-user-avatar">
+                  {obtenerIniciales(usuarioDesbloqueo.nombre_completo)}
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ display: 'block', fontSize: 13.5, color: 'var(--erp-text)' }}>
+                    {usuarioDesbloqueo.nombre_completo}
+                  </strong>
+                  <span style={{ fontSize: 12, color: 'var(--erp-text-muted)' }}>
+                    {usuarioDesbloqueo.email}
+                  </span>
+                </div>
+              </div>
+
+              <p className="erp-unlock-modal__question">
+                ¿Deseas confirmar el desbloqueo de la cuenta? El contador de intentos fallidos se restablecerá a <strong>0</strong> y el colaborador podrá volver a iniciar sesión en SIGE Candy.
+              </p>
+            </div>
+
+            <footer className="erp-unlock-modal__foot">
+              <button
+                type="button"
+                disabled={desbloqueando}
+                onClick={cerrarModalDesbloqueo}
+                className="erp-btn erp-btn--secundario erp-btn--pill"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={desbloqueando}
+                onClick={confirmarDesbloqueoUsuario}
+                className="erp-btn erp-btn--primario erp-btn--pill erp-btn-user-primary"
+              >
+                <ErpIcon name="check" size={15} />
+                <span>{desbloqueando ? 'Desbloqueando...' : 'Confirmar desbloqueo'}</span>
+              </button>
+            </footer>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

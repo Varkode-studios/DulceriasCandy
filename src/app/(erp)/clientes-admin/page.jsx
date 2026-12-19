@@ -36,6 +36,7 @@ import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 
 /* ─────────── CATÁLOGOS SAT (CFDI 4.0), MOTIVOS DE SALDO Y CONSTANTES ─────────── */
 
@@ -1068,12 +1069,9 @@ export default function ClientesAdminPage() {
 
       {/* Aviso crítico solo si falla la carga inicial de la cartera */}
       {errorGeneral && (
-        <div className="erp-users-alert erp-users-alert--error" role="alert">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ErpIcon name="alert" size={16} />
-            <span>{errorGeneral}</span>
-          </div>
-        </div>
+        <ErpAlerta variante="error" banner titulo="No se pudo cargar la cartera">
+          {errorGeneral}
+        </ErpAlerta>
       )}
 
       {/* 5 Tarjetas KPI Homogéneas Clicables (ceros siempre neutros) */}
@@ -1683,10 +1681,9 @@ export default function ClientesAdminPage() {
 
               <div className="erp-drawer__body" style={{ paddingBottom: 28 }}>
                 {errorExpediente && (
-                  <div className="erp-user-callout erp-user-callout--danger" role="alert">
-                    <ErpIcon name="alert" size={16} style={{ marginTop: 1, flexShrink: 0 }} />
-                    <span style={{ fontWeight: 600 }}>{errorExpediente}</span>
-                  </div>
+                  <ErpAlerta variante="error" compacto titulo="No se pudo guardar el expediente">
+                    {errorExpediente}
+                  </ErpAlerta>
                 )}
 
                 <div key={tabExpediente} className="erp-view-switch" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -2310,21 +2307,15 @@ export default function ClientesAdminPage() {
                   </div>
                 </div>
 
-                {/* Aviso amarillo cálido de Política Cero Efectivo */}
-                <div className="erp-user-callout erp-user-callout--warm">
-                  <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
-                    <ErpIcon name="wallet" size={15} />
-                  </span>
-                  <span>
-                    <strong>Política cero efectivo:</strong> no se realizan reembolsos en dinero físico. Toda compensación o garantía aprobada se abona de forma auditable al monedero del cliente.
-                  </span>
-                </div>
+                {/* Aviso de Política Cero Efectivo */}
+                <ErpAlerta variante="alerta" compacto titulo="Política cero efectivo">
+                  No se realizan reembolsos en dinero físico. Toda compensación o garantía aprobada se abona de forma auditable al monedero del cliente.
+                </ErpAlerta>
 
                 {errorSaldo && (
-                  <div className="erp-user-callout erp-user-callout--danger" role="alert">
-                    <ErpIcon name="alert" size={16} style={{ marginTop: 1, flexShrink: 0 }} />
-                    <span style={{ fontWeight: 600 }}>{errorSaldo}</span>
-                  </div>
+                  <ErpAlerta variante="error" compacto titulo="No se pudo aplicar el movimiento">
+                    {errorSaldo}
+                  </ErpAlerta>
                 )}
 
                 <section className="erp-form-section">
@@ -2482,14 +2473,9 @@ export default function ClientesAdminPage() {
             </header>
 
             <div className="erp-drawer__body">
-              <div className="erp-user-callout erp-user-callout--warm">
-                <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
-                  <ErpIcon name="star" size={15} />
-                </span>
-                <span>
-                  Define las metas acumuladas que los compradores deben alcanzar para <strong>desbloquear beneficios Candy Plus automáticamente</strong> al completar sus pedidos.
-                </span>
-              </div>
+              <ErpAlerta variante="morado" compacto titulo="Beneficios automáticos Candy Plus">
+                Define las metas acumuladas que los compradores deben alcanzar para <strong>desbloquear beneficios Candy Plus automáticamente</strong> al completar sus pedidos.
+              </ErpAlerta>
 
               <section className="erp-form-section">
                 <div className="erp-form-section__head">
@@ -2680,26 +2666,16 @@ export default function ClientesAdminPage() {
 
                 {/* Bloque de impacto */}
                 {esSuspension ? (
-                  <div className="erp-user-callout erp-user-callout--warm">
-                    <span className="erp-user-callout__ico erp-user-callout__ico--warm" aria-hidden="true">
-                      <ErpIcon name="alert" size={15} />
-                    </span>
-                    <span>
-                      Al suspender a <strong>{clienteBaja.nombre_completo}</strong>, no podrá finalizar compras en la tienda en línea hasta ser reactivado. Su historial y saldo permanecerán intactos
-                      {clienteBaja.es_personal_interno
-                        ? ', y su acceso interno a SIGE Candy NO se verá afectado.'
-                        : ' (si esta cuenta también pertenece a personal interno, su acceso a SIGE Candy permanece intacto).'}
-                    </span>
-                  </div>
+                  <ErpAlerta variante="alerta" compacto titulo="Suspensión en tienda en línea">
+                    Al suspender a <strong>{clienteBaja.nombre_completo}</strong>, no podrá finalizar compras en la tienda en línea hasta ser reactivado. Su historial y saldo permanecerán intactos
+                    {clienteBaja.es_personal_interno
+                      ? ', y su acceso interno a SIGE Candy NO se verá afectado.'
+                      : ' (si esta cuenta también pertenece a personal interno, su acceso a SIGE Candy permanece intacto).'}
+                  </ErpAlerta>
                 ) : (
-                  <div className="erp-user-callout">
-                    <span className="erp-user-callout__ico erp-user-callout__ico--uva" aria-hidden="true">
-                      <ErpIcon name="check" size={15} />
-                    </span>
-                    <span>
-                      Se restablecerá el acceso de compra en la tienda en línea para <strong>{clienteBaja.nombre_completo}</strong>, conservando su historial de pedidos y saldo a favor.
-                    </span>
-                  </div>
+                  <ErpAlerta variante="exito" compacto titulo="Reactivación de cuenta">
+                    Se restablecerá el acceso de compra en la tienda en línea para <strong>{clienteBaja.nombre_completo}</strong>, conservando su historial de pedidos y saldo a favor.
+                  </ErpAlerta>
                 )}
 
                 {esSuspension && (

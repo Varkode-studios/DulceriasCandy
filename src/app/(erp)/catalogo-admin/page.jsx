@@ -62,6 +62,7 @@ import {
 } from '@/lib/erp/permisosCatalogo';
 import ErpImportarExcel from '@/components/erp/ErpImportarExcel';
 import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 import {
   analizarNombreFotoProducto,
   eliminarArchivoStorageProducto,
@@ -5230,12 +5231,11 @@ export default function CatalogoAdminPage() {
                   </div>
                 </div>
 
-                {/* Aviso de existencias / foto en píldora ámbar limpia */}
+                {/* Aviso de existencias / foto con alerta degradada corporativa */}
                 {avisoStockTexto && (
-                  <div className="erp-preview-alert-pill" role="status">
-                    <ErpIcon name="alert" size={14} style={{ flexShrink: 0 }} />
-                    <span>{avisoStockTexto}</span>
-                  </div>
+                  <ErpAlerta variante="alerta" compacto style={{ marginTop: 10 }}>
+                    {avisoStockTexto}
+                  </ErpAlerta>
                 )}
               </div>
 
@@ -5632,36 +5632,45 @@ export default function CatalogoAdminPage() {
 
             <div className="erp-drawer__body">
               {esBolsaCelofanSistema && (
-                <div style={{ background: 'var(--erp-amber-bg)', border: '1px solid var(--erp-amber-border)', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: 'var(--erp-amber-text)', lineHeight: 1.45 }}>
-                  <b>Artículo vinculado al calculador de Aguinaldos (<code>fie-06</code>):</b> La tienda suma este producto automáticamente para las bolsitas vacías. Mantén sus piezas por paquete mayores a 0 y el producto publicado para no afectar el cálculo.
-                </div>
+                <ErpAlerta
+                  variante="alerta"
+                  compacto
+                  titulo={
+                    <>
+                      Artículo vinculado al calculador de Aguinaldos (<code>fie-06</code>)
+                    </>
+                  }
+                >
+                  La tienda suma este producto automáticamente para las bolsitas vacías. Mantén sus piezas por paquete mayores a 0 y el producto publicado para no afectar el cálculo.
+                </ErpAlerta>
               )}
 
               {prodSeleccionado.activo === false && (
-                <div style={{ background: 'var(--erp-danger-bg)', border: '1px solid var(--erp-danger-border)', borderRadius: 12, padding: '12px 14px', display: 'grid', gap: 6 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <b style={{ fontSize: 12.5, color: 'var(--erp-danger-text)' }}>
-                      Motivo de baja: {prodSeleccionado.motivo_baja || 'Retirado del catálogo'}
-                    </b>
-                    <span style={{ fontSize: 11, color: 'var(--erp-danger-text)', fontWeight: 600 }}>
-                      Por: {prodSeleccionado.baja_por || 'Administrador'}
-                    </span>
+                <ErpAlerta
+                  variante="error"
+                  compacto
+                  titulo={`Motivo de baja: ${prodSeleccionado.motivo_baja || 'Retirado del catálogo'}`}
+                >
+                  <div>
+                    Registrado por <strong>{prodSeleccionado.baja_por || 'Administrador'}</strong>.
                   </div>
                   {prodSeleccionado.comentario_baja && (
-                    <p style={{ fontSize: 12, margin: 0, color: 'var(--erp-text)' }}>
+                    <div style={{ marginTop: 4 }}>
                       Nota: “{prodSeleccionado.comentario_baja}”
-                    </p>
+                    </div>
                   )}
-                </div>
+                </ErpAlerta>
               )}
 
               {!permisos.puedeGestionarComercial && (
-                <div className="erp-rbac-notice" role="status">
-                  <ErpIcon name="shield" size={15} />
-                  <span>
-                    <b>Solo lectura en datos comerciales:</b> precios, descuentos y configuración de SKU corresponden a Dirección o Ejecutivo Comercial CRM. Puedes editar libremente la <b>Galería del Producto</b> abajo.
-                  </span>
-                </div>
+                <ErpAlerta
+                  variante="morado"
+                  icono="escudo"
+                  compacto
+                  titulo="Solo lectura en datos comerciales"
+                >
+                  Precios, descuentos y configuración de SKU corresponden a Dirección o Ejecutivo Comercial CRM. Puedes editar libremente la <strong>Galería del Producto</strong> abajo.
+                </ErpAlerta>
               )}
 
               <fieldset

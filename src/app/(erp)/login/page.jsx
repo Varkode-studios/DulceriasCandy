@@ -42,8 +42,7 @@ import { createClient } from '@/lib/supabase/client';
 import {
   MODULOS_AUDITORIA,
   registrarAuditoria,
-  registrarInicioSesion,
-  registrarIntentoFallido
+  registrarInicioSesion
 } from '@/lib/erp/auditoria';
 import ErpAbejitaIcon from '@/components/erp/ErpAbejitaIcon';
 import ErpIcon from '@/components/erp/ErpIcon';
@@ -268,8 +267,29 @@ export default function LoginErpPage() {
   const [verNuevaPass, setVerNuevaPass] = useState(false);
 
   const [error, setError] = useState('');
+  const [alertaLogin, setAlertaLogin] = useState(null);
+  const seqAlertaRef = useRef(0);
   const [cargando, setCargando] = useState(false);
   const [rolActivoDemo, setRolActivoDemo] = useState(null);
+
+  /**
+   * Emite una alerta estructurada para la vista de inicio de sesión incrementando su contador
+   * `seq` para reproducir siempre la transición de entrada y micro-sacudida al repetir un fallo.
+   *
+   * @param {'error'|'alerta'|'bloqueado'} tipo Severidad visual de la tarjeta.
+   * @param {string} titulo Encabezado principal en negrita.
+   * @param {string} detalle Subtítulo claro de orientación al colaborador.
+   * @returns {void}
+   */
+  function emitirAlertaLogin(tipo, titulo, detalle) {
+    seqAlertaRef.current += 1;
+    setAlertaLogin({
+      tipo,
+      titulo,
+      detalle,
+      seq: seqAlertaRef.current
+    });
+  }
 
   /* ─────────── INTERCEPCIÓN DE ENLACES DE CORREO (PKCE Y HASH) ─────────── */
 
@@ -438,9 +458,9 @@ export default function LoginErpPage() {
   /**
    * Procesa el formulario de inicio de sesión corporativo:
    * - Permite ingreso rápido si el correo coincide con un perfil demo y contraseña >= 4 caracteres.
-   * - En modo real autentica con `supabase.auth.signInWithPassword`, valida pertenencia a
-   *   `tbl_perfiles_usuarios`, verifica que el rol esté en `ROLES_ERP_PERMITIDOS` y que la
-   *   cuenta esté activa; en caso contrario audita el intento fallido y revoca la sesión.
+   * - En modo real delega la validación a `POST /api/erp/auth/intento-login` en servidor (que
+   *   controla el conteo de 3 intentos fallidos, bloqueo en BD, reinicio en éxito y auditoría)
+   *   y sincroniza la sesión en cliente con `supabase.auth.setSession(...)`.
    *
    * @param {React.FormEvent<HTMLFormElement>} e Evento de envío del formulario de login.
    * @returns {Promise<void>}
@@ -454,74 +474,116 @@ export default function LoginErpPage() {
 
     const cuentaDemo = CUENTAS_ROLES.find(c => c.correo.toLowerCase() === correoLimpio);
     if (cuentaDemo && password.length >= 4) {
+      setAlertaLogin(null);
       await entrarConPerfil(cuentaDemo);
       return;
     }
 
-    const { data, error: authErr } = await supabase.auth.signInWithPassword({
-      email: correoLimpio,
-      password
-    });
+    try {
+      const res = await fetch('/api/erp/auth/intento-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: correoLimpio,
+          password
+        })
+      });
 
-    if (authErr || !data?.user) {
-      const msg = String(authErr?.message || '').toLowerCase();
-      let motivoAuditoria = 'Credenciales inválidas o cuenta no autorizada';
+      const data = await res.json().catch(() => ({}));
 
-      if (msg.includes('email not confirmed')) {
-        motivoAuditoria = 'Cuenta pendiente de activación por correo';
-        setError('Tu cuenta aún no ha sido activada. Revisa tu correo electrónico y haz clic en el enlace de activación.');
-      } else if (msg.includes('banned')) {
-        motivoAuditoria = 'Cuenta suspendida o dada de baja';
-        setError('Tu cuenta se encuentra inactiva o dada de baja. Contacta al Administrador de SIGE Candy.');
-      } else {
-        setError('Credenciales inválidas o cuenta no autorizada en el Nodo Central 2 Norte.');
+      if (!res.ok || !data?.ok || !data?.session || !data?.perfil) {
+        const estado = data?.estado || 'error_simple';
+
+        if (estado === 'ultimo_intento') {
+          emitirAlertaLogin(
+            'alerta',
+            'Te queda 1 intento disponible',
+            'Si vuelves a fallar, tu cuenta se bloqueará por seguridad y deberá desbloquearla un Administrador.'
+          );
+        } else if (estado === 'bloqueado') {
+          emitirAlertaLogin(
+            'bloqueado',
+            'Cuenta bloqueada por seguridad',
+            'Se superaron los 3 intentos fallidos. Solicita el desbloqueo a Dirección / Administrador.'
+          );
+        } else if (estado === 'pendiente_activacion') {
+          emitirAlertaLogin(
+            'alerta',
+            'Cuenta pendiente de activación',
+            'Revisa tu correo electrónico y haz clic en el enlace de activación antes de ingresar.'
+          );
+        } else if (estado === 'baja') {
+          emitirAlertaLogin(
+            'bloqueado',
+            'Cuenta inactiva o dada de baja',
+            'Contacta a Dirección / Administrador para solicitar reactivación.'
+          );
+        } else if (estado === 'sin_permisos') {
+          emitirAlertaLogin(
+            'error',
+            'Acceso denegado',
+            'Esta cuenta no tiene permisos de colaborador de SIGE Candy.'
+          );
+        } else if (estado === 'error_servidor') {
+          emitirAlertaLogin(
+            'error',
+            'No se pudo validar el acceso',
+            data?.mensaje || 'Inténtalo nuevamente en unos segundos.'
+          );
+        } else {
+          emitirAlertaLogin(
+            'error',
+            'Correo o contraseña incorrectos',
+            'Verifica tus datos e inténtalo de nuevo.'
+          );
+        }
+
+        setCargando(false);
+        return;
       }
 
-      await registrarIntentoFallido(supabase, {
-        correo: correoLimpio,
-        motivo: motivoAuditoria
+      if (!ROLES_ERP_PERMITIDOS.includes(data.perfil.rol)) {
+        emitirAlertaLogin(
+          'error',
+          'Acceso denegado',
+          'Esta cuenta no tiene permisos de colaborador de SIGE Candy.'
+        );
+        setCargando(false);
+        return;
+      }
+
+      const { error: setSessErr } = await supabase.auth.setSession({
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token
       });
 
-      setCargando(false);
-      return;
-    }
+      if (setSessErr) {
+        emitirAlertaLogin(
+          'error',
+          'No se pudo inicializar la sesión',
+          'Intenta iniciar sesión nuevamente.'
+        );
+        setCargando(false);
+        return;
+      }
 
-    const { data: perfil, error: perfilErr } = await supabase
-      .from('tbl_perfiles_usuarios')
-      .select('id_usuario, nombre_completo, email, rol, sucursal_asignada, activo')
-      .eq('id_usuario', data.user.id)
-      .single();
-
-    if (perfilErr || !perfil || !ROLES_ERP_PERMITIDOS.includes(perfil.rol)) {
-      await registrarIntentoFallido(supabase, {
-        correo: correoLimpio,
-        motivo: 'Cuenta sin permisos de colaborador de SIGE Candy'
+      setAlertaLogin(null);
+      await entrarConPerfil({
+        id_usuario: data.perfil.id_usuario,
+        rol: data.perfil.rol,
+        nombre: data.perfil.nombre || correoLimpio,
+        correo: data.perfil.correo || correoLimpio,
+        sucursal_asignada: data.perfil.sucursal_asignada || null,
+        modo: 'auth'
       });
-      await supabase.auth.signOut();
-      setError('Acceso denegado: Esta cuenta no tiene permisos de colaborador de SIGE Candy.');
+    } catch {
+      emitirAlertaLogin(
+        'error',
+        'Error de conexión',
+        'No se pudo conectar con el servidor de acceso. Verifica tu red e inténtalo de nuevo.'
+      );
       setCargando(false);
-      return;
     }
-
-    if (perfil.activo === false) {
-      await registrarIntentoFallido(supabase, {
-        correo: correoLimpio,
-        motivo: `Cuenta dada de baja (${perfil.nombre_completo || correoLimpio})`
-      });
-      await supabase.auth.signOut();
-      setError('Tu cuenta ha sido dada de baja. Contacta a Dirección / Administración.');
-      setCargando(false);
-      return;
-    }
-
-    await entrarConPerfil({
-      id_usuario: perfil.id_usuario,
-      rol: perfil.rol,
-      nombre: perfil.nombre_completo || data.user.email,
-      correo: perfil.email || data.user.email,
-      sucursal_asignada: perfil.sucursal_asignada || null,
-      modo: 'auth'
-    });
   }
 
   /**
@@ -713,17 +775,54 @@ export default function LoginErpPage() {
                     Ingresa tus credenciales de colaborador para acceder a SIGE Candy.
                   </p>
 
-                  {error && (
-                    <div className="erp-login-alert" role="alert">
-                      <ErpIcon name="alert" size={16} />
-                      <span>{error}</span>
+                  {alertaLogin ? (
+                    <div
+                      key={alertaLogin.seq}
+                      className={`erp-login-alert erp-login-alert--${alertaLogin.tipo} ${alertaLogin.seq > 1 ? 'erp-login-alert--repeat' : ''}`}
+                      role="alert"
+                    >
+                      <span className="erp-login-alert__ico" aria-hidden="true">
+                        {alertaLogin.tipo === 'bloqueado' ? (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                            <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                          </svg>
+                        ) : alertaLogin.tipo === 'alerta' ? (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                            <line x1="12" y1="6.5" x2="12" y2="13.5" />
+                            <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none" />
+                          </svg>
+                        ) : (
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                            <line x1="17" y1="7" x2="7" y2="17" />
+                            <line x1="7" y1="7" x2="17" y2="17" />
+                          </svg>
+                        )}
+                      </span>
+                      <div className="erp-login-alert__body">
+                        <strong className="erp-login-alert__title">{alertaLogin.titulo}</strong>
+                        <p className="erp-login-alert__desc">{alertaLogin.detalle}</p>
+                      </div>
                     </div>
-                  )}
+                  ) : error ? (
+                    <div className="erp-login-alert erp-login-alert--error" role="alert">
+                      <span className="erp-login-alert__ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="17" y1="7" x2="7" y2="17" />
+                          <line x1="7" y1="7" x2="17" y2="17" />
+                        </svg>
+                      </span>
+                      <div className="erp-login-alert__body">
+                        <strong className="erp-login-alert__title">Aviso de acceso</strong>
+                        <p className="erp-login-alert__desc">{error}</p>
+                      </div>
+                    </div>
+                  ) : null}
 
                   <form onSubmit={iniciarConFormulario} className="erp-login-form">
                     <div>
                       <label htmlFor="erp-correo" className="erp-login-label">
-                        Correo electrónico corporativo
+                        Correo electrónico
                       </label>
                       <div className="erp-login-field">
                         <span className="erp-login-field__ico" aria-hidden="true">
@@ -735,7 +834,7 @@ export default function LoginErpPage() {
                           required
                           autoComplete="username"
                           className="erp-login-field__input"
-                          placeholder="nombre@dulceriascandy.com"
+                          placeholder="nombre@correo.com"
                           value={correo}
                           onChange={e => setCorreo(e.target.value)}
                         />
@@ -751,6 +850,7 @@ export default function LoginErpPage() {
                           type="button"
                           onClick={() => {
                             setError('');
+                            setAlertaLogin(null);
                             setCorreoRecuperacion(correo);
                             setVista('recuperar');
                           }}
@@ -818,8 +918,16 @@ export default function LoginErpPage() {
 
                   {error && (
                     <div className="erp-login-alert" role="alert">
-                      <ErpIcon name="alert" size={16} />
-                      <span>{error}</span>
+                      <span className="erp-login-alert__ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="7" y1="7" x2="17" y2="17" />
+                          <line x1="17" y1="7" x2="7" y2="17" />
+                        </svg>
+                      </span>
+                      <div className="erp-login-alert__body">
+                        <strong className="erp-login-alert__title">No se pudo enviar el enlace</strong>
+                        <p className="erp-login-alert__desc">{error}</p>
+                      </div>
                     </div>
                   )}
 
@@ -920,8 +1028,16 @@ export default function LoginErpPage() {
 
                   {error && (
                     <div className="erp-login-alert" role="alert">
-                      <ErpIcon name="alert" size={16} />
-                      <span>{error}</span>
+                      <span className="erp-login-alert__ico" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="7" y1="7" x2="17" y2="17" />
+                          <line x1="17" y1="7" x2="7" y2="17" />
+                        </svg>
+                      </span>
+                      <div className="erp-login-alert__body">
+                        <strong className="erp-login-alert__title">No se pudo actualizar la contraseña</strong>
+                        <p className="erp-login-alert__desc">{error}</p>
+                      </div>
                     </div>
                   )}
 

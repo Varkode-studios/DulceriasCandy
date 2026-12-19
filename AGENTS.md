@@ -93,6 +93,13 @@
   - `blanco`: superficies magenta, encabezados oscuros (`/login`) y estados de carga sobre fondo oscuro.
 - **Regla de uso:** Al crear nuevos módulos, estados vacíos o pantallas de SIGE Candy, reutilizar siempre `ErpAbejitaIcon` (nunca insertar logos PNG antiguos ni emojis). Reservar la ilustración completa `public/img/abejitaCandy.png` exclusivamente para la pantalla de bienvenida `/inicio`.
 
+### Notificaciones Corporativas (Toast Superior Derecho)
+- **Estándar obligatorio en SIGE Candy:** toda acción de escritura en el ERP (alta, baja, edición, actualización, suspensión, reactivación, desbloqueo, guardado o publicación) debe confirmar su resultado exclusivamente mediante `notificarExito`, `notificarInfo`, `notificarAlerta` o `notificarError` de `src/lib/erp/notificaciones.js` (renderizadas por `<ErpToastHost />` en `layout.jsx`).
+- **Diseño preservado:** conservar siempre la posición superior derecha, el formato píldora corporativo limpio en ciruela/magenta y la animación simétrica de entrada/salida, sin agregar barras de progreso, alertas `window.alert()` ni contenedores de toast paralelos por módulo.
+
+### Alertas y Banners Internos (`<ErpAlerta />`)
+- **Estándar visual:** todos los avisos, advertencias, errores en formularios y franjas informativas de SIGE Candy deben usar `<ErpAlerta variante="alerta|error|morado|exito" />` (`src/components/erp/ErpAlerta.jsx` + `.erp-soft-alert--*` en `globals.css`): sin contorno ni sombra, degradado horizontal suave hacia `transparent`, ícono circular sólido con SVG blanco y sin botón `×`.
+
 ## 7. Reglas de Seguridad y Trabajo del Agente
 - **Repositorio público:** NUNCA escribir ni commitear `.env.local`, `SUPABASE_SERVICE_ROLE_KEY`, tokens PAT ni contraseñas SMTP en código o documentación.
 - **Archivos grandes:** En `catalogo-admin/page.jsx`, `TiendaCandy.jsx`, `MiCuentaPanel.jsx` y `globals.css`, hacer ediciones mínimas y quirúrgicas; evitar reescribir archivos completos innecesariamente.

@@ -13,6 +13,7 @@
 import { useRef, useState } from 'react';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 import {
   ETIQUETAS_VISTA,
   analizarNombreFotoProducto,
@@ -162,10 +163,9 @@ export default function ErpImageGalleryUpload({
       )}
 
       {soloLectura && (
-        <div className="erp-rbac-notice">
-          <ErpIcon name="shield" size={14} />
-          <span>{mensajeSoloLectura}</span>
-        </div>
+        <ErpAlerta variante="morado" icono="escudo" compacto>
+          {mensajeSoloLectura}
+        </ErpAlerta>
       )}
 
       {/* Estado vacío en modo solo lectura */}
