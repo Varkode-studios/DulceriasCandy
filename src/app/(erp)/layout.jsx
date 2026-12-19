@@ -4,7 +4,8 @@
  * @module src/app/(erp)/layout.jsx
  * @description Shell corporativo principal de SIGE Candy (grupo de rutas `(erp)`).
  * Envuelve todas las pantallas internas con la barra lateral RBAC, cabecera con
- * breadcrumbs, perfil del colaborador activo y host global de notificaciones.
+ * breadcrumbs, buscador rápido `Ctrl + K` (`ErpCommandPalette`), indicador `En línea`,
+ * perfil del colaborador activo y host global de notificaciones.
  *
  * Cómo funciona internamente:
  * - Omite el shell en `/login` para renderizar la pantalla de autenticación a pantalla completa.
@@ -38,6 +39,7 @@ import { createClient } from '@/lib/supabase/client';
 import { registrarCierreSesion } from '@/lib/erp/auditoria';
 import { notificarError, notificarExito } from '@/lib/erp/notificaciones';
 import ErpAbejitaIcon from '@/components/erp/ErpAbejitaIcon';
+import ErpCommandPalette from '@/components/erp/ErpCommandPalette';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpToastHost from '@/components/erp/ErpToastHost';
@@ -59,7 +61,7 @@ const SECCIONES_SIDEBAR = [
         pathnameBase: '/dashboard',
         nombre: 'Panel Ejecutivo',
         icono: 'dashboard',
-        roles: ['admin', 'almacen_2norte', 'cajero_sucursal', 'asesor_crm']
+        roles: ['admin']
       },
       {
         id: 'metricas',
@@ -76,22 +78,13 @@ const SECCIONES_SIDEBAR = [
     titulo: 'Marketing y publicidad',
     modulos: [
       {
-        id: 'catalogo-admin',
-        href: '/catalogo-admin',
-        pathnameBase: '/catalogo-admin',
-        tabCatalogo: 'productos',
-        nombre: 'Catálogo y Precios',
-        icono: 'tag',
-        roles: ['admin']
-      },
-      {
         id: 'promociones-banners',
         href: '/catalogo-admin?tab=banners',
         pathnameBase: '/catalogo-admin',
         tabCatalogo: 'banners',
         nombre: 'Promociones y Banners',
         icono: 'megaphone',
-        roles: ['admin']
+        roles: ['admin', 'marketing']
       }
     ]
   },
@@ -99,6 +92,15 @@ const SECCIONES_SIDEBAR = [
     id: 'ventas',
     titulo: 'Ventas',
     modulos: [
+      {
+        id: 'catalogo-admin',
+        href: '/catalogo-admin',
+        pathnameBase: '/catalogo-admin',
+        tabCatalogo: 'productos',
+        nombre: 'Catálogo y Precios',
+        icono: 'tag',
+        roles: ['admin', 'marketing', 'asesor_crm']
+      },
       {
         id: 'crm-cotizaciones',
         href: '/crm-cotizaciones',
@@ -217,6 +219,7 @@ function resolverSeccionDinamica(area = '') {
  */
 const ETIQUETA_ROL = {
   admin: 'Dirección / Administrador',
+  marketing: 'Marketing y Publicidad',
   almacen_2norte: 'Jefe de Almacén 2 Norte',
   cajero_sucursal: 'Operador Punto de Venta',
   asesor_crm: 'Ejecutivo Comercial CRM'
@@ -282,8 +285,10 @@ export default function ErpLayout({ children }) {
   const [seccionesPlegadas, setSeccionesPlegadas] = useState({});
   const [sidebarColapsado, setSidebarColapsado] = useState(false);
   const [tooltipSidebar, setTooltipSidebar] = useState(null);
+  const [paletaAbierta, setPaletaAbierta] = useState(false);
+  const [esMac, setEsMac] = useState(false);
 
-  // Hidrata la preferencia de sidebar colapsado en cliente sin provocar saltos ni warnings SSR.
+  // Hidrata la preferencia de sidebar colapsado y plataforma de teclado en cliente sin warnings SSR.
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       try {
@@ -291,9 +296,40 @@ export default function ErpLayout({ children }) {
       } catch {
         setSidebarColapsado(false);
       }
+      if (typeof navigator !== 'undefined') {
+        const plat = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '');
+        setEsMac(/mac|iphone|ipad/i.test(plat));
+      }
     });
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  const abrirPaleta = useCallback(() => setPaletaAbierta(true), []);
+  const cerrarPaleta = useCallback(() => setPaletaAbierta(false), []);
+
+  /**
+   * Construye los encabezados de autenticación para consultar `GET /api/erp/busqueda-global`.
+   * Prioriza el token JWT de Supabase Auth y adjunta el correo de sesión local únicamente para
+   * que el servidor aplique el respaldo controlado en entornos de desarrollo.
+   *
+   * @returns {Promise<Record<string, string>>} Encabezados HTTP para la petición de búsqueda.
+   */
+  const obtenerHeadersBusqueda = useCallback(async () => {
+    const headers = {};
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    } catch {}
+
+    if (usuario?.correo) {
+      headers['x-erp-demo-email'] = usuario.correo;
+    }
+    return headers;
+  }, [supabase, usuario]);
 
   /**
    * Alterna el modo expandido (`256px`) y colapsado solo íconos (`74px`) del sidebar,
@@ -624,6 +660,84 @@ export default function ErpLayout({ children }) {
   const tituloActual = esInicioActivo
     ? 'Inicio'
     : moduloActivoObj?.nombre || moduloDinamicoExtra?.nombre_modulo || 'Módulo Operativo';
+
+  // Índice RBAC de módulos disponibles para la paleta de búsqueda rápida (Ctrl + K)
+  const modulosPaleta = [
+    {
+      id: 'inicio',
+      nombre: 'Inicio',
+      seccion: 'General',
+      href: '/inicio',
+      pathnameBase: '/inicio',
+      icono: 'home',
+      palabrasClave: 'bienvenida home principal'
+    },
+    ...seccionesVisibles.flatMap(sec =>
+      sec.items.map(m => ({
+        id: m.id,
+        nombre: m.nombre,
+        seccion: sec.titulo,
+        href: m.href,
+        pathnameBase: m.pathnameBase,
+        tabCatalogo: m.tabCatalogo,
+        icono: m.icono
+      }))
+    ),
+    ...dinamicosPersonalizados.map(mod => ({
+      id: `din-per-${mod.id_modulo}`,
+      nombre: mod.nombre_modulo,
+      seccion: mod.area_departamento || 'Áreas Personalizadas',
+      href: `/modulo/${mod.slug}`,
+      pathnameBase: `/modulo/${mod.slug}`,
+      icono: ICONOS_VALIDOS_MODULO.includes(mod.icono) ? mod.icono : 'folder'
+    }))
+  ];
+
+  /**
+   * Navega al módulo o registro seleccionado desde `ErpCommandPalette`, sincronizando la
+   * sub-pestaña cuando el destino es `/catalogo-admin` y despachando `sige-ver-registro`
+   * cuando el registro pertenece a la misma ruta ya montada para abrir su detalle al instante.
+   *
+   * @param {object} item Elemento seleccionado de la paleta (módulo local o registro remoto).
+   * @returns {void}
+   */
+  function manejarSeleccionPaleta(item) {
+    if (!item?.href) return;
+
+    let rutaDestino = item.pathnameBase || item.href;
+    let verParam = null;
+    let buscarParam = null;
+    let tabParam = null;
+
+    if (typeof window !== 'undefined') {
+      try {
+        const parsed = new URL(item.href, window.location.origin);
+        rutaDestino = parsed.pathname;
+        verParam = parsed.searchParams.get('ver');
+        buscarParam = parsed.searchParams.get('buscar');
+        tabParam = parsed.searchParams.get('tab');
+      } catch {}
+    }
+
+    if (rutaDestino === '/catalogo-admin') {
+      const destTab =
+        item.tabCatalogo === 'banners' || tabParam === 'banners' ? 'banners' : 'productos';
+      setTabCatalogoActivo(destTab);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: destTab }));
+      }
+    }
+
+    router.push(item.href);
+
+    if (typeof window !== 'undefined' && (verParam || buscarParam) && pathname === rutaDestino) {
+      window.dispatchEvent(
+        new CustomEvent('sige-ver-registro', {
+          detail: { ruta: rutaDestino, ver: verParam, buscar: buscarParam },
+        })
+      );
+    }
+  }
 
   /**
    * Alterna el estado plegado/expandido de una sección del menú lateral.
@@ -1172,45 +1286,50 @@ export default function ErpLayout({ children }) {
 
       <div className="erp-content-wrap">
         <header className="erp-topbar" style={{ zIndex: 'var(--erp-z-topbar)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, minWidth: 0 }}>
-            <span style={{ color: 'var(--erp-text-muted)', fontWeight: 500 }}>SIGE Candy</span>
+          {/* Izquierda: Breadcrumb de ubicación */}
+          <div className="erp-topbar__crumb">
+            <span style={{ color: 'var(--erp-text-muted)', fontWeight: 500, flexShrink: 0 }}>SIGE Candy</span>
             {seccionActivaNombre && (
               <>
-                <span style={{ color: 'var(--erp-border-strong)' }}>/</span>
-                <span style={{ color: 'var(--erp-text-2)', fontWeight: 500 }}>{seccionActivaNombre}</span>
+                <span style={{ color: 'var(--erp-border-strong)', flexShrink: 0 }}>/</span>
+                <span className="erp-topbar__crumb-mid">{seccionActivaNombre}</span>
               </>
             )}
-            <span style={{ color: 'var(--erp-border-strong)' }}>/</span>
-            <span style={{ fontWeight: 700, color: 'var(--erp-text)' }}>
-              {tituloActual}
-            </span>
+            <span style={{ color: 'var(--erp-border-strong)', flexShrink: 0 }}>/</span>
+            <span className="erp-topbar__crumb-cur">{tituloActual}</span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-            <div style={{ textAlign: 'right', lineHeight: 1.25 }}>
-              <b style={{ fontSize: 13, fontWeight: 600, display: 'block', color: 'var(--erp-text)' }}>
-                {usuario.nombre}
-              </b>
-              <small style={{ fontSize: 11, color: 'var(--erp-text-muted)', fontWeight: 500 }}>
-                {obtenerSubtituloPerfil(usuario)}
-              </small>
-            </div>
-            <div
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: 'var(--erp-uva)',
-                color: '#FFFFFF',
-                display: 'grid',
-                placeItems: 'center',
-                fontWeight: 700,
-                fontSize: 13,
-                letterSpacing: '0.02em',
-                flexShrink: 0
-              }}
-            >
-              {usuario.nombre?.charAt(0).toUpperCase()}
+          {/* Centro: Buscador rápido píldora Ctrl + K */}
+          <button
+            type="button"
+            onClick={abrirPaleta}
+            className="erp-topbar__search"
+            aria-label="Abrir búsqueda rápida de módulos"
+          >
+            <ErpIcon name="search" size={15} className="erp-topbar__search-ico" />
+            <span className="erp-topbar__search-placeholder">Buscar módulo, cliente, pedido...</span>
+            <kbd className="erp-topbar__search-kbd">{esMac ? '⌘ K' : 'Ctrl + K'}</kbd>
+          </button>
+
+          {/* Derecha: Píldora En línea + Perfil de usuario */}
+          <div className="erp-topbar__right">
+            <span className="erp-topbar__online" title="Conexión activa con SIGE Candy">
+              <span className="erp-topbar__online-dot" aria-hidden="true" />
+              <span>En línea</span>
+            </span>
+
+            <div className="erp-topbar__user">
+              <div className="erp-topbar__user-info">
+                <b className="erp-topbar__user-name" title={usuario.nombre}>
+                  {usuario.nombre}
+                </b>
+                <small className="erp-topbar__user-role">
+                  {obtenerSubtituloPerfil(usuario)}
+                </small>
+              </div>
+              <div className="erp-topbar__avatar" aria-hidden="true">
+                {usuario.nombre?.charAt(0).toUpperCase()}
+              </div>
             </div>
           </div>
         </header>
@@ -1349,6 +1468,15 @@ export default function ErpLayout({ children }) {
         </div>,
         document.body
       )}
+
+      <ErpCommandPalette
+        abierto={paletaAbierta}
+        onAbrir={abrirPaleta}
+        onCerrar={cerrarPaleta}
+        modulos={modulosPaleta}
+        obtenerHeadersAuth={obtenerHeadersBusqueda}
+        onSeleccionar={manejarSeleccionPaleta}
+      />
 
       <ErpToastHost />
     </div>

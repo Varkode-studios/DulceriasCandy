@@ -29,6 +29,7 @@ import { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import ErpIcon from '@/components/erp/ErpIcon';
 import { normalizarClaveCompacta } from '@/lib/erp/imagenesProducto';
+import { obtenerHeadersAuthErp } from '@/lib/erp/permisosCatalogo';
 
 /** Etiqueta mostrada en la vista previa cuando el producto se guarda sin marca (`marca: null`). */
 const SIN_MARCA_DISPLAY = 'Sin marca / Genérico';
@@ -60,9 +61,6 @@ const COLUMNAS_OPCIONALES = [
   { nombre: 'Imagen_2', detalle: '(Opcional) URL pública de la segunda vista (Lado).' },
   { nombre: 'Imagen_3', detalle: '(Opcional) URL pública de la tercera vista (Atrás).' }
 ];
-
-/** Etiquetas de vista asignadas por posición cuando se importan URLs directas en el Excel. */
-const VISTAS_POR_INDICE = ['frente', 'lado', 'atras', 'detalle'];
 
 /**
  * Valida y limpia una posible URL de imagen escrita en una celda del Excel.
@@ -464,21 +462,11 @@ export default function ErpImportarExcel({
     setImportando(true);
     setProgreso(5);
 
-    const ahoraIso = new Date().toISOString();
     const publicarEnWeb = destinoVisibilidad === 'web';
-    const tamanoLote = 100;
-    let procesadas = 0;
 
     try {
-      const urlsPorCodigo = new Map();
       const payloadNuevos = filasNuevas.map(f => {
         const d = f.datos;
-        if (d.imagenes_urls?.length > 0) {
-          urlsPorCodigo.set(String(d.codigo_barras).trim(), {
-            urls: d.imagenes_urls,
-            nombre: d.nombre_dulce
-          });
-        }
         return {
           codigo_barras: d.codigo_barras,
           nombre_dulce: d.nombre_dulce,
@@ -494,64 +482,33 @@ export default function ErpImportarExcel({
           etiqueta_web: 'normal',
           stock_web: 0,
           publicado_web: publicarEnWeb,
-          activo: true,
           imagen_url: d.imagenes_urls?.[0] || null,
-          ultima_modificacion_por: usuarioActual?.nombre || 'Administrador',
-          fecha_ultima_modificacion: ahoraIso
+          imagenes_urls: Array.isArray(d.imagenes_urls) ? d.imagenes_urls : []
         };
       });
 
-      // ignoreDuplicates: true asegura a nivel SQL que NUNCA se sobrescriba un código existente
-      const filasGaleriaInsertar = [];
-      for (let i = 0; i < payloadNuevos.length; i += tamanoLote) {
-        const lote = payloadNuevos.slice(i, i + tamanoLote);
-        const { data: insertados, error } = await supabase
-          .from('tbl_productos')
-          .upsert(lote, { onConflict: 'codigo_barras', ignoreDuplicates: true })
-          .select('id_producto, codigo_barras, nombre_dulce');
+      setProgreso(35);
+      const authHeaders = await obtenerHeadersAuthErp(supabase);
+      const res = await fetch('/api/erp/catalogo', {
+        method: 'POST',
+        headers: {
+          ...authHeaders,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          accion: 'importar_excel',
+          filas: payloadNuevos,
+          nombreArchivo: nombreArchivo || 'excel',
+          omitidos: filasExistentes.length
+        })
+      });
 
-        if (error) throw new Error(`Lote ${i + 1}-${i + lote.length}: ${error.message}`);
-
-        // Si alguna fila nueva traía URLs en Imagen_1..Imagen_3, preparamos su registro en tbl_producto_imagenes
-        (insertados || []).forEach(prod => {
-          const infoFotos = urlsPorCodigo.get(String(prod.codigo_barras).trim());
-          if (!infoFotos) return;
-          infoFotos.urls.forEach((url, idxFoto) => {
-            filasGaleriaInsertar.push({
-              id_producto: prod.id_producto,
-              url,
-              storage_path: null,
-              etiqueta_vista: VISTAS_POR_INDICE[idxFoto] || 'detalle',
-              orden: idxFoto + 1,
-              es_principal: idxFoto === 0,
-              alt_text: `${prod.nombre_dulce} (${VISTAS_POR_INDICE[idxFoto] || 'detalle'})`
-            });
-          });
-        });
-
-        procesadas += lote.length;
-        setProgreso(Math.round((procesadas / payloadNuevos.length) * 100));
+      const dataRes = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(dataRes?.error || 'No se pudo completar la importación de productos.');
       }
 
-      // Insertamos la galería de los productos nuevos que venían con URLs directas en el Excel
-      for (let i = 0; i < filasGaleriaInsertar.length; i += tamanoLote) {
-        const loteGal = filasGaleriaInsertar.slice(i, i + tamanoLote);
-        await supabase.from('tbl_producto_imagenes').insert(loteGal);
-      }
-
-      await supabase.from('tbl_bitacora_auditoria').insert([{
-        modulo: 'Catálogo y Precios',
-        tipo_accion: 'IMPORTACION_EXCEL',
-        id_referencia: nombreArchivo || 'excel',
-        nombre_referencia: `Carga masiva (+${filasNuevas.length} nuevos)`,
-        descripcion_cambio: `Importó desde "${nombreArchivo}": ${filasNuevas.length} productos nuevos (${publicarEnWeb ? 'Publicados en Tienda en Línea' : 'Borrador Solo SIGE Candy'}). Se omitieron ${filasExistentes.length} ya registrados sin sobrescribir.`,
-        valor_anterior: `${productosExistentes.length} productos previos`,
-        valor_nuevo: `+${filasNuevas.length} nuevos (${filasExistentes.length} protegidos)`,
-        usuario_id: usuarioActual?.id_usuario || null,
-        usuario_nombre: usuarioActual?.nombre || 'Administrador',
-        usuario_correo: usuarioActual?.correo || null,
-        usuario_rol: usuarioActual?.rol || 'admin'
-      }]);
+      setProgreso(100);
 
       if (onNotificar) {
         onNotificar(

@@ -26,6 +26,7 @@ const ROLES_ERP_VALIDOS = [
   'almacen_2norte',
   'asesor_crm',
   'cajero_sucursal',
+  'marketing',
 ];
 
 /* ============================================================================

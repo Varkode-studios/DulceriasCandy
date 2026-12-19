@@ -27,6 +27,7 @@
  */
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import {
   publicarPingReabastecimiento,
@@ -42,6 +43,7 @@ import ErpIcon from '@/components/erp/ErpIcon';
  * @returns {JSX.Element} Interfaz operativa del Almacén Nodo Central 2 Norte.
  */
 export default function AlmacenPepsPage() {
+  const router = useRouter();
   const supabase = createClient();
 
   const [lotes, setLotes] = useState([]);
@@ -61,10 +63,6 @@ export default function AlmacenPepsPage() {
     cantidad_inicial: '',
     ubicacion_anaquel: 'Pasillo A - Anaquel 1'
   });
-
-  useEffect(() => {
-    cargarInventarioPeps();
-  }, []);
 
   /* ─────────── CARGA DE DATOS Y UTILIDADES PEPS ─────────── */
 
@@ -96,6 +94,57 @@ export default function AlmacenPepsPage() {
     }
     setCargando(false);
   }
+
+  useEffect(() => {
+    const rafCarga = requestAnimationFrame(() => {
+      cargarInventarioPeps();
+    });
+    return () => cancelAnimationFrame(rafCarga);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Salto directo desde el buscador global Ctrl + K (?ver=<lote> o ?buscar=<producto/codigo>)
+  useEffect(() => {
+    if (cargando || typeof window === 'undefined') return;
+
+    const aplicarFiltroDeepLink = termino => {
+      const limpio = String(termino || '').trim();
+      if (!limpio) return;
+
+      const norm = limpio.toLowerCase();
+      const tieneEnActivos = lotes.some(l => {
+        if (l.estado !== 'Activo_en_Rotacion_PEPS') return false;
+        const txt = `${l.numero_lote} ${l.codigo_barras} ${l.tbl_productos?.nombre_dulce || ''} ${l.ubicacion_anaquel}`.toLowerCase();
+        return txt.includes(norm);
+      });
+
+      setBusqueda(limpio);
+      setFiltroPasillo('todos');
+      if (!tieneEnActivos) {
+        setFiltroEstado('todos');
+      }
+      router.replace('/almacen-peps', { scroll: false });
+    };
+
+    const rafDeepLink = requestAnimationFrame(() => {
+      const params = new URLSearchParams(window.location.search);
+      const termino = params.get('ver') || params.get('buscar');
+      if (termino) aplicarFiltroDeepLink(termino);
+    });
+
+    const alEventoRegistro = e => {
+      if (e.detail?.ruta === '/almacen-peps') {
+        const termino = e.detail?.ver || e.detail?.buscar;
+        if (termino) aplicarFiltroDeepLink(termino);
+      }
+    };
+
+    window.addEventListener('sige-ver-registro', alEventoRegistro);
+    return () => {
+      cancelAnimationFrame(rafDeepLink);
+      window.removeEventListener('sige-ver-registro', alEventoRegistro);
+    };
+  }, [cargando, lotes, router]);
 
   /**
    * Muestra una notificación flotante temporal en la esquina inferior con animación de salida.

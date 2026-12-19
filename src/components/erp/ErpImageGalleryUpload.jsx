@@ -35,6 +35,8 @@ const OPCIONES_VISTA = ETIQUETAS_VISTA.map(v => ({
  * @param {boolean} [props.subiendo=false] Indica si hay una compresión/subida en curso.
  * @param {number} [props.maxFotos=8] Máximo de imágenes permitidas por producto.
  * @param {string} [props.titulo='Galería de Fotografías del Producto'] Título superior del bloque.
+ * @param {boolean} [props.soloLectura=false] Cuando es `true`, muestra las fotos existentes sin controles de carga, reordenamiento ni eliminación.
+ * @param {string} [props.mensajeSoloLectura] Aviso discreto mostrado en modo solo lectura.
  * @returns {JSX.Element}
  */
 export default function ErpImageGalleryUpload({
@@ -45,6 +47,8 @@ export default function ErpImageGalleryUpload({
   subiendo = false,
   maxFotos = 8,
   titulo = 'Galería de Fotografías (1 o más imágenes)',
+  soloLectura = false,
+  mensajeSoloLectura = 'La carga y edición de fotografías corresponde a Marketing y Publicidad o Dirección.',
 }) {
   const inputRef = useRef(null);
   const [arrastrando, setArrastrando] = useState(false);
@@ -143,20 +147,45 @@ export default function ErpImageGalleryUpload({
       </div>
 
       {/* Input oculto multi-archivo reutilizado tanto en estado vacío como en tarjeta "+ Agregar foto" */}
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        style={{ display: 'none' }}
-        onChange={e => {
-          procesarSeleccion(e.target.files);
-          e.target.value = '';
-        }}
-      />
+      {!soloLectura && (
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          style={{ display: 'none' }}
+          onChange={e => {
+            procesarSeleccion(e.target.files);
+            e.target.value = '';
+          }}
+        />
+      )}
+
+      {soloLectura && (
+        <div className="erp-rbac-notice">
+          <ErpIcon name="shield" size={14} />
+          <span>{mensajeSoloLectura}</span>
+        </div>
+      )}
+
+      {/* Estado vacío en modo solo lectura */}
+      {soloLectura && imagenes.length === 0 && (
+        <div
+          style={{
+            border: '1px dashed var(--erp-border)',
+            background: 'var(--erp-surface-subtle)',
+            borderRadius: 'var(--erp-radius-card)',
+            padding: '14px 16px',
+            fontSize: 12.5,
+            color: 'var(--erp-text-muted)',
+          }}
+        >
+          Este producto aún no cuenta con fotografías cargadas.
+        </div>
+      )}
 
       {/* Estado vacío: zona compacta Drag & Drop */}
-      {imagenes.length === 0 && cupoDisponible > 0 && (
+      {!soloLectura && imagenes.length === 0 && cupoDisponible > 0 && (
         <div
           onClick={() => !subiendo && inputRef.current?.click()}
           onDragOver={e => {
@@ -299,97 +328,117 @@ export default function ErpImageGalleryUpload({
                     )}
                   </span>
 
-                  <button
-                    type="button"
-                    disabled={subiendo}
-                    onClick={() => quitarImagen(idx)}
-                    title="Eliminar esta imagen"
-                    aria-label="Eliminar esta imagen"
-                    style={{
-                      position: 'absolute',
-                      top: 6,
-                      right: 6,
-                      width: 24,
-                      height: 24,
-                      borderRadius: '50%',
-                      border: '1px solid rgba(255, 255, 255, 0.25)',
-                      background: 'rgba(185, 28, 28, 0.92)',
-                      color: '#FFFFFF',
-                      cursor: 'pointer',
-                      display: 'grid',
-                      placeItems: 'center',
-                      padding: 0,
-                      transition: 'transform 140ms var(--erp-ease), background-color 140ms var(--erp-ease)',
-                    }}
-                  >
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                </div>
-
-                <ErpSelect
-                  compact
-                  searchable={false}
-                  value={img.etiqueta_vista || (esPortada ? 'frente' : 'detalle')}
-                  onChange={val => cambiarEtiquetaVista(idx, val)}
-                  options={OPCIONES_VISTA}
-                />
-
-                <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                  <button
-                    type="button"
-                    disabled={idx === 0 || subiendo}
-                    onClick={() => moverPosicion(idx, -1)}
-                    className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
-                    style={{ padding: '0 8px', height: 28, opacity: idx === 0 ? 0.38 : 1 }}
-                    title="Mover a la izquierda"
-                    aria-label="Mover a la izquierda"
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <polyline points="15 18 9 12 15 6" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === imagenes.length - 1 || subiendo}
-                    onClick={() => moverPosicion(idx, 1)}
-                    className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
-                    style={{ padding: '0 8px', height: 28, opacity: idx === imagenes.length - 1 ? 0.38 : 1 }}
-                    title="Mover a la derecha"
-                    aria-label="Mover a la derecha"
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <polyline points="9 18 15 12 9 6" />
-                    </svg>
-                  </button>
-                  {!esPortada && (
+                  {!soloLectura && (
                     <button
                       type="button"
                       disabled={subiendo}
-                      onClick={() => marcarComoPortada(idx)}
-                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                      onClick={() => quitarImagen(idx)}
+                      title="Eliminar esta imagen"
+                      aria-label="Eliminar esta imagen"
                       style={{
-                        flex: 1,
-                        height: 28,
-                        padding: '0 8px',
-                        fontSize: 11,
-                        color: 'var(--erp-magenta)',
-                        borderColor: 'var(--erp-magenta-border)',
-                        justifyContent: 'center',
+                        position: 'absolute',
+                        top: 6,
+                        right: 6,
+                        width: 24,
+                        height: 24,
+                        borderRadius: '50%',
+                        border: '1px solid rgba(255, 255, 255, 0.25)',
+                        background: 'rgba(185, 28, 28, 0.92)',
+                        color: '#FFFFFF',
+                        cursor: 'pointer',
+                        display: 'grid',
+                        placeItems: 'center',
+                        padding: 0,
+                        transition: 'transform 140ms var(--erp-ease), background-color 140ms var(--erp-ease)',
                       }}
-                      title="Usar esta fotografía como portada en catálogo"
                     >
-                      Portada
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
                     </button>
                   )}
                 </div>
+
+                {soloLectura ? (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: 'var(--erp-text-2)',
+                      textAlign: 'center',
+                      padding: '4px 6px',
+                      borderRadius: 8,
+                      background: 'var(--erp-surface-subtle)',
+                    }}
+                  >
+                    {OPCIONES_VISTA.find(o => o.value === (img.etiqueta_vista || (esPortada ? 'frente' : 'detalle')))?.label || 'Vista'}
+                  </div>
+                ) : (
+                  <>
+                    <ErpSelect
+                      compact
+                      searchable={false}
+                      value={img.etiqueta_vista || (esPortada ? 'frente' : 'detalle')}
+                      onChange={val => cambiarEtiquetaVista(idx, val)}
+                      options={OPCIONES_VISTA}
+                    />
+
+                    <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        disabled={idx === 0 || subiendo}
+                        onClick={() => moverPosicion(idx, -1)}
+                        className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                        style={{ padding: '0 8px', height: 28, opacity: idx === 0 ? 0.38 : 1 }}
+                        title="Mover a la izquierda"
+                        aria-label="Mover a la izquierda"
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <polyline points="15 18 9 12 15 6" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === imagenes.length - 1 || subiendo}
+                        onClick={() => moverPosicion(idx, 1)}
+                        className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                        style={{ padding: '0 8px', height: 28, opacity: idx === imagenes.length - 1 ? 0.38 : 1 }}
+                        title="Mover a la derecha"
+                        aria-label="Mover a la derecha"
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <polyline points="9 18 15 12 9 6" />
+                        </svg>
+                      </button>
+                      {!esPortada && (
+                        <button
+                          type="button"
+                          disabled={subiendo}
+                          onClick={() => marcarComoPortada(idx)}
+                          className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                          style={{
+                            flex: 1,
+                            height: 28,
+                            padding: '0 8px',
+                            fontSize: 11,
+                            color: 'var(--erp-magenta)',
+                            borderColor: 'var(--erp-magenta-border)',
+                            justifyContent: 'center',
+                          }}
+                          title="Usar esta fotografía como portada en catálogo"
+                        >
+                          Portada
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             );
           })}
 
-          {cupoDisponible > 0 && (
+          {!soloLectura && cupoDisponible > 0 && (
             <button
               type="button"
               disabled={subiendo}

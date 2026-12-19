@@ -532,6 +532,38 @@ export default function ClientesAdminPage() {
     });
   }
 
+  // Salto directo desde el buscador global Ctrl + K (?ver=<id_cliente> o evento sige-ver-registro)
+  useEffect(() => {
+    if (cargando || typeof window === 'undefined') return;
+
+    const abrirPorId = verId => {
+      if (!verId) return;
+      const encontrado = clientes.find(c => String(c.id_cliente) === String(verId));
+      if (encontrado) {
+        abrirExpediente(encontrado, 'perfil');
+      }
+      router.replace('/clientes-admin', { scroll: false });
+    };
+
+    const rafDeepLink = requestAnimationFrame(() => {
+      const params = new URLSearchParams(window.location.search);
+      const ver = params.get('ver');
+      if (ver) abrirPorId(ver);
+    });
+
+    const alEventoRegistro = e => {
+      if (e.detail?.ruta === '/clientes-admin' && e.detail?.ver) {
+        abrirPorId(e.detail.ver);
+      }
+    };
+
+    window.addEventListener('sige-ver-registro', alEventoRegistro);
+    return () => {
+      cancelAnimationFrame(rafDeepLink);
+      window.removeEventListener('sige-ver-registro', alEventoRegistro);
+    };
+  }, [cargando, clientes, router]);
+
   /**
    * Cierra el drawer de expediente respetando su animación de salida (200 ms).
    *

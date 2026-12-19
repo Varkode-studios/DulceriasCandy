@@ -17,6 +17,7 @@
  */
 
 import { publicarPingCatalogo } from '@/lib/ecommerce/notificacionesTienda';
+import { obtenerHeadersAuthErp } from '@/lib/erp/permisosCatalogo';
 
 export const BUCKET_MULTIMEDIA = 'multimedia-candy';
 
@@ -592,48 +593,58 @@ export async function subirImagenProductoWebp(
     : '';
   const storagePath = `productos/${skuLimpio}/${orden}-${vistaLimpia}${token}.${extension}`;
 
-  const { error } = await supabase.storage
-    .from(BUCKET_MULTIMEDIA)
-    .upload(storagePath, blob, {
-      upsert: true,
-      contentType,
-      cacheControl: '31536000',
-    });
+  const authHeaders = await obtenerHeadersAuthErp(supabase);
+  const formData = new FormData();
+  formData.append('file', new File([blob], `${orden}-${vistaLimpia}.${extension}`, { type: contentType }));
+  formData.append('storagePath', storagePath);
+  formData.append('carpeta', 'productos');
+  formData.append('bustCache', bustCache ? 'true' : 'false');
 
-  if (error) {
-    throw new Error(`No se pudo subir "${file.name}" a Storage: ${error.message}`);
+  const res = await fetch('/api/erp/catalogo/multimedia', {
+    method: 'POST',
+    headers: authHeaders,
+    body: formData,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `No se pudo subir "${file.name}" a Storage.`);
   }
 
-  const { data } = supabase.storage.from(BUCKET_MULTIMEDIA).getPublicUrl(storagePath);
-  const urlBase = data?.publicUrl || '';
-  const urlFinal = bustCache && urlBase ? `${urlBase}?v=${Date.now()}` : urlBase;
-
   return {
-    url: urlFinal,
-    storage_path: storagePath,
+    url: data.url || '',
+    storage_path: data.storage_path || storagePath,
     ahorroPct,
   };
 }
 
 /**
- * Elimina un archivo físico del bucket `multimedia-candy` cuando el administrador
- * quita una imagen de la galería para evitar archivos huérfanos.
+ * Elimina un archivo físico del bucket `multimedia-candy` vía `/api/erp/catalogo/multimedia`
+ * cuando el usuario autorizado quita una imagen de la galería para evitar archivos huérfanos.
  *
  * @param {object} supabase Cliente de Supabase.
  * @param {string|null} storagePath Ruta interna en el bucket (ej. `productos/750.../2-lado-a1b2.webp`).
  * @returns {Promise<void>}
  */
 export async function eliminarArchivoStorageProducto(supabase, storagePath) {
-  if (!storagePath || !supabase) return;
+  if (!storagePath) return;
   try {
-    await supabase.storage.from(BUCKET_MULTIMEDIA).remove([storagePath]);
+    const authHeaders = await obtenerHeadersAuthErp(supabase);
+    await fetch('/api/erp/catalogo/multimedia', {
+      method: 'DELETE',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ rutas: [storagePath], carpeta: 'productos' }),
+    });
   } catch {
     // No bloquear operación principal si el archivo ya no existía en Storage
   }
 }
 
 /**
- * Elimina en lote múltiples archivos físicos obsoletos del bucket `multimedia-candy`.
+ * Elimina en lote múltiples archivos físicos obsoletos del bucket `multimedia-candy` vía API RBAC.
  * Por qué: se invoca ÚNICAMENTE después de que `sincronizarGaleriaProducto` persiste con éxito
  * las nuevas fotografías, evitando dejar productos sin imagen ante fallos de red.
  *
@@ -642,11 +653,19 @@ export async function eliminarArchivoStorageProducto(supabase, storagePath) {
  * @returns {Promise<void>}
  */
 export async function eliminarArchivosStorageProducto(supabase, storagePaths = []) {
-  if (!supabase || !Array.isArray(storagePaths)) return;
+  if (!Array.isArray(storagePaths)) return;
   const rutasValidas = [...new Set(storagePaths.filter(p => typeof p === 'string' && p.trim()))];
   if (rutasValidas.length === 0) return;
   try {
-    await supabase.storage.from(BUCKET_MULTIMEDIA).remove(rutasValidas);
+    const authHeaders = await obtenerHeadersAuthErp(supabase);
+    await fetch('/api/erp/catalogo/multimedia', {
+      method: 'DELETE',
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ rutas: rutasValidas, carpeta: 'productos' }),
+    });
   } catch {
     // Limpieza best-effort: no revertir una sincronización ya confirmada en BD
   }
@@ -654,7 +673,8 @@ export async function eliminarArchivosStorageProducto(supabase, storagePaths = [
 
 /**
  * Persiste la galería ordenada de un producto en `tbl_producto_imagenes` y mantiene
- * sincronizada la columna portada `tbl_productos.imagen_url` con la imagen #1.
+ * sincronizada únicamente la portada `tbl_productos.imagen_url` vía `PATCH /api/erp/catalogo`
+ * (`accion: 'sincronizar_galeria'`), garantizando validación RBAC en servidor.
  *
  * @param {object} supabase Cliente de Supabase.
  * @param {number} idProducto ID numérico en `tbl_productos`.
@@ -666,62 +686,38 @@ export async function sincronizarGaleriaProducto(
   supabase,
   idProducto,
   imagenes = [],
-  { nombreDulce = '', usuarioNombre = 'Administrador' } = {}
+  { nombreDulce = '' } = {}
 ) {
-  const limpias = (imagenes || [])
-    .filter(img => img && String(img.url || '').trim())
-    .map((img, idx) => ({
+  const authHeaders = await obtenerHeadersAuthErp(supabase);
+  const res = await fetch('/api/erp/catalogo', {
+    method: 'PATCH',
+    headers: {
+      ...authHeaders,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      accion: 'sincronizar_galeria',
       id_producto: idProducto,
-      url: String(img.url).trim(),
-      storage_path: img.storage_path || null,
-      etiqueta_vista: ['frente', 'lado', 'atras', 'detalle'].includes(img.etiqueta_vista)
-        ? img.etiqueta_vista
-        : idx === 0
-        ? 'frente'
-        : 'detalle',
-      orden: idx + 1,
-      es_principal: idx === 0,
-      alt_text: img.alt_text || nombreDulce || null,
-    }));
+      nombre_dulce: nombreDulce,
+      imagenes: (imagenes || []).map(img => ({
+        url: img?.url,
+        storage_path: img?.storage_path || null,
+        etiqueta_vista: img?.etiqueta_vista || 'detalle',
+        alt_text: img?.alt_text || nombreDulce || null,
+      })),
+    }),
+  });
 
-  // 1. Limpiar filas previas para evitar colisiones con el índice único parcial `es_principal = true`
-  const { error: errDel } = await supabase
-    .from('tbl_producto_imagenes')
-    .delete()
-    .eq('id_producto', idProducto);
-
-  if (errDel) {
-    throw new Error(`No se pudo actualizar la galería en BD: ${errDel.message}`);
-  }
-
-  // 2. Insertar secuencia ordenada (1..N)
-  if (limpias.length > 0) {
-    const { error: errIns } = await supabase
-      .from('tbl_producto_imagenes')
-      .insert(limpias);
-
-    if (errIns) {
-      throw new Error(`Error al guardar imágenes en tbl_producto_imagenes: ${errIns.message}`);
-    }
-  }
-
-  // 3. Sincronizar portada en tbl_productos.imagen_url para compatibilidad con toda la tienda
-  const portadaUrl = limpias[0]?.url || null;
-  const { error: errUpd } = await supabase
-    .from('tbl_productos')
-    .update({
-      imagen_url: portadaUrl,
-      ultima_modificacion_por: usuarioNombre,
-      fecha_ultima_modificacion: new Date().toISOString(),
-    })
-    .eq('id_producto', idProducto);
-
-  if (errUpd) {
-    throw new Error(`Error al sincronizar portada en tbl_productos: ${errUpd.message}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || 'No se pudo sincronizar la galería de fotografías.');
   }
 
   // Notifica al instante a pestañas abiertas de la tienda en el mismo navegador (además de Supabase Realtime)
   publicarPingCatalogo('galeria_producto');
 
-  return { portadaUrl, total: limpias.length };
+  return {
+    portadaUrl: data.portadaUrl || null,
+    total: Number(data.total || 0),
+  };
 }

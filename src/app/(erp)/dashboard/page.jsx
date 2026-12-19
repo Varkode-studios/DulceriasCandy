@@ -27,6 +27,7 @@
 
 import { memo, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import ErpIcon from '@/components/erp/ErpIcon';
 
@@ -91,6 +92,7 @@ const MATRIZ_MODULOS = [
 
 const CARGO_POR_ROL = {
   admin: 'Dirección General y Administración · SIGE Candy',
+  marketing: 'Marketing y Publicidad · SIGE Candy',
   almacen_2norte: 'Jefatura de Almacén y Control PEPS · Nodo 2 Norte',
   cajero_sucursal: 'Operación de Caja y Entrega Click & Collect',
   asesor_crm: 'Ejecutivo Comercial Mayorista y Garantías'
@@ -98,6 +100,7 @@ const CARGO_POR_ROL = {
 
 const ETIQUETA_ROL_CORTO = {
   admin: 'Administrador',
+  marketing: 'Marketing',
   almacen_2norte: 'Almacén 2 Norte',
   cajero_sucursal: 'Cajero Sucursal',
   asesor_crm: 'Asesor CRM'
@@ -451,12 +454,14 @@ const RelojCorteCard = memo(function RelojCorteCard() {
  * @returns {JSX.Element} Vista del Panel Ejecutivo de SIGE Candy.
  */
 export default function DashboardErpPage() {
+  const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const [accesoAutorizado, setAccesoAutorizado] = useState(false);
 
   const [usuario, setUsuario] = useState({
     id_usuario: null,
     nombre: 'Administrador General',
-    rol: 'admin',
+    rol: '',
     correo: ''
   });
 
@@ -733,15 +738,21 @@ export default function DashboardErpPage() {
   /* ─────────── SINCRONIZACIÓN DE JORNADA, SESIÓN Y REALTIME ─────────── */
 
   useEffect(() => {
-    let rolDetectado = 'admin';
+    let rolDetectado = '';
     let usuarioParseado = null;
     try {
       const guardada = localStorage.getItem('candy_erp_sesion');
       if (guardada) {
         usuarioParseado = JSON.parse(guardada);
-        rolDetectado = usuarioParseado.rol || 'admin';
+        rolDetectado = String(usuarioParseado?.rol || '').trim();
       }
     } catch (_) {}
+
+    // Guard RBAC (`RN_S01`): el Panel Ejecutivo (/dashboard) es exclusivo del rol `admin`.
+    if (rolDetectado !== 'admin') {
+      router.replace('/inicio');
+      return;
+    }
 
     const sincronizarJornada = () => {
       const { saludo, antesDeCorte } = calcularEstadoRelojPuebla();
@@ -755,6 +766,7 @@ export default function DashboardErpPage() {
     // Por qué: diferir la hidratación de usuario, jornada y primera carga a `requestAnimationFrame`
     // evita llamadas síncronas a `setState` dentro del cuerpo del efecto y previene desajustes SSR.
     const rafJornada = requestAnimationFrame(() => {
+      setAccesoAutorizado(true);
       if (usuarioParseado) setUsuario(usuarioParseado);
       sincronizarJornada();
       cargarMetricas(rolDetectado);
@@ -775,7 +787,7 @@ export default function DashboardErpPage() {
       if (refrescoTimerRef.current) clearTimeout(refrescoTimerRef.current);
       supabase.removeChannel(canal);
     };
-  }, [cargarMetricas, supabase]);
+  }, [cargarMetricas, router, supabase]);
 
   /* ─────────── VALORES DERIVADOS, FILTROS Y ALERTAS OPERATIVAS ─────────── */
 
@@ -910,6 +922,8 @@ export default function DashboardErpPage() {
 
   const tieneVentasEnPeriodo = totalPeriodoGrafica > 0;
   const hayVariacionVentas = datos.ventasHoy > 0 || datos.ventasAyer > 0;
+
+  if (!accesoAutorizado) return null;
 
   return (
     <div className="dash-root">

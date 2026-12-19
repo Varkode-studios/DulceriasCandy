@@ -46,13 +46,18 @@
   - `modelado-negocio.md` — `CUB_01`–`CUB_06`, flujos alternos, `DE_01` y formatos `FO_01`–`FO_04`.
   - `modelado-sistemas.md` — `RN_S01`–`RN_S15`, `CUS_01`–`CUS_07`, `RE_01`/`RE_02` y riesgos.
 
+### Extensibilidad del Buscador Global (`Ctrl + K`)
+- **Módulos automáticos (`0 ms`):** `ErpCommandPalette.jsx` indexa automáticamente los módulos fijos y dinámicos (`tbl_modulos_erp`) autorizados por rol desde `src/app/(erp)/layout.jsx`.
+- **Nuevos módulos con tabla propia:** al habilitar una vista ERP con registros en Supabase (ej. Pedidos, Cotizaciones o Garantías 24h), agregar una entrada declarativa en `FUENTES_BUSQUEDA` dentro de `src/app/api/erp/busqueda-global/route.js` con sus `rolesPermitidos` validados en servidor (sin exponer campos sensibles).
+- **Salto directo (*deep linking*):** la página destino debe leer `?ver=<id>` (y escuchar el evento `sige-ver-registro`), abrir el detalle o aplicar el filtro del registro y limpiar la URL con `router.replace('/ruta', { scroll: false })`.
+
 ## 4. Arquitectura de Base de Datos (Supabase)
 - **Proyecto oficial (`project_id`):** `oasfdhltxdhwnihxhppb` (Dulcerías Candy / SIGE Candy). **REGLA ESTRICTA:** Desde este workspace NUNCA se deben consultar ni modificar otros proyectos de Supabase.
 
 **Separación estricta de cuentas (ambas referencian a `auth.users(id)`):**
 1. **`tbl_perfiles_usuarios` (SOLO personal interno de SIGE Candy):**
    - Columnas: `id_usuario` (uuid PK), `nombre_completo`, `email` (unique), `telefono`, `rol` (ENUM `rol_usuario`), `sucursal_asignada`, `fecha_registro`, `activo` (bool), `fecha_baja`, `motivo_baja`.
-   - **Roles válidos en SIGE Candy:** `admin`, `almacen_2norte`, `asesor_crm`, `cajero_sucursal` (aunque el ENUM `rol_usuario` también incluye `cliente`, la columna `rol` ya tiene una restricción `CHECK` en BD que permite únicamente los 4 roles de SIGE Candy).
+   - **Roles válidos en SIGE Candy:** `admin`, `almacen_2norte`, `asesor_crm`, `cajero_sucursal`, `marketing` (aunque el ENUM `rol_usuario` también incluye `cliente`, la columna `rol` ya tiene una restricción `CHECK` en BD que permite únicamente los 5 roles de SIGE Candy).
    - **NO tiene** `es_miembro_plus` ni `saldo_a_favor` (se migraron a `tbl_clientes`).
    - Trigger `trg_sync_email_perfil_usuario` en `auth.users` sincroniza automáticamente `email` al confirmarse un cambio de correo.
 2. **`tbl_clientes` (SOLO compradores del E-Commerce):**

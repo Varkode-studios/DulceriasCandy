@@ -34,7 +34,7 @@ import ErpSelect from '@/components/erp/ErpSelect';
 /* ─────────── CATÁLOGO DE ROLES RBAC Y CONSTANTES ─────────── */
 
 /**
- * Definición oficial de los 4 roles internos autorizados en SIGE Candy (`RN_S01`)
+ * Definición oficial de los 5 roles internos autorizados en SIGE Candy (`RN_S01`)
  * junto con su código corto y estilos de insignia.
  */
 const ROLES_SIGE = [
@@ -44,6 +44,13 @@ const ROLES_SIGE = [
     codigo: 'ADMIN',
     bg: 'rgba(91, 33, 182, 0.12)',
     color: '#5B21B6',
+  },
+  {
+    value: 'marketing',
+    label: 'Marketing y Publicidad',
+    codigo: 'MARKETING',
+    bg: 'rgba(236, 0, 140, 0.12)',
+    color: '#BE185D',
   },
   {
     value: 'almacen_2norte',
@@ -354,6 +361,38 @@ export default function UsuariosAdminPage() {
     setCerrandoDrawerForm(false);
     setModalAbierto(true);
   }
+
+  // Salto directo desde el buscador global Ctrl + K (?ver=<id_usuario> o evento sige-ver-registro)
+  useEffect(() => {
+    if (cargando || typeof window === 'undefined') return;
+
+    const abrirPorId = verId => {
+      if (!verId) return;
+      const encontrado = usuarios.find(u => String(u.id_usuario) === String(verId));
+      if (encontrado) {
+        abrirModalEditar(encontrado);
+      }
+      router.replace('/usuarios-admin', { scroll: false });
+    };
+
+    const rafDeepLink = requestAnimationFrame(() => {
+      const params = new URLSearchParams(window.location.search);
+      const ver = params.get('ver');
+      if (ver) abrirPorId(ver);
+    });
+
+    const alEventoRegistro = e => {
+      if (e.detail?.ruta === '/usuarios-admin' && e.detail?.ver) {
+        abrirPorId(e.detail.ver);
+      }
+    };
+
+    window.addEventListener('sige-ver-registro', alEventoRegistro);
+    return () => {
+      cancelAnimationFrame(rafDeepLink);
+      window.removeEventListener('sige-ver-registro', alEventoRegistro);
+    };
+  }, [cargando, usuarios, router]);
 
   /**
    * Cierra el drawer de Alta/Edición respetando la transición CSS de salida (200 ms)

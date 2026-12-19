@@ -56,6 +56,10 @@ import ErpDatePicker from '@/components/erp/ErpDatePicker';
 import ErpImageUpload from '@/components/erp/ErpImageUpload';
 import ErpImageGalleryUpload from '@/components/erp/ErpImageGalleryUpload';
 import ErpSubidaMasivaFotos from '@/components/erp/ErpSubidaMasivaFotos';
+import {
+  obtenerHeadersAuthErp,
+  obtenerPermisosCatalogo
+} from '@/lib/erp/permisosCatalogo';
 import ErpImportarExcel from '@/components/erp/ErpImportarExcel';
 import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
 import {
@@ -452,10 +456,40 @@ export default function CatalogoAdminPage() {
 
   const [usuarioActual, setUsuarioActual] = useState({
     id_usuario: null,
-    nombre: 'Administrador',
+    nombre: 'Colaborador',
     correo: '',
-    rol: 'admin'
+    rol: ''
   });
+  const [accesoValidado, setAccesoValidado] = useState(false);
+  const permisos = useMemo(
+    () => obtenerPermisosCatalogo(usuarioActual.rol),
+    [usuarioActual.rol]
+  );
+
+  /**
+   * Invoca `/api/erp/catalogo` adjuntando credenciales de sesión de SIGE Candy para que
+   * todas las escrituras del módulo pasen por la validación RBAC y whitelist en servidor.
+   *
+   * @param {'POST'|'PATCH'|'DELETE'} metodo Verbo HTTP.
+   * @param {object} payload Cuerpo JSON con `accion` y parámetros.
+   * @returns {Promise<object>} Respuesta JSON confirmada.
+   */
+  async function llamarApiCatalogo(metodo, payload) {
+    const authHeaders = await obtenerHeadersAuthErp(supabase);
+    const res = await fetch('/api/erp/catalogo', {
+      method: metodo,
+      headers: {
+        ...authHeaders,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || 'No tienes permiso o no se pudo completar la operación.');
+    }
+    return data;
+  }
 
   const [tab, setTab] = useState('productos'); // 'productos' | 'borradores' | 'bajas' | 'banners'
 
@@ -467,11 +501,12 @@ export default function CatalogoAdminPage() {
    * @returns {void}
    */
   function cambiarTabCatalogo(nuevoTab) {
-    setTab(nuevoTab);
+    const tabSeguro = nuevoTab === 'banners' && !permisos.puedeGestionarBanners ? 'productos' : nuevoTab;
+    setTab(tabSeguro);
     if (typeof window !== 'undefined') {
-      const url = nuevoTab === 'banners' ? '/catalogo-admin?tab=banners' : '/catalogo-admin';
+      const url = tabSeguro === 'banners' ? '/catalogo-admin?tab=banners' : '/catalogo-admin';
       window.history.replaceState(null, '', url);
-      window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: nuevoTab }));
+      window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: tabSeguro }));
     }
   }
 
@@ -839,9 +874,9 @@ export default function CatalogoAdminPage() {
   async function identificarUsuarioSesion() {
     let perfilFinal = {
       id_usuario: null,
-      nombre: 'Administrador',
+      nombre: 'Colaborador',
       correo: '',
-      rol: 'admin'
+      rol: ''
     };
 
     try {
@@ -852,7 +887,7 @@ export default function CatalogoAdminPage() {
           id_usuario: parsed.id_usuario || null,
           nombre: parsed.nombre || parsed.nombre_completo || 'Colaborador',
           correo: parsed.correo || parsed.email || '',
-          rol: parsed.rol || 'admin'
+          rol: String(parsed.rol || '').trim()
         };
       }
     } catch (_) {}
@@ -871,14 +906,31 @@ export default function CatalogoAdminPage() {
             id_usuario: authData.user.id,
             nombre: perfilDB.nombre_completo || authData.user.email,
             correo: authData.user.email,
-            rol: perfilDB.rol || perfilFinal.rol
+            rol: String(perfilDB.rol || '').trim()
           };
           localStorage.setItem('candy_erp_sesion', JSON.stringify(perfilFinal));
         }
       }
     } catch (_) {}
 
+    const permsResueltos = obtenerPermisosCatalogo(perfilFinal.rol);
+    if (!permsResueltos.puedeVerCatalogo) {
+      router.replace('/inicio');
+      return;
+    }
+
     setUsuarioActual(perfilFinal);
+    setAccesoValidado(true);
+
+    // Si un rol sin acceso a banners (ej. asesor_crm) entra directo a `?tab=banners`, redirigir limpiamente
+    if (typeof window !== 'undefined' && !permsResueltos.puedeGestionarBanners) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'banners') {
+        setTab('productos');
+        router.replace('/catalogo-admin', { scroll: false });
+        window.dispatchEvent(new CustomEvent('sige-catalogo-tab', { detail: 'productos' }));
+      }
+    }
   }
 
   /**
@@ -963,6 +1015,46 @@ export default function CatalogoAdminPage() {
       setGaleriaInspector([]);
     }
   }
+
+  // Salto directo desde el buscador global Ctrl + K (?ver=<id_producto> o evento sige-ver-registro)
+  useEffect(() => {
+    if (cargando || typeof window === 'undefined') return;
+
+    const abrirPorId = verId => {
+      if (!verId) return;
+      const encontrado = productos.find(p => String(p.id_producto) === String(verId));
+      if (encontrado) {
+        if (encontrado.activo === false) {
+          setTab('bajas');
+        } else if (encontrado.publicado_web === false) {
+          setTab('borradores');
+        } else {
+          setTab('productos');
+        }
+        abrirInspectorProducto(encontrado);
+      }
+      router.replace('/catalogo-admin', { scroll: false });
+    };
+
+    const rafDeepLink = requestAnimationFrame(() => {
+      const params = new URLSearchParams(window.location.search);
+      const ver = params.get('ver');
+      if (ver) abrirPorId(ver);
+    });
+
+    const alEventoRegistro = e => {
+      if (e.detail?.ruta === '/catalogo-admin' && e.detail?.ver) {
+        abrirPorId(e.detail.ver);
+      }
+    };
+
+    window.addEventListener('sige-ver-registro', alEventoRegistro);
+    return () => {
+      cancelAnimationFrame(rafDeepLink);
+      window.removeEventListener('sige-ver-registro', alEventoRegistro);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cargando, productos, router]);
 
   /**
    * Cierra el panel inspector lateral respetando la animación CSS de salida (250 ms).
@@ -1335,23 +1427,19 @@ export default function CatalogoAdminPage() {
 
     setPublicandoMasivo(true);
     const ids = listaProductos.map(p => p.id_producto);
-    const ahoraIso = new Date().toISOString();
 
-    const { error } = await supabase
-      .from('tbl_productos')
-      .update({
-        publicado_web: true,
-        ultima_modificacion_por: usuarioActual.nombre,
-        fecha_ultima_modificacion: ahoraIso
-      })
-      .in('id_producto', ids);
-
-    setPublicandoMasivo(false);
-
-    if (error) {
-      notificarError('Error al publicar', error.message);
+    try {
+      await llamarApiCatalogo('PATCH', {
+        accion: 'publicar_borradores',
+        ids
+      });
+    } catch (errPub) {
+      setPublicandoMasivo(false);
+      notificarError('Error al publicar', errPub.message);
       return;
     }
+
+    setPublicandoMasivo(false);
 
     const esUno = listaProductos.length === 1;
     await registrarEnBitacora({
@@ -1396,21 +1484,21 @@ export default function CatalogoAdminPage() {
       .map(p => p.nombre_dulce)
       .join(', ');
 
-    const { error } = await supabase
-      .from('tbl_productos')
-      .delete()
-      .in('id_producto', ids)
-      .eq('publicado_web', false);
-
-    setEliminandoBorradores(false);
-
-    if (error) {
+    try {
+      await llamarApiCatalogo('DELETE', {
+        accion: 'eliminar_borradores',
+        ids
+      });
+    } catch (errElim) {
+      setEliminandoBorradores(false);
       notificarError(
         'No se pudieron eliminar',
-        'Algunos borradores tienen historial en almacén o pedidos. Usa "Dar de baja" en su lugar.'
+        errElim.message || 'Algunos borradores tienen historial en almacén o pedidos. Usa "Dar de baja" en su lugar.'
       );
       return;
     }
+
+    setEliminandoBorradores(false);
 
     await registrarEnBitacora({
       tipo_accion: 'ELIMINACION_BORRADOR',
@@ -1547,7 +1635,6 @@ export default function CatalogoAdminPage() {
 
     setAplicandoDescuento(true);
     const idsObjetivo = productosObjetivo.map(p => p.id_producto);
-    const ahoraIso = new Date().toISOString();
 
     const isoInicio = pct > 0 && descMasivo.modalidadVigencia === 'programado' && descMasivo.fecha_inicio
       ? fechaInputAIso(descMasivo.fecha_inicio, false)
@@ -1556,16 +1643,18 @@ export default function CatalogoAdminPage() {
       ? fechaInputAIso(descMasivo.fecha_fin, true)
       : null;
 
-    const { error } = await supabase
-      .from('tbl_productos')
-      .update({
+    let error = null;
+    try {
+      await llamarApiCatalogo('PATCH', {
+        accion: 'descuento_masivo',
+        ids: idsObjetivo,
         porcentaje_descuento: pct,
         descuento_inicio: isoInicio,
-        descuento_fin: isoFin,
-        ultima_modificacion_por: usuarioActual.nombre,
-        fecha_ultima_modificacion: ahoraIso
-      })
-      .in('id_producto', idsObjetivo);
+        descuento_fin: isoFin
+      });
+    } catch (errDesc) {
+      error = errDesc;
+    }
 
     setAplicandoDescuento(false);
 
@@ -1736,41 +1825,52 @@ export default function CatalogoAdminPage() {
       cambiosDetectados.push(`Galería (${galeriaInspector.length} foto${galeriaInspector.length === 1 ? '' : 's'})`);
     }
 
-    const { error } = await supabase
-      .from('tbl_productos')
-      .update({
-        codigo_barras: prod.codigo_barras,
-        nombre_dulce: prod.nombre_dulce,
-        descripcion: prod.descripcion || '',
-        id_categoria: Number(prod.id_categoria),
-        marca: marcaParaDB(prod.marca),
-        temporadas: tempsNuevas,
-        presentacion: prod.presentacion,
-        piezas_por_paquete: piezasNum,
-        etiqueta_web: etiquetaNueva,
-        publicado_web: publicadoNuevo,
-        precio_unitario: Number(prod.precio_unitario),
-        precio_mayoreo_5_mas: precioMayoreo,
-        porcentaje_descuento: pctNum,
-        descuento_inicio: isoInicio,
-        descuento_fin: isoFin,
-        tope_maximo_compra: Number(prod.tope_maximo_compra || 20),
-        stock_web: Number(prod.stock_web || 0),
-        es_transaccional: prod.es_transaccional,
-        imagen_url: imagenPortada,
-        ultima_modificacion_por: usuarioActual.nombre,
-        fecha_ultima_modificacion: ahoraIso
-      })
-      .eq('id_producto', prod.id_producto);
+    let error = null;
 
-    if (!error && cambioGaleria) {
+    if (permisos.puedeGestionarComercial) {
+      try {
+        await llamarApiCatalogo('PATCH', {
+          accion: 'editar_producto',
+          id_producto: prod.id_producto,
+          datos: {
+            codigo_barras: prod.codigo_barras,
+            nombre_dulce: prod.nombre_dulce,
+            descripcion: prod.descripcion || '',
+            id_categoria: Number(prod.id_categoria),
+            marca: marcaParaDB(prod.marca),
+            temporadas: tempsNuevas,
+            presentacion: prod.presentacion,
+            piezas_por_paquete: piezasNum,
+            etiqueta_web: etiquetaNueva,
+            publicado_web: publicadoNuevo,
+            precio_unitario: Number(prod.precio_unitario),
+            precio_mayoreo_5_mas: precioMayoreo,
+            porcentaje_descuento: pctNum,
+            descuento_inicio: isoInicio,
+            descuento_fin: isoFin,
+            tope_maximo_compra: Number(prod.tope_maximo_compra || 20),
+            stock_web: Number(prod.stock_web || 0),
+            es_transaccional: prod.es_transaccional,
+            ...(permisos.puedeGestionarFotos ? { imagen_url: imagenPortada } : {})
+          }
+        });
+      } catch (errEd) {
+        error = errEd;
+      }
+    }
+
+    if (!error && permisos.puedeGestionarFotos && (cambioGaleria || !permisos.puedeGestionarComercial)) {
       try {
         await sincronizarGaleriaProducto(supabase, prod.id_producto, galeriaInspector, {
           nombreDulce: prod.nombre_dulce,
           usuarioNombre: usuarioActual.nombre
         });
       } catch (errGal) {
-        notificarError('Aviso en galería', `Los datos se guardaron, pero falló sincronizar las vistas: ${errGal.message}`);
+        if (!permisos.puedeGestionarComercial) {
+          error = errGal;
+        } else {
+          notificarError('Aviso en galería', `Los datos se guardaron, pero falló sincronizar las vistas: ${errGal.message}`);
+        }
       }
     }
 
@@ -1870,20 +1970,18 @@ export default function CatalogoAdminPage() {
     }
 
     setGuardandoDetalle(true);
-    const ahoraIso = new Date().toISOString();
 
-    const { error } = await supabase
-      .from('tbl_productos')
-      .update({
-        activo: false,
+    let error = null;
+    try {
+      await llamarApiCatalogo('PATCH', {
+        accion: 'baja_producto',
+        id_producto: prod.id_producto,
         motivo_baja: datosBaja.motivo,
-        comentario_baja: datosBaja.comentario.trim() || null,
-        fecha_baja: ahoraIso,
-        baja_por: usuarioActual.nombre,
-        ultima_modificacion_por: usuarioActual.nombre,
-        fecha_ultima_modificacion: ahoraIso
-      })
-      .eq('id_producto', prod.id_producto);
+        comentario_baja: datosBaja.comentario.trim() || null
+      });
+    } catch (errBaja) {
+      error = errBaja;
+    }
 
     setGuardandoDetalle(false);
 
@@ -1918,21 +2016,17 @@ export default function CatalogoAdminPage() {
   async function reactivarProducto(prod, desdeDrawer = false) {
     if (!prod || reactivandoId === prod.id_producto) return;
     setReactivandoId(prod.id_producto);
-    const ahoraIso = new Date().toISOString();
 
     try {
-      const { error } = await supabase
-        .from('tbl_productos')
-        .update({
-          activo: true,
-          motivo_baja: null,
-          comentario_baja: null,
-          fecha_baja: null,
-          baja_por: null,
-          ultima_modificacion_por: usuarioActual.nombre,
-          fecha_ultima_modificacion: ahoraIso
-        })
-        .eq('id_producto', prod.id_producto);
+      let error = null;
+      try {
+        await llamarApiCatalogo('PATCH', {
+          accion: 'reactivar_producto',
+          id_producto: prod.id_producto
+        });
+      } catch (errReact) {
+        error = errReact;
+      }
 
       if (error) {
         notificarError('Error al reactivar', error.message);
@@ -1979,15 +2073,28 @@ export default function CatalogoAdminPage() {
    */
   async function subirArchivoStorageConRespaldo(archivo, carpeta = 'productos') {
     const ext = archivo.name.split('.').pop();
-    const nombreArchivo = `${carpeta}/media_${Date.now()}.${ext}`;
+    const carpetaLimpia = carpeta === 'banners' ? 'banners' : 'productos';
+    const nombreArchivo = `${carpetaLimpia}/media_${Date.now()}.${ext}`;
 
-    const { error: uploadError } = await supabase.storage
-      .from('multimedia-candy')
-      .upload(nombreArchivo, archivo, { upsert: true });
+    const authHeaders = await obtenerHeadersAuthErp(supabase);
+    const formData = new FormData();
+    formData.append('file', archivo);
+    formData.append('storagePath', nombreArchivo);
+    formData.append('carpeta', carpetaLimpia);
+    formData.append('bustCache', 'false');
 
-    if (!uploadError) {
-      const { data } = supabase.storage.from('multimedia-candy').getPublicUrl(nombreArchivo);
-      return data.publicUrl;
+    const res = await fetch('/api/erp/catalogo/multimedia', {
+      method: 'POST',
+      headers: authHeaders,
+      body: formData
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(data?.error || 'No tienes permiso para subir archivos multimedia.');
+    }
+    if (res.ok && data?.url) {
+      return data.url;
     }
     return await archivoADataUrl(archivo);
   }
@@ -2196,42 +2303,46 @@ export default function CatalogoAdminPage() {
       const piezasNum = Math.max(0, Math.round(Number(nuevoProd.piezas_por_paquete || 0)));
       const tempsArr = normalizarTemporadasArray(nuevoProd.temporadas);
       const publicadoWeb = nuevoProd.publicado_web !== false;
-      const ahoraIso = new Date().toISOString();
-      const imagenPortada = galeriaNuevoProd[0]?.url || nuevoProd.imagen_url || null;
+      const imagenPortada = permisos.puedeGestionarFotos
+        ? galeriaNuevoProd[0]?.url || nuevoProd.imagen_url || null
+        : null;
 
-      const { data: creado, error } = await supabase
-        .from('tbl_productos')
-        .insert([{
-          codigo_barras: nuevoProd.codigo_barras,
-          nombre_dulce: nuevoProd.nombre_dulce,
-          descripcion: nuevoProd.descripcion,
-          id_categoria: nuevoProd.id_categoria,
-          marca: marcaParaDB(nuevoProd.marca),
-          temporadas: tempsArr,
-          presentacion: nuevoProd.presentacion,
-          piezas_por_paquete: piezasNum,
-          etiqueta_web: nuevoProd.etiqueta_web || 'normal',
-          publicado_web: publicadoWeb,
-          precio_unitario: precioUnit,
-          precio_mayoreo_5_mas: Number((precioUnit * 0.95).toFixed(2)),
-          porcentaje_descuento: pctNum,
-          descuento_inicio: pctNum > 0 && nuevoProd.descuento_inicio ? fechaInputAIso(nuevoProd.descuento_inicio, false) : null,
-          descuento_fin: pctNum > 0 && nuevoProd.descuento_fin ? fechaInputAIso(nuevoProd.descuento_fin, true) : null,
-          tope_maximo_compra: Number(nuevoProd.tope_maximo_compra),
-          stock_web: Number(nuevoProd.stock_web),
-          es_transaccional: nuevoProd.es_transaccional,
-          imagen_url: imagenPortada,
-          activo: true,
-          ultima_modificacion_por: usuarioActual.nombre,
-          fecha_ultima_modificacion: ahoraIso
-        }])
-        .select('id_producto')
-        .single();
+      let creado = null;
+      let error = null;
+      try {
+        const resp = await llamarApiCatalogo('POST', {
+          accion: 'crear_producto',
+          datos: {
+            codigo_barras: nuevoProd.codigo_barras,
+            nombre_dulce: nuevoProd.nombre_dulce,
+            descripcion: nuevoProd.descripcion,
+            id_categoria: nuevoProd.id_categoria,
+            marca: marcaParaDB(nuevoProd.marca),
+            temporadas: tempsArr,
+            presentacion: nuevoProd.presentacion,
+            piezas_por_paquete: piezasNum,
+            etiqueta_web: nuevoProd.etiqueta_web || 'normal',
+            publicado_web: publicadoWeb,
+            precio_unitario: precioUnit,
+            precio_mayoreo_5_mas: Number((precioUnit * 0.95).toFixed(2)),
+            porcentaje_descuento: pctNum,
+            descuento_inicio: pctNum > 0 && nuevoProd.descuento_inicio ? fechaInputAIso(nuevoProd.descuento_inicio, false) : null,
+            descuento_fin: pctNum > 0 && nuevoProd.descuento_fin ? fechaInputAIso(nuevoProd.descuento_fin, true) : null,
+            tope_maximo_compra: Number(nuevoProd.tope_maximo_compra),
+            stock_web: Number(nuevoProd.stock_web),
+            es_transaccional: nuevoProd.es_transaccional,
+            ...(permisos.puedeGestionarFotos ? { imagen_url: imagenPortada } : {})
+          }
+        });
+        creado = resp?.producto || null;
+      } catch (errCrear) {
+        error = errCrear;
+      }
 
       if (error) {
         notificarError('Error al crear producto', error.message);
       } else {
-        if (creado?.id_producto && galeriaNuevoProd.length > 0) {
+        if (creado?.id_producto && permisos.puedeGestionarFotos && galeriaNuevoProd.length > 0) {
           try {
             await sincronizarGaleriaProducto(supabase, creado.id_producto, galeriaNuevoProd, {
               nombreDulce: nuevoProd.nombre_dulce,
@@ -2355,11 +2466,10 @@ export default function CatalogoAdminPage() {
         nuevoBanner.destino
       );
 
-      const { data: insertado, error } = await supabase
-        .from('tbl_promociones_banners')
-        .insert([{
+      const { banner: insertado } = await llamarApiCatalogo('POST', {
+        accion: 'crear_banner',
+        datos: {
           titulo: nuevoBanner.titulo,
-          codigo_cupon: null,
           porcentaje_descuento: Number(nuevoBanner.porcentaje_descuento || 0),
           imagen_banner_url: urlFondo,
           leyenda_exclusividad: leyendaCompleta,
@@ -2367,11 +2477,8 @@ export default function CatalogoAdminPage() {
           fecha_inicio: isoInicio,
           fecha_expiracion: isoExpira,
           estado: nuevoBanner.estado
-        }])
-        .select()
-        .single();
-
-      if (error) throw new Error(error.message);
+        }
+      });
 
       const nombreDestino = destinosBanner.find(d => d.valor === nuevoBanner.destino)?.etiqueta || nuevoBanner.destino;
 
@@ -2424,9 +2531,10 @@ export default function CatalogoAdminPage() {
         ban.clave_temporada ||
         (destino?.startsWith('#temporada:') ? destino.slice(11) : null);
 
-      const { error } = await supabase
-        .from('tbl_promociones_banners')
-        .update({
+      await llamarApiCatalogo('PATCH', {
+        accion: 'editar_banner',
+        id_promocion: ban.id_promocion,
+        datos: {
           titulo: ban.titulo,
           porcentaje_descuento: Number(ban.porcentaje_descuento || 0),
           leyenda_exclusividad: ban.leyenda_exclusividad,
@@ -2435,10 +2543,8 @@ export default function CatalogoAdminPage() {
           fecha_inicio: ban.fecha_inicio,
           fecha_expiracion: ban.fecha_expiracion,
           estado: ban.estado
-        })
-        .eq('id_promocion', ban.id_promocion);
-
-      if (error) throw new Error(error.message);
+        }
+      });
 
       await registrarEnBitacora({
         tipo_accion: 'EDICION_BANNER',
@@ -2476,12 +2582,10 @@ export default function CatalogoAdminPage() {
   async function eliminarBanner(ban) {
     setEliminandoBannerId(ban.id_promocion);
     try {
-      const { error } = await supabase
-        .from('tbl_promociones_banners')
-        .delete()
-        .eq('id_promocion', ban.id_promocion);
-
-      if (error) throw new Error(error.message);
+      await llamarApiCatalogo('DELETE', {
+        accion: 'eliminar_banner',
+        id_promocion: ban.id_promocion
+      });
 
       await registrarEnBitacora({
         tipo_accion: 'ELIMINACION_BANNER',
@@ -2532,13 +2636,17 @@ export default function CatalogoAdminPage() {
 
     const { destino } = descomponerLeyendaBanner(ban.leyenda_exclusividad, ban.imagen_banner_url, ban.clave_temporada);
 
-    await supabase
-      .from('tbl_promociones_banners')
-      .update({ imagen_banner_url: destino || '#catalogo' })
-      .eq('id_promocion', ban.id_promocion);
-
-    notificarExito('Fondo restaurado', 'Se volvió al degradado corporativo original.');
-    cargarDatos();
+    try {
+      await llamarApiCatalogo('PATCH', {
+        accion: 'editar_destino_banner',
+        id_promocion: ban.id_promocion,
+        imagen_banner_url: destino || '#catalogo'
+      });
+      notificarExito('Fondo restaurado', 'Se volvió al degradado corporativo original.');
+      cargarDatos();
+    } catch (errRest) {
+      notificarError('Error al restaurar fondo', errRest.message);
+    }
   }
 
   /* ─────────── OPCIONES PARA ErpSelect ─────────── */
@@ -3111,11 +3219,15 @@ export default function CatalogoAdminPage() {
   const precioBaseNuevoNum = Number(nuevoProd.precio_unitario || 0);
   const mayoreoNuevoPreview = precioBaseNuevoNum > 0 ? `$${(precioBaseNuevoNum * 0.95).toFixed(2)}` : '—';
 
+  if (!accesoValidado) return null;
+
+  const vistaBannersActiva = tab === 'banners' && permisos.puedeGestionarBanners;
+
   return (
     <div>
       {/* ENCABEZADO CORPORATIVO SEPARADO: PROMOCIONES Y BANNERS vs. CATÁLOGO Y PRECIOS */}
-      <div className="erp-page-header erp-anim-1" style={{ flexDirection: tab === 'banners' ? 'row' : 'column', alignItems: tab === 'banners' ? 'flex-end' : 'stretch', gap: 12 }}>
-        {tab === 'banners' ? (
+      <div className="erp-page-header erp-anim-1" style={{ flexDirection: vistaBannersActiva ? 'row' : 'column', alignItems: vistaBannersActiva ? 'flex-end' : 'stretch', gap: 12 }}>
+        {vistaBannersActiva ? (
           <>
             <div>
               <h1 className="erp-page-title">Promociones y Banners</h1>
@@ -3151,17 +3263,19 @@ export default function CatalogoAdminPage() {
                   Control de productos publicados en Tienda en Línea, bandeja de borradores y bajas del catálogo.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPanelAbierto(null);
-                  setAltaAbierta(true);
-                }}
-                className="erp-btn erp-btn--primario erp-btn--pill"
-              >
-                <ErpIcon name="plus" size={15} />
-                <span>Agregar Producto</span>
-              </button>
+              {permisos.puedeGestionarComercial && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelAbierto(null);
+                    setAltaAbierta(true);
+                  }}
+                  className="erp-btn erp-btn--primario erp-btn--pill"
+                >
+                  <ErpIcon name="plus" size={15} />
+                  <span>Agregar Producto</span>
+                </button>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
@@ -3215,7 +3329,7 @@ export default function CatalogoAdminPage() {
       </div>
 
       {/* PANEL COMPARTIDO DE IMPORTACIÓN DESDE EXCEL */}
-      {(tab === 'productos' || tab === 'borradores') && (
+      {permisos.puedeGestionarComercial && (tab === 'productos' || tab === 'borradores') && (
         <div className={`erp-collapse ${panelAbierto === 'importar_excel' ? 'abierto' : ''}`}>
           <div className="erp-collapse__inner">
             <ErpImportarExcel
@@ -3237,7 +3351,7 @@ export default function CatalogoAdminPage() {
       )}
 
       {/* PANEL COMPARTIDO DE SUBIDA MASIVA DE CARPETA DE FOTOS (800+ IMÁGENES) */}
-      {(tab === 'productos' || tab === 'borradores') && (
+      {permisos.puedeGestionarFotos && (tab === 'productos' || tab === 'borradores') && (
         <div className={`erp-collapse ${panelAbierto === 'subida_fotos' ? 'abierto' : ''}`}>
           <div className="erp-collapse__inner">
             <ErpSubidaMasivaFotos
@@ -3290,32 +3404,38 @@ export default function CatalogoAdminPage() {
               </div>
 
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  onClick={() => setPanelAbierto(panelAbierto === 'importar_excel' ? null : 'importar_excel')}
-                  className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'importar_excel' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
-                >
-                  <ErpIcon name="clipboard" size={14} />
-                  <span>{panelAbierto === 'importar_excel' ? 'Cerrar Excel' : 'Importar Excel'}</span>
-                </button>
+                {permisos.puedeGestionarComercial && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelAbierto(panelAbierto === 'importar_excel' ? null : 'importar_excel')}
+                    className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'importar_excel' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                  >
+                    <ErpIcon name="clipboard" size={14} />
+                    <span>{panelAbierto === 'importar_excel' ? 'Cerrar Excel' : 'Importar Excel'}</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setPanelAbierto(panelAbierto === 'subida_fotos' ? null : 'subida_fotos')}
-                  className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'subida_fotos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
-                >
-                  <ErpIcon name="image" size={14} />
-                  <span>{panelAbierto === 'subida_fotos' ? 'Cerrar Fotos' : 'Subida Masiva'}</span>
-                </button>
+                {permisos.puedeGestionarFotos && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelAbierto(panelAbierto === 'subida_fotos' ? null : 'subida_fotos')}
+                    className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'subida_fotos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                  >
+                    <ErpIcon name="image" size={14} />
+                    <span>{panelAbierto === 'subida_fotos' ? 'Cerrar Fotos' : 'Subida Masiva'}</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setPanelAbierto(panelAbierto === 'descuentos_masivos' ? null : 'descuentos_masivos')}
-                  className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'descuentos_masivos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
-                >
-                  <ErpIcon name="tag" size={14} />
-                  <span>{panelAbierto === 'descuentos_masivos' ? 'Cerrar Descuentos' : 'Descuentos'}</span>
-                </button>
+                {permisos.puedeGestionarComercial && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelAbierto(panelAbierto === 'descuentos_masivos' ? null : 'descuentos_masivos')}
+                    className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'descuentos_masivos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                  >
+                    <ErpIcon name="tag" size={14} />
+                    <span>{panelAbierto === 'descuentos_masivos' ? 'Cerrar Descuentos' : 'Descuentos'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3739,14 +3859,16 @@ export default function CatalogoAdminPage() {
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          onClick={() => abrirDescuentoParaCategoria(filtroCat)}
-                          className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-cat-action-btn"
-                        >
-                          <ErpIcon name="tag" size={13} />
-                          <span>Descuento a categoría</span>
-                        </button>
+                        {permisos.puedeGestionarComercial && (
+                          <button
+                            type="button"
+                            onClick={() => abrirDescuentoParaCategoria(filtroCat)}
+                            className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-cat-action-btn"
+                          >
+                            <ErpIcon name="tag" size={13} />
+                            <span>Descuento a categoría</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setFiltroCat('todas')}
@@ -3803,14 +3925,16 @@ export default function CatalogoAdminPage() {
                           </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <button
-                              type="button"
-                              onClick={() => abrirDescuentoParaCategoria(grupo.id_categoria)}
-                              className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-cat-action-btn"
-                            >
-                              <ErpIcon name="tag" size={13} />
-                              <span>Descuento a categoría</span>
-                            </button>
+                            {permisos.puedeGestionarComercial && (
+                              <button
+                                type="button"
+                                onClick={() => abrirDescuentoParaCategoria(grupo.id_categoria)}
+                                className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill erp-cat-action-btn"
+                              >
+                                <ErpIcon name="tag" size={13} />
+                                <span>Descuento a categoría</span>
+                              </button>
+                            )}
                             {ocultos > 0 && (
                               <button
                                 type="button"
@@ -4046,61 +4170,73 @@ export default function CatalogoAdminPage() {
           <div className="erp-workbar">
             <div className="erp-workbar__top">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--erp-text-2)' }}>Selección rápida:</span>
-                <button
-                  type="button"
-                  disabled={borradoresFiltrados.length === 0}
-                  onClick={() => seleccionarGrupoBorradores('todos_filtrados')}
-                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
-                >
-                  Todos ({borradoresFiltrados.length})
-                </button>
-                <button
-                  type="button"
-                  disabled={borradoresFiltrados.length === 0}
-                  onClick={() => seleccionarGrupoBorradores('con_foto')}
-                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
-                >
-                  Con foto
-                </button>
-                <button
-                  type="button"
-                  disabled={borradoresFiltrados.length === 0}
-                  onClick={() => seleccionarGrupoBorradores('listos')}
-                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
-                >
-                  Listos para publicar
-                </button>
-                {seleccionBorradores.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => seleccionarGrupoBorradores('ninguno')}
-                    className="erp-btn erp-btn--ghost erp-btn--sm erp-btn--pill"
-                    style={{ color: 'var(--erp-danger-text)' }}
-                  >
-                    Quitar selección ({seleccionBorradores.length})
-                  </button>
+                {permisos.puedeGestionarComercial ? (
+                  <>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--erp-text-2)' }}>Selección rápida:</span>
+                    <button
+                      type="button"
+                      disabled={borradoresFiltrados.length === 0}
+                      onClick={() => seleccionarGrupoBorradores('todos_filtrados')}
+                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                    >
+                      Todos ({borradoresFiltrados.length})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={borradoresFiltrados.length === 0}
+                      onClick={() => seleccionarGrupoBorradores('con_foto')}
+                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                    >
+                      Con foto
+                    </button>
+                    <button
+                      type="button"
+                      disabled={borradoresFiltrados.length === 0}
+                      onClick={() => seleccionarGrupoBorradores('listos')}
+                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                    >
+                      Listos para publicar
+                    </button>
+                    {seleccionBorradores.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => seleccionarGrupoBorradores('ninguno')}
+                        className="erp-btn erp-btn--ghost erp-btn--sm erp-btn--pill"
+                        style={{ color: 'var(--erp-danger-text)' }}
+                      >
+                        Quitar selección ({seleccionBorradores.length})
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span style={{ fontSize: 12, color: 'var(--erp-text-2)', fontWeight: 500 }}>
+                    Modo Marketing: carga y revisa fotografías de los borradores pendientes.
+                  </span>
                 )}
               </div>
 
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => setPanelAbierto(panelAbierto === 'subida_fotos' ? null : 'subida_fotos')}
-                  className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'subida_fotos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
-                >
-                  <ErpIcon name="image" size={14} />
-                  <span>{panelAbierto === 'subida_fotos' ? 'Cerrar Fotos' : 'Subida Masiva de Fotos'}</span>
-                </button>
+                {permisos.puedeGestionarFotos && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelAbierto(panelAbierto === 'subida_fotos' ? null : 'subida_fotos')}
+                    className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'subida_fotos' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                  >
+                    <ErpIcon name="image" size={14} />
+                    <span>{panelAbierto === 'subida_fotos' ? 'Cerrar Fotos' : 'Subida Masiva de Fotos'}</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setPanelAbierto(panelAbierto === 'importar_excel' ? null : 'importar_excel')}
-                  className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'importar_excel' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
-                >
-                  <ErpIcon name="clipboard" size={14} />
-                  <span>{panelAbierto === 'importar_excel' ? 'Cerrar Excel' : 'Importar Excel'}</span>
-                </button>
+                {permisos.puedeGestionarComercial && (
+                  <button
+                    type="button"
+                    onClick={() => setPanelAbierto(panelAbierto === 'importar_excel' ? null : 'importar_excel')}
+                    className={`erp-btn erp-btn--sm erp-btn--pill ${panelAbierto === 'importar_excel' ? 'erp-btn--uva' : 'erp-btn--secundario'}`}
+                  >
+                    <ErpIcon name="clipboard" size={14} />
+                    <span>{panelAbierto === 'importar_excel' ? 'Cerrar Excel' : 'Importar Excel'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -4153,7 +4289,7 @@ export default function CatalogoAdminPage() {
               </div>
             </div>
 
-            {borradoresFiltrados.length > 0 && (
+            {permisos.puedeGestionarFotos && borradoresFiltrados.length > 0 && (
               <div style={{ padding: '8px 18px', borderTop: '1px solid var(--erp-divider)', display: 'flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--erp-text-muted)' }}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: 'var(--erp-uva)' }}>
                   <circle cx="12" cy="12" r="10" />
@@ -4165,7 +4301,7 @@ export default function CatalogoAdminPage() {
             )}
           </div>
 
-          {seleccionBorradores.length > 0 && (
+          {permisos.puedeGestionarComercial && seleccionBorradores.length > 0 && (
             <div
               className="erp-card erp-view-switch"
               style={{
@@ -4266,13 +4402,15 @@ export default function CatalogoAdminPage() {
                       className={`erp-draft-card ${seleccionado ? 'seleccionado' : ''}`}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', minWidth: 0 }}>
-                          <input
-                            type="checkbox"
-                            checked={seleccionado}
-                            onChange={() => toggleSeleccionBorrador(p.id_producto)}
-                            style={{ width: 16, height: 16, accentColor: 'var(--erp-uva)', cursor: 'pointer' }}
-                          />
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: permisos.puedeGestionarComercial ? 'pointer' : 'default', minWidth: 0 }}>
+                          {permisos.puedeGestionarComercial && (
+                            <input
+                              type="checkbox"
+                              checked={seleccionado}
+                              onChange={() => toggleSeleccionBorrador(p.id_producto)}
+                              style={{ width: 16, height: 16, accentColor: 'var(--erp-uva)', cursor: 'pointer' }}
+                            />
+                          )}
                           <span className="erp-sku-card__code">{p.codigo_barras}</span>
                         </label>
 
@@ -4283,56 +4421,79 @@ export default function CatalogoAdminPage() {
                       </div>
 
                       <div style={{ display: 'flex', gap: 13, alignItems: 'stretch' }}>
-                        <label
-                          onDragOver={e => {
-                            e.preventDefault();
-                            setDragOverBorradorId(p.id_producto);
-                          }}
-                          onDragLeave={() => setDragOverBorradorId(null)}
-                          onDrop={e => {
-                            e.preventDefault();
-                            setDragOverBorradorId(null);
-                            const f = e.dataTransfer?.files?.[0];
-                            if (f && f.type.startsWith('image/')) subirFotoRapidaBorrador(f, p);
-                          }}
-                          title="Haz clic o arrastra una fotografía aquí"
-                          className={`erp-draft-card__drop ${!fotoOk ? 'vacio' : ''} ${dragSobreEste ? 'arrastrando' : ''}`}
-                        >
-                          <input
-                            type="file"
-                            accept="image/*"
-                            hidden
-                            onChange={e => {
-                              const f = e.target.files?.[0];
-                              if (f) subirFotoRapidaBorrador(f, p);
-                              e.target.value = '';
+                        {permisos.puedeGestionarFotos ? (
+                          <label
+                            onDragOver={e => {
+                              e.preventDefault();
+                              setDragOverBorradorId(p.id_producto);
                             }}
-                          />
+                            onDragLeave={() => setDragOverBorradorId(null)}
+                            onDrop={e => {
+                              e.preventDefault();
+                              setDragOverBorradorId(null);
+                              const f = e.dataTransfer?.files?.[0];
+                              if (f && f.type.startsWith('image/')) subirFotoRapidaBorrador(f, p);
+                            }}
+                            title="Haz clic o arrastra una fotografía aquí"
+                            className={`erp-draft-card__drop ${!fotoOk ? 'vacio' : ''} ${dragSobreEste ? 'arrastrando' : ''}`}
+                          >
+                            <input
+                              type="file"
+                              accept="image/*"
+                              hidden
+                              onChange={e => {
+                                const f = e.target.files?.[0];
+                                if (f) subirFotoRapidaBorrador(f, p);
+                                e.target.value = '';
+                              }}
+                            />
 
-                          {subiendoEste ? (
-                            <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--erp-uva)', textAlign: 'center' }}>
-                              Subiendo...
-                            </span>
-                          ) : fotoOk ? (
-                            <>
+                            {subiendoEste ? (
+                              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--erp-uva)', textAlign: 'center' }}>
+                                Subiendo...
+                              </span>
+                            ) : fotoOk ? (
+                              <>
+                                <img
+                                  src={resolverImagenProducto(p.imagen_url)}
+                                  alt={p.nombre_dulce}
+                                  onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
+                                />
+                                <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--erp-uva)', marginTop: 2 }}>
+                                  Cambiar foto
+                                </span>
+                              </>
+                            ) : (
+                              <div style={{ textAlign: 'center', color: 'var(--erp-amber-text)' }}>
+                                <ErpIcon name="plus" size={18} />
+                                <span style={{ display: 'block', fontSize: 10.5, fontWeight: 700, marginTop: 3, lineHeight: 1.2 }}>
+                                  Subir foto
+                                </span>
+                              </div>
+                            )}
+                          </label>
+                        ) : (
+                          <div
+                            className={`erp-draft-card__drop ${!fotoOk ? 'vacio' : ''}`}
+                            style={{ cursor: 'default' }}
+                            title="La carga de fotografías corresponde a Marketing y Publicidad"
+                          >
+                            {fotoOk ? (
                               <img
                                 src={resolverImagenProducto(p.imagen_url)}
                                 alt={p.nombre_dulce}
                                 onError={e => { e.currentTarget.src = '/img/ICONO.png'; }}
                               />
-                              <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--erp-uva)', marginTop: 2 }}>
-                                Cambiar foto
-                              </span>
-                            </>
-                          ) : (
-                            <div style={{ textAlign: 'center', color: 'var(--erp-amber-text)' }}>
-                              <ErpIcon name="plus" size={18} />
-                              <span style={{ display: 'block', fontSize: 10.5, fontWeight: 700, marginTop: 3, lineHeight: 1.2 }}>
-                                Subir foto
-                              </span>
-                            </div>
-                          )}
-                        </label>
+                            ) : (
+                              <div style={{ textAlign: 'center', color: 'var(--erp-text-muted)' }}>
+                                <ErpIcon name="image" size={18} />
+                                <span style={{ display: 'block', fontSize: 10, fontWeight: 600, marginTop: 3, lineHeight: 1.2 }}>
+                                  Sin foto
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                           <div>
@@ -4407,20 +4568,23 @@ export default function CatalogoAdminPage() {
                           type="button"
                           onClick={() => abrirInspectorProducto(p)}
                           className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                          style={permisos.puedeGestionarComercial ? undefined : { flex: 1 }}
                         >
-                          Editar
+                          {permisos.puedeGestionarComercial ? 'Editar' : 'Gestionar fotos'}
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={publicandoMasivo}
-                          onClick={() => publicarBorradores([p])}
-                          className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
-                          style={{ flex: 1 }}
-                        >
-                          <ErpIcon name="check" size={14} />
-                          <span>Publicar</span>
-                        </button>
+                        {permisos.puedeGestionarComercial && (
+                          <button
+                            type="button"
+                            disabled={publicandoMasivo}
+                            onClick={() => publicarBorradores([p])}
+                            className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
+                            style={{ flex: 1 }}
+                          >
+                            <ErpIcon name="check" size={14} />
+                            <span>Publicar</span>
+                          </button>
+                        )}
                       </div>
                     </article>
                   );
@@ -4649,18 +4813,20 @@ export default function CatalogoAdminPage() {
                           className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
                           style={{ flex: 1 }}
                         >
-                          Editar detalles
+                          {permisos.puedeGestionarComercial ? 'Editar detalles' : 'Ver ficha / fotos'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => reactivarProducto(p, false)}
-                          disabled={estaReactivando}
-                          className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
-                          style={{ flex: 1 }}
-                        >
-                          <ErpIcon name="check" size={14} />
-                          <span>{estaReactivando ? 'Reactivando...' : 'Reactivar'}</span>
-                        </button>
+                        {permisos.puedeGestionarComercial && (
+                          <button
+                            type="button"
+                            onClick={() => reactivarProducto(p, false)}
+                            disabled={estaReactivando}
+                            className="erp-btn erp-btn--primario erp-btn--sm erp-btn--pill"
+                            style={{ flex: 1 }}
+                          >
+                            <ErpIcon name="check" size={14} />
+                            <span>{estaReactivando ? 'Reactivando...' : 'Reactivar'}</span>
+                          </button>
+                        )}
                       </div>
                     </article>
                   );
@@ -4672,7 +4838,7 @@ export default function CatalogoAdminPage() {
       })()}
 
       {/* ══════════ PESTAÑA 4: PROMOCIONES Y BANNERS ══════════ */}
-      {tab === 'banners' && (() => {
+      {vistaBannersActiva && (() => {
         const hayFiltrosBanners = Boolean(busquedaBanners.trim()) || filtroEstadoBanners !== 'todos';
         const limpiarFiltrosBanners = () => {
           setBusquedaBanners('');
@@ -5084,17 +5250,19 @@ export default function CatalogoAdminPage() {
                   }}
                   className="erp-btn erp-btn--secundario erp-btn--pill"
                 >
-                  Editar datos
+                  {permisos.puedeGestionarComercial ? 'Editar datos' : 'Gestionar fotos'}
                 </button>
-                <button
-                  type="button"
-                  disabled={publicandoMasivo}
-                  onClick={() => publicarBorradores([p])}
-                  className="erp-btn erp-btn--primario erp-btn--pill"
-                >
-                  <ErpIcon name="check" size={14} />
-                  <span>{publicandoMasivo ? 'Publicando...' : 'Publicar en Tienda'}</span>
-                </button>
+                {permisos.puedeGestionarComercial && (
+                  <button
+                    type="button"
+                    disabled={publicandoMasivo}
+                    onClick={() => publicarBorradores([p])}
+                    className="erp-btn erp-btn--primario erp-btn--pill"
+                  >
+                    <ErpIcon name="check" size={14} />
+                    <span>{publicandoMasivo ? 'Publicando...' : 'Publicar en Tienda'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -5102,7 +5270,7 @@ export default function CatalogoAdminPage() {
       })(), document.body)}
 
       {/* ══════════ DRAWER LATERAL: REGISTRAR NUEVO PRODUCTO (PORTAL SOBRE DOCUMENT.BODY) ══════════ */}
-      {altaAbierta && typeof document !== 'undefined' && createPortal(
+      {permisos.puedeGestionarComercial && altaAbierta && typeof document !== 'undefined' && createPortal(
         <div
           className={`erp-drawer-backdrop ${cerrandoAlta ? 'cerrando' : ''}`}
           onClick={cerrarDrawerAlta}
@@ -5380,6 +5548,7 @@ export default function CatalogoAdminPage() {
                 <ErpImageGalleryUpload
                   imagenes={galeriaNuevoProd}
                   subiendo={subiendoGaleria}
+                  soloLectura={!permisos.puedeGestionarFotos}
                   titulo="Fotografías del Producto (Frente, Lado, Atrás...)"
                   onAgregarArchivos={archivos => agregarFotosAGaleria(archivos, false)}
                   onChange={nuevaLista => actualizarGaleria(nuevaLista, false)}
@@ -5486,8 +5655,21 @@ export default function CatalogoAdminPage() {
                 </div>
               )}
 
-              {/* SECCIÓN 01 — IDENTIDAD DEL PRODUCTO */}
-              <section className="erp-form-section">
+              {!permisos.puedeGestionarComercial && (
+                <div className="erp-rbac-notice" role="status">
+                  <ErpIcon name="shield" size={15} />
+                  <span>
+                    <b>Solo lectura en datos comerciales:</b> precios, descuentos y configuración de SKU corresponden a Dirección o Ejecutivo Comercial CRM. Puedes editar libremente la <b>Galería del Producto</b> abajo.
+                  </span>
+                </div>
+              )}
+
+              <fieldset
+                className={`erp-fieldset-reset ${!permisos.puedeGestionarComercial ? 'erp-fieldset-readonly' : ''}`}
+                disabled={!permisos.puedeGestionarComercial}
+              >
+                {/* SECCIÓN 01 — IDENTIDAD DEL PRODUCTO */}
+                <section className="erp-form-section">
                 <div className="erp-form-section__head">
                   <span className="erp-form-section__num">01</span>
                   <h3 className="erp-form-section__title">Identidad del Producto</h3>
@@ -5762,6 +5944,7 @@ export default function CatalogoAdminPage() {
                   )}
                 </div>
               </section>
+              </fieldset>
 
               {/* SECCIÓN 04 — GALERÍA DEL PRODUCTO */}
               <section className="erp-form-section">
@@ -5773,6 +5956,7 @@ export default function CatalogoAdminPage() {
                 <ErpImageGalleryUpload
                   imagenes={galeriaInspector}
                   subiendo={subiendoGaleria}
+                  soloLectura={!permisos.puedeGestionarFotos}
                   titulo="Fotografías en Tienda en Línea (Frente, Lado, Atrás...)"
                   onAgregarArchivos={archivos => agregarFotosAGaleria(archivos, true)}
                   onChange={nuevaLista => actualizarGaleria(nuevaLista, true)}
@@ -5781,7 +5965,7 @@ export default function CatalogoAdminPage() {
               </section>
 
               {/* Panel desplegable de confirmación de baja (activado desde el botón discreto del pie) */}
-              {prodSeleccionado.activo !== false && mostrarConfirmarBaja && (
+              {permisos.puedeGestionarComercial && prodSeleccionado.activo !== false && mostrarConfirmarBaja && (
                 <div id="erp-baja-confirm-panel" className="erp-baja-confirm-box erp-view-switch">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <b style={{ fontSize: 13, color: 'var(--erp-danger-text)' }}>Confirmar baja del catálogo activo</b>
@@ -5850,34 +6034,36 @@ export default function CatalogoAdminPage() {
 
             <footer className="erp-drawer__foot erp-drawer__foot--split">
               <div>
-                {prodSeleccionado.activo !== false ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const siguiente = !mostrarConfirmarBaja;
-                      setMostrarConfirmarBaja(siguiente);
-                      if (siguiente) {
-                        requestAnimationFrame(() => {
-                          document.getElementById('erp-baja-confirm-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                        });
-                      }
-                    }}
-                    className="erp-btn erp-btn--peligro erp-btn--sm erp-btn--pill"
-                  >
-                    <ErpIcon name="trash" size={14} />
-                    <span>{mostrarConfirmarBaja ? 'Ocultar baja' : 'Dar de baja'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={guardandoDetalle || reactivandoId === prodSeleccionado?.id_producto}
-                    onClick={() => reactivarProducto(prodSeleccionado, true)}
-                    className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
-                    style={{ color: 'var(--erp-success-text)', borderColor: 'var(--erp-success-border)' }}
-                  >
-                    <ErpIcon name="check" size={14} />
-                    <span>{reactivandoId === prodSeleccionado?.id_producto ? 'Reactivando...' : 'Reactivar'}</span>
-                  </button>
+                {permisos.puedeGestionarComercial && (
+                  prodSeleccionado.activo !== false ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const siguiente = !mostrarConfirmarBaja;
+                        setMostrarConfirmarBaja(siguiente);
+                        if (siguiente) {
+                          requestAnimationFrame(() => {
+                            document.getElementById('erp-baja-confirm-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                          });
+                        }
+                      }}
+                      className="erp-btn erp-btn--peligro erp-btn--sm erp-btn--pill"
+                    >
+                      <ErpIcon name="trash" size={14} />
+                      <span>{mostrarConfirmarBaja ? 'Ocultar baja' : 'Dar de baja'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={guardandoDetalle || reactivandoId === prodSeleccionado?.id_producto}
+                      onClick={() => reactivarProducto(prodSeleccionado, true)}
+                      className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                      style={{ color: 'var(--erp-success-text)', borderColor: 'var(--erp-success-border)' }}
+                    >
+                      <ErpIcon name="check" size={14} />
+                      <span>{reactivandoId === prodSeleccionado?.id_producto ? 'Reactivando...' : 'Reactivar'}</span>
+                    </button>
+                  )
                 )}
               </div>
 
@@ -5891,12 +6077,18 @@ export default function CatalogoAdminPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={guardandoDetalle}
+                  disabled={guardandoDetalle || subiendoGaleria}
                   onClick={() => guardarCambiosProducto(prodSeleccionado)}
                   className="erp-btn erp-btn--primario erp-btn--pill"
                 >
                   <ErpIcon name="check" size={15} />
-                  <span>{guardandoDetalle ? 'Guardando...' : 'Guardar Cambios'}</span>
+                  <span>
+                    {guardandoDetalle
+                      ? 'Guardando...'
+                      : permisos.puedeGestionarComercial
+                        ? 'Guardar Cambios'
+                        : 'Guardar Fotografías'}
+                  </span>
                 </button>
               </div>
             </footer>

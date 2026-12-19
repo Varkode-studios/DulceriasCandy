@@ -50,6 +50,7 @@ import ErpConfirmDelete from '@/components/erp/ErpConfirmDelete';
 
 const ETIQUETA_ROL = {
   admin: 'Administrador',
+  marketing: 'Marketing y Publicidad',
   almacen_2norte: 'Almacén 2 Norte',
   cajero_sucursal: 'Cajero Sucursal',
   asesor_crm: 'Asesor CRM'
@@ -288,6 +289,7 @@ function calcularDelta(actual, anterior) {
 export default function MetricasPage() {
   const supabase = useMemo(() => createClient(), []);
   const hoyMX = fechaClaveMX(new Date());
+  const [ahoraMs] = useState(() => Date.now());
 
   const [usuarioActual, setUsuarioActual] = useState(null);
   const [verificandoAcceso, setVerificandoAcceso] = useState(true);
@@ -1299,7 +1301,7 @@ export default function MetricasPage() {
       if (mail) sumarStats(statsPorCorreo, mail, ped, pzas, dets);
     });
 
-    const hace30Dias = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const hace30Dias = ahoraMs - 30 * 24 * 60 * 60 * 1000;
 
     const lista = datos.clientes.map(cli => {
       const mail = normalizarCorreo(cli.correo);
@@ -1376,7 +1378,7 @@ export default function MetricasPage() {
       conPromosWa,
       ticketMedioCliente
     };
-  }, [datos.clientes, datos.pedidos, datos.detalles, enRango]);
+  }, [ahoraMs, datos.clientes, datos.pedidos, datos.detalles, enRango]);
 
   const clientesFiltrados = useMemo(() => {
     const minP = minPiezas === '' ? 0 : Math.max(0, Number(minPiezas || 0));
