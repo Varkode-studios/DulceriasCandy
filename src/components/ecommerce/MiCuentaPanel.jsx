@@ -62,6 +62,7 @@ import {
 } from '@/lib/ecommerce/listasCliente';
 import { CONFIG_PLUS_BASE, normalizarSeccionCuenta } from '@/lib/ecommerce/candyPlusConfig';
 import {
+  CANAL_SYNC_CUENTA_CLIENTE,
   CANAL_SYNC_REABASTECIMIENTO,
   EVENTO_MENSAJES_ACTUALIZADOS,
   EVENTO_STOCK_ACTUALIZADO,
@@ -556,12 +557,23 @@ export default function MiCuentaPanel({
    *
    * @returns {Promise<string|null>} JWT Bearer válido o `null` si no existe sesión activa.
    */
-  async function obtenerTokenActivo() {
+  const obtenerTokenActivo = useCallback(async () => {
     const { data: sessData } = await supabase.auth.getSession();
     if (sessData?.session?.access_token) return sessData.session.access_token;
     const { data: refData } = await supabase.auth.refreshSession();
     return refData?.session?.access_token || null;
-  }
+  }, [supabase]);
+
+  // Referencias estables para refresco en segundo plano sin re-suscribir canales Realtime
+  const seqExpedienteRef = useRef(0);
+  const saldoPrevioRef = useRef(null);
+  const onActualizarUsuarioRef = useRef(onActualizarUsuario);
+  const onCerrarSesionRef = useRef(onCerrarSesion);
+
+  useEffect(() => {
+    onActualizarUsuarioRef.current = onActualizarUsuario;
+    onCerrarSesionRef.current = onCerrarSesion;
+  }, [onActualizarUsuario, onCerrarSesion]);
 
   /**
    * Envía una mutación de listas o favoritos mediante `PUT /api/clientes/perfil` y,
@@ -600,21 +612,28 @@ export default function MiCuentaPanel({
     }
   }
 
-  // Carga inicial completa del expediente del comprador (GET /api/clientes/perfil).
-  // Por qué: si no existe token válido o el endpoint responde 401/403 (p. ej. cuenta desactivada),
-  // se dispara cierre de sesión silencioso para impedir acceso al portal sin autenticación válida.
-  useEffect(() => {
-    leerListasLocales();
-    let cancelado = false;
+  /**
+   * Consulta `GET /api/clientes/perfil` para sincronizar el expediente del comprador, Saldo a Favor,
+   * movimientos, pedidos, facturas, listas y reglas Candy Plus.
+   *
+   * Por qué: se soporta modo `silencioso: true` para actualizaciones en tiempo real (Supabase Realtime
+   * y `BroadcastChannel`) sin mostrar loader de pantalla completa, sin mover el scroll y sin
+   * sobrescribir formularios que el cliente pudiera estar editando.
+   *
+   * @param {{ silencioso?: boolean }} [opciones]
+   * @returns {Promise<void>}
+   */
+  const cargarExpedienteCompleto = useCallback(
+    async ({ silencioso = false } = {}) => {
+      const miSeq = ++seqExpedienteRef.current;
+      if (!silencioso) setCargando(true);
 
-    async function cargar() {
-      setCargando(true);
       try {
         const token = await obtenerTokenActivo();
-        if (cancelado) return;
+        if (miSeq !== seqExpedienteRef.current) return;
 
         if (!token) {
-          if (onCerrarSesion) onCerrarSesion(true);
+          onCerrarSesionRef.current?.(true);
           return;
         }
 
@@ -623,48 +642,64 @@ export default function MiCuentaPanel({
           cache: 'no-store'
         });
         const payload = await res.json().catch(() => ({}));
-        if (cancelado) return;
+        if (miSeq !== seqExpedienteRef.current) return;
 
         if (!res.ok || !payload.cliente) {
           if (res.status === 401 || res.status === 403) {
-            if (onCerrarSesion) onCerrarSesion(true);
+            onCerrarSesionRef.current?.(true);
           }
-          setCargando(false);
+          if (!silencioso) setCargando(false);
           return;
         }
 
         const cliData = payload.cliente;
+        const saldoNuevo = Number(cliData.saldo_a_favor || 0);
+        const saldoAnterior = saldoPrevioRef.current;
+        saldoPrevioRef.current = saldoNuevo;
+
         setCliente(cliData);
 
         if (Array.isArray(payload.listas)) {
           setListasCliente(payload.listas);
           guardarListasCliente(cliData.id_cliente, payload.listas);
-        } else {
+        } else if (!silencioso) {
           setListasCliente(leerListasCliente(cliData.id_cliente));
         }
 
-        if (onActualizarUsuario) onActualizarUsuario(cliData);
+        onActualizarUsuarioRef.current?.(cliData);
 
-        setFormPerfil({
-          nombre_completo: cliData.nombre_completo || '',
-          telefono: cliData.telefono || '',
-          acepta_promos_wa: Boolean(cliData.acepta_promos_wa)
-        });
-        setFormDir({
-          direccion_calle: cliData.direccion_calle || '',
-          direccion_colonia: cliData.direccion_colonia || '',
-          direccion_cp: cliData.direccion_cp || '',
-          direccion_referencias: cliData.direccion_referencias || '',
-          sucursal_preferida: cliData.sucursal_preferida || 'Corporativo Candy'
-        });
-        setFormFiscal({
-          rfc: cliData.rfc || '',
-          razon_social: cliData.razon_social || '',
-          regimen_fiscal: cliData.regimen_fiscal || '612',
-          uso_cfdi: cliData.uso_cfdi || 'G03',
-          cp_fiscal: cliData.cp_fiscal || cliData.direccion_cp || '',
-          correo_facturacion: cliData.correo_facturacion || cliData.correo || ''
-        });
+        // Solo inicializamos los formularios editables en la carga inicial para no pisar capturas activas
+        if (!silencioso) {
+          setFormPerfil({
+            nombre_completo: cliData.nombre_completo || '',
+            telefono: cliData.telefono || '',
+            acepta_promos_wa: Boolean(cliData.acepta_promos_wa)
+          });
+          setFormDir({
+            direccion_calle: cliData.direccion_calle || '',
+            direccion_colonia: cliData.direccion_colonia || '',
+            direccion_cp: cliData.direccion_cp || '',
+            direccion_referencias: cliData.direccion_referencias || '',
+            sucursal_preferida: cliData.sucursal_preferida || 'Corporativo Candy'
+          });
+          setFormFiscal({
+            rfc: cliData.rfc || '',
+            razon_social: cliData.razon_social || '',
+            regimen_fiscal: cliData.regimen_fiscal || '612',
+            uso_cfdi: cliData.uso_cfdi || 'G03',
+            cp_fiscal: cliData.cp_fiscal || cliData.direccion_cp || '',
+            correo_facturacion: cliData.correo_facturacion || cliData.correo || ''
+          });
+        } else if (saldoAnterior !== null && Math.abs(saldoNuevo - saldoAnterior) > 0.001) {
+          const subio = saldoNuevo > saldoAnterior;
+          notificarTienda({
+            titulo: 'Saldo a Favor actualizado',
+            mensaje: `Nuevo disponible: ${dineroMX(saldoNuevo)}`,
+            tipo: subio ? 'exito' : 'marca',
+            icono: 'check',
+            duracion: 3400
+          });
+        }
 
         if (payload.configPlus) {
           setConfigPlus({
@@ -687,13 +722,99 @@ export default function MiCuentaPanel({
       } catch (err) {
         console.error('[MiCuentaPanel]:', err);
       } finally {
-        if (!cancelado) setCargando(false);
+        if (!silencioso && miSeq === seqExpedienteRef.current) setCargando(false);
       }
-    }
+    },
+    [obtenerTokenActivo]
+  );
 
-    cargar();
-    return () => { cancelado = true; };
-  }, [supabase]);
+  // Carga inicial completa del expediente del comprador (GET /api/clientes/perfil).
+  useEffect(() => {
+    leerListasLocales();
+    cargarExpedienteCompleto({ silencioso: false });
+    return () => {
+      seqExpedienteRef.current += 1;
+    };
+  }, [cargarExpedienteCompleto]);
+
+  // Sincronización en tiempo real sin F5 (Saldo a Favor, historial de movimientos, Candy Plus,
+  // pedidos y estatus de cuenta): combina Supabase Realtime + BroadcastChannel local + foco/visibilidad.
+  useEffect(() => {
+    const idCli = cliente?.id_cliente;
+    if (!idCli) return;
+
+    let timerDebounce = null;
+    let canalBroadcast = null;
+    let ultimoSyncFoco = 0;
+
+    const dispararRefresco = (inmediato = false) => {
+      if (timerDebounce) clearTimeout(timerDebounce);
+      timerDebounce = setTimeout(
+        () => {
+          timerDebounce = null;
+          cargarExpedienteCompleto({ silencioso: true });
+        },
+        inmediato ? 60 : 180
+      );
+    };
+
+    const canalRealtime = supabase
+      .channel(`mi-cuenta-vivo-${idCli}`)
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'tbl_clientes', filter: `id_cliente=eq.${idCli}` },
+        () => dispararRefresco()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tbl_movimientos_saldo', filter: `id_cliente=eq.${idCli}` },
+        () => dispararRefresco()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tbl_pedidos', filter: `id_cliente=eq.${idCli}` },
+        () => dispararRefresco()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'tbl_config_clientes' },
+        () => dispararRefresco()
+      )
+      .subscribe();
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        canalBroadcast = new BroadcastChannel(CANAL_SYNC_CUENTA_CLIENTE);
+        canalBroadcast.onmessage = (ev) => {
+          const destino = ev?.data?.id_cliente;
+          if (!destino || String(destino) === String(idCli)) {
+            dispararRefresco(true);
+          }
+        };
+      }
+    } catch (_) {}
+
+    const alRetomarFoco = () => {
+      if (document.visibilityState !== 'visible') return;
+      const ahora = Date.now();
+      if (ahora - ultimoSyncFoco < 2000) return;
+      ultimoSyncFoco = ahora;
+      dispararRefresco();
+    };
+
+    document.addEventListener('visibilitychange', alRetomarFoco);
+    window.addEventListener('focus', alRetomarFoco);
+
+    return () => {
+      if (timerDebounce) clearTimeout(timerDebounce);
+      document.removeEventListener('visibilitychange', alRetomarFoco);
+      window.removeEventListener('focus', alRetomarFoco);
+      try {
+        canalBroadcast?.close();
+      } catch (_) {}
+      supabase.removeChannel(canalRealtime);
+    };
+  }, [cliente?.id_cliente, supabase, cargarExpedienteCompleto]);
 
   // Sincronización en tiempo real si se modifica un favorito desde la tienda
   useEffect(() => {

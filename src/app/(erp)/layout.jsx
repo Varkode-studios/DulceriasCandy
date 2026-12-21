@@ -85,6 +85,14 @@ const SECCIONES_SIDEBAR = [
         nombre: 'Promociones y Banners',
         icono: 'megaphone',
         roles: ['admin', 'marketing']
+      },
+      {
+        id: 'cupones-recetas',
+        href: '/cupones-recetas',
+        pathnameBase: '/cupones-recetas',
+        nombre: 'Cupones y Recetas',
+        icono: 'star',
+        roles: ['admin', 'marketing']
       }
     ]
   },
@@ -102,6 +110,14 @@ const SECCIONES_SIDEBAR = [
         roles: ['admin', 'marketing', 'asesor_crm']
       },
       {
+        id: 'pedidos-web',
+        href: '/pedidos-web',
+        pathnameBase: '/pedidos-web',
+        nombre: 'Pedidos y Pagos Web',
+        icono: 'truck',
+        roles: ['admin', 'asesor_crm']
+      },
+      {
         id: 'crm-cotizaciones',
         href: '/crm-cotizaciones',
         pathnameBase: '/crm-cotizaciones',
@@ -116,6 +132,14 @@ const SECCIONES_SIDEBAR = [
         nombre: 'Recepción y Entrega QR',
         icono: 'qrcode',
         roles: ['admin', 'cajero_sucursal']
+      },
+      {
+        id: 'facturacion-cfdi',
+        href: '/facturacion-cfdi',
+        pathnameBase: '/facturacion-cfdi',
+        nombre: 'Facturación CFDI 4.0',
+        icono: 'wallet',
+        roles: ['admin', 'asesor_crm']
       }
     ]
   },

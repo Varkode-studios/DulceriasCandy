@@ -72,7 +72,9 @@ Todos los archivos de `src/` cuentan con encabezado JSDoc (`@module`, `@descript
 | `src/app/(erp)/clientes-admin/page.jsx` | `admin`, `asesor_crm` | **Cartera de Clientes** web (`tbl_clientes`): expediente comercial, Candy Plus, Saldo a Favor auditable (política cero efectivo), datos CFDI 4.0 y exportación CSV. |
 | `src/app/(erp)/auditoria/page.jsx` | `admin` | Bitácora global inmutable de accesos y movimientos (`tbl_bitacora_auditoria`). |
 | `src/app/(erp)/modulo/[slug]/page.jsx` | Dinámico | Motor CRUD para áreas personalizadas creadas desde `tbl_modulos_erp`. |
-| `src/app/(erp)/surtido-picking/`, `entrega-qr/`, `crm-cotizaciones/` | Según rol | Módulos operativos en construcción (`EnConstruccion.jsx`). |
+| `src/app/(erp)/entrega-qr/page.jsx` | `admin`, `cajero_sucursal` | **Recepción y Entrega QR** Click & Collect (`CUS_06`): lector QR/Folio, candados de pago y QR (`RN_S13`), tercero autorizado, retorno de no reclamados a Saldo a Favor y sincronización en vivo con la tienda. |
+| `src/app/(erp)/crm-cotizaciones/page.jsx` | `admin`, `asesor_crm` | **CRM y Garantías 24h** (`CUS_07`): cotizador mayorista formal con WhatsApp y conversión a pedido (`FO_03`), y gestión de garantías 24h (`FO_04`) con evidencia `.webp` y abono automático en vivo a Saldo a Favor. |
+| `src/app/(erp)/surtido-picking/`, `pedidos-web/`, `facturacion-cfdi/`, `cupones-recetas/` | Según rol | Módulos operativos en construcción (`EnConstruccion.jsx`). |
 
 ### C. API Routes (Servidor — `src/app/api/**`)
 Las operaciones privilegiadas con `SUPABASE_SERVICE_ROLE_KEY` viven **exclusivamente** aquí:
@@ -82,6 +84,8 @@ Las operaciones privilegiadas con `SUPABASE_SERVICE_ROLE_KEY` viven **exclusivam
 * `POST /api/checkout` — Recálculo seguro de precios, descuentos y promociones en servidor, determinación del turno de corte 16:30 hrs (Puebla), generación de folio/QR y creación del pedido.
 * `GET | POST | PATCH /api/admin/usuarios` — CRUD e invitaciones de personal interno de SIGE Candy con auditoría y bloqueo `ban_duration`.
 * `GET | PATCH /api/admin/clientes` — Consulta enriquecida de cartera de clientes, ajustes auditables de Saldo a Favor (`tbl_movimientos_saldo`), suspensión protegida y parámetros Candy Plus (`tbl_config_clientes`).
+* `GET | PATCH /api/admin/entrega-qr` — Operación Click & Collect: recepción en sucursal, cobro en mostrador, validación obligatoria QR/Folio (`RN_S13`) y retorno de paquetes no reclamados a Saldo a Favor.
+* `GET | POST | PATCH /api/admin/crm` — Cotizaciones mayoristas CRM (`tbl_cotizaciones_crm`), conversión a pedido formal y dictamen de garantías 24h (`tbl_garantias_24h` con política cero efectivo).
 
 ### D. Librerías y Componentes Base (`src/lib/**` y `src/components/erp/**`)
 * **Supabase y Correo:** `src/lib/supabase/client.js`, `src/lib/email/correoBienvenidaCliente.js`.

@@ -33,6 +33,9 @@ export const CANAL_SYNC_REABASTECIMIENTO = 'candy_reabastecimiento_sync';
 /** Canal `BroadcastChannel` del mismo origen para sincronizar al instante cambios de catálogo y galerías entre SIGE Candy y la tienda. */
 export const CANAL_SYNC_CATALOGO = 'candy_catalogo_sync';
 
+/** Canal `BroadcastChannel` del mismo origen para sincronizar al instante Saldo a Favor, perfil, estatus y reglas Candy Plus entre SIGE Candy y la tienda. */
+export const CANAL_SYNC_CUENTA_CLIENTE = 'candy_cuenta_cliente_sync';
+
 /** Clave de `sessionStorage` usada para conservar un aviso durante cambios de ruta inmediatos. */
 export const LLAVE_AVISO_PENDIENTE = 'candy_tienda_aviso_pendiente';
 
@@ -207,6 +210,29 @@ export function publicarPingCatalogo(origen = 'galeria') {
   try {
     const canal = new BroadcastChannel(CANAL_SYNC_CATALOGO);
     canal.postMessage({ tipo: 'catalogo', origen, ts: Date.now() });
+    canal.close();
+  } catch (_) {}
+}
+
+/**
+ * Emite un ping instantáneo por `BroadcastChannel` en el mismo origen cuando SIGE Candy
+ * modifica el Saldo a Favor, expediente, estatus o reglas globales Candy Plus de un cliente,
+ * permitiendo que `MiCuentaPanel` y `TiendaCandy` reflejen el cambio en vivo sin recargar (F5).
+ *
+ * @param {string|null} [idCliente=null] - UUID del cliente afectado (`null` si es cambio global como Candy Plus).
+ * @param {string} [motivo='saldo'] - Motivo del cambio (`'saldo'`, `'expediente'`, `'estatus'`, `'config_plus'`).
+ * @returns {void}
+ */
+export function publicarPingCuentaCliente(idCliente = null, motivo = 'saldo') {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const canal = new BroadcastChannel(CANAL_SYNC_CUENTA_CLIENTE);
+    canal.postMessage({
+      tipo: 'cuenta_cliente',
+      id_cliente: idCliente || null,
+      motivo,
+      ts: Date.now()
+    });
     canal.close();
   } catch (_) {}
 }

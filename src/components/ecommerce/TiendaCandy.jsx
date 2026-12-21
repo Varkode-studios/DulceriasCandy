@@ -63,6 +63,7 @@ import CandyPlusLanding from '@/components/ecommerce/CandyPlusLanding';
 import TiendaToastHost from '@/components/ecommerce/TiendaToastHost';
 import {
   CANAL_SYNC_CATALOGO,
+  CANAL_SYNC_CUENTA_CLIENTE,
   CANAL_SYNC_REABASTECIMIENTO,
   EVENTO_MENSAJES_ACTUALIZADOS,
   limpiarColaToasts,
@@ -250,6 +251,7 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
   const nextRouter = useRouter();
   const nextRouterRef = useRef(nextRouter);
   const sincronizarRef = useRef(null);
+  const refrescarCuentaClienteRef = useRef(null);
   const actualizarNavRef = useRef(null);
   const timerTransicionCatRef = useRef(null);
   const timerBarraProgresoRef = useRef(null);
@@ -7074,7 +7076,74 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }
     }
 
+    /**
+     * Revalida en segundo plano `saldo_a_favor`, `es_miembro_plus`, `tipo_cliente` y estatus
+     * del comprador autenticado (y reglas Candy Plus) sin recargar la página; si el modal de
+     * checkout está abierto, recalcula en sitio el recuadro de Saldo a Favor y totales.
+     *
+     * @returns {Promise<void>}
+     */
+    let seqCuentaCliente = 0;
+    async function refrescarCuentaClienteEnVivo() {
+      if (!usuario?.id_cliente || signal.aborted) return;
+      const miSeq = ++seqCuentaCliente;
+      try {
+        const [{ data: cliFresh }] = await Promise.all([
+          supabase
+            .from('tbl_clientes')
+            .select('saldo_a_favor, es_miembro_plus, tipo_cliente, activo, nombre_completo, telefono')
+            .eq('id_cliente', usuario.id_cliente)
+            .maybeSingle(),
+          cargarConfigPlus()
+        ]);
+        if (signal.aborted || miSeq !== seqCuentaCliente || !cliFresh) return;
+
+        if (cliFresh.activo === false) {
+          avisar('Tu cuenta fue desactivada. Contáctanos por WhatsApp.', '⚠️');
+          await cerrarSesion(true);
+          return;
+        }
+
+        const saldoPrevio = Number(usuario.saldo_a_favor || 0);
+        const saldoNuevo = Number(cliFresh.saldo_a_favor || 0);
+
+        usuario = {
+          ...usuario,
+          nombre: cliFresh.nombre_completo || usuario.nombre,
+          tel: cliFresh.telefono || usuario.tel,
+          saldo_a_favor: saldoNuevo,
+          es_miembro_plus: Boolean(cliFresh.es_miembro_plus),
+          tipo_cliente: cliFresh.tipo_cliente || usuario.tipo_cliente
+        };
+        setUsuarioPlusEstado({ es_miembro_plus: usuario.es_miembro_plus });
+        guardarJSON(LLAVE_SESION, usuario);
+        pintarCuenta();
+
+        // Si el comprador tiene abierto el checkout, actualizamos en vivo Saldo a Favor y métodos
+        if (dlgPago?.open) {
+          if (saldoNuevo <= 0 && $('#p-usar-saldo')) {
+            $('#p-usar-saldo').checked = false;
+          }
+          pintarResumen();
+          pintarMetodo({ animar: false });
+        }
+
+        // Si no estamos dentro de MiCuentaPanel (que ya muestra su aviso), notificamos el cambio de saldo
+        const enMiCuenta = /^#\/cuenta/i.test(location.hash) || esVistaCuenta;
+        if (!enMiCuenta && Math.abs(saldoNuevo - saldoPrevio) > 0.001) {
+          notificarTienda({
+            titulo: 'Saldo a Favor actualizado',
+            mensaje: `Nuevo disponible: ${dinero(saldoNuevo)}`,
+            tipo: saldoNuevo > saldoPrevio ? 'exito' : 'marca',
+            icono: 'check',
+            duracion: 3400
+          });
+        }
+      } catch (_) {}
+    }
+
     sincronizarRef.current = sincronizarConSupabase;
+    refrescarCuentaClienteRef.current = refrescarCuentaClienteEnVivo;
     sincronizarConSupabase();
 
     return () => {
@@ -7132,6 +7201,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       canalSyncReabastecimiento = null;
       ac.abort();
       sincronizarRef.current = null;
+      refrescarCuentaClienteRef.current = null;
     };
   }, [esVistaCandyPlus, esVistaCuenta, esVistaExterna]);
 
@@ -7143,7 +7213,9 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
   useEffect(() => {
     const supabase = createClient();
     let timerDebounce = null;
+    let timerDebounceCuenta = null;
     let canalBroadcast = null;
+    let canalBroadcastCuenta = null;
 
     const dispararSync = () => {
       if (timerDebounce) clearTimeout(timerDebounce);
@@ -7153,12 +7225,26 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       }, 180);
     };
 
+    const dispararSyncCuenta = (inmediato = false) => {
+      if (timerDebounceCuenta) clearTimeout(timerDebounceCuenta);
+      timerDebounceCuenta = setTimeout(
+        () => {
+          timerDebounceCuenta = null;
+          if (refrescarCuentaClienteRef.current) refrescarCuentaClienteRef.current();
+        },
+        inmediato ? 60 : 180
+      );
+    };
+
     const canalRealtime = supabase
       .channel('cambios-erp-tienda')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_productos' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_producto_imagenes' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_promociones_banners' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_temporadas' }, () => dispararSync())
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'tbl_clientes' }, () => dispararSyncCuenta())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_movimientos_saldo' }, () => dispararSyncCuenta())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_config_clientes' }, () => dispararSyncCuenta())
       .subscribe((status) => {
         console.log('[TiendaCandy Realtime]:', status);
       });
@@ -7167,21 +7253,28 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (typeof BroadcastChannel !== 'undefined') {
         canalBroadcast = new BroadcastChannel(CANAL_SYNC_CATALOGO);
         canalBroadcast.onmessage = () => dispararSync();
+        canalBroadcastCuenta = new BroadcastChannel(CANAL_SYNC_CUENTA_CLIENTE);
+        canalBroadcastCuenta.onmessage = () => dispararSyncCuenta(true);
       }
     } catch (_) {}
 
     const verificadorVigenciaTimer = setInterval(dispararSync, 30000);
     const alVolverAPestana = () => {
-      if (document.visibilityState === 'visible') dispararSync();
+      if (document.visibilityState === 'visible') {
+        dispararSync();
+        dispararSyncCuenta();
+      }
     };
     document.addEventListener('visibilitychange', alVolverAPestana);
 
     return () => {
       if (timerDebounce) clearTimeout(timerDebounce);
+      if (timerDebounceCuenta) clearTimeout(timerDebounceCuenta);
       clearInterval(verificadorVigenciaTimer);
       document.removeEventListener('visibilitychange', alVolverAPestana);
       try {
         canalBroadcast?.close();
+        canalBroadcastCuenta?.close();
       } catch (_) {}
       supabase.removeChannel(canalRealtime);
     };

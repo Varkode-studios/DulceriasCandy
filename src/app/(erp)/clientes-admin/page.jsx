@@ -34,6 +34,7 @@ import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
+import { publicarPingCuentaCliente } from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpAlerta from '@/components/erp/ErpAlerta';
@@ -723,6 +724,7 @@ export default function ClientesAdminPage() {
       }
 
       notificarExito('Expediente actualizado', data.mensaje);
+      publicarPingCuentaCliente(formExpediente.id_cliente, 'expediente');
       setClienteExpediente(null);
       setCerrandoExpediente(false);
       await cargarCartera();
@@ -771,6 +773,7 @@ export default function ClientesAdminPage() {
         formSaldo.tipo === 'abono' ? 'Abono registrado' : 'Cargo aplicado',
         data.mensaje
       );
+      publicarPingCuentaCliente(clienteSaldo.id_cliente, 'saldo');
       setClienteSaldo(null);
       setCerrandoSaldo(false);
       await cargarCartera();
@@ -824,6 +827,7 @@ export default function ClientesAdminPage() {
         activar ? 'Cuenta reactivada' : 'Cuenta suspendida',
         data.mensaje
       );
+      publicarPingCuentaCliente(clienteBaja.id_cliente, 'estatus');
       setClienteBaja(null);
       setCerrandoBaja(false);
       setMotivoBaja('');
@@ -903,6 +907,7 @@ export default function ClientesAdminPage() {
       }
 
       if (data.config_plus) setConfigPlus(data.config_plus);
+      publicarPingCuentaCliente(null, 'config_plus');
       notificarExito('Reglas Candy Plus guardadas', data.mensaje);
       setModalConfigPlus(false);
       setCerrandoConfigPlus(false);

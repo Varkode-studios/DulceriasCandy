@@ -13,7 +13,7 @@
 ## 2. Stack Tecnológico y Convenciones
 - **Framework:** Next.js 16 (App Router, Turbopack), React, JavaScript (`.js` / `.jsx`). No migrar archivos a TypeScript salvo petición explícita.
 - **Backend / BD:** Supabase (PostgreSQL, Auth, Storage, Realtime).
-  - Cliente navegador: `import { createClient } from '@/lib/supabase/client';` → `const supabase = createClient();`.
+  - Cliente navegador: `import { createClient } from '@/lib/supabase/client';` → `const supabase = createClient();` (aisla automáticamente la sesión de **SIGE Candy** en la cookie `sb-sige-candy-erp-auth` respecto a la sesión del comprador de la **Tienda en Línea** para permitir ambas pestañas abiertas en el mismo navegador sin colisiones).
   - Operaciones privilegiadas en servidor: usar `@supabase/supabase-js` con `SUPABASE_SERVICE_ROLE_KEY` **solo** dentro de API Routes (`src/app/api/**`).
 - **Correo transaccional (SMTP):** Hostinger (`smtp.hostinger.com`, remitente `administracion@dulceriascandy.com`) configurado en Supabase Custom SMTP.
 - **Nomenclatura (Plan de Configuración 4.3.1):**
@@ -32,9 +32,13 @@
 - `src/app/(erp)/clientes-admin/page.jsx` — Cartera de clientes web (`admin` y `asesor_crm`): expediente comercial, Candy Plus, Saldo a Favor auditable, CFDI 4.0 y exportación CSV.
 - `src/app/(erp)/catalogo-admin/page.jsx` — Catálogo, borradores, galería multi-foto, subida masiva de carpeta de imágenes (`.webp`), importador Excel, temporadas, banners promocionales y bitácora (archivo muy grande: hacer cambios puntuales).
 - `src/app/(erp)/almacen-peps/page.jsx` — Inventario y lotes PEPS.
-- `src/app/(erp)/surtido-picking/`, `entrega-qr/`, `crm-cotizaciones/` — Módulos operativos pendientes / en construcción.
+- `src/app/(erp)/entrega-qr/page.jsx` — Recepción y Entrega QR Click & Collect (`admin` y `cajero_sucursal`): escáner QR/Folio, candado de pago + QR (`RN_S13`), tercero autorizado, alertas +5/+10 días con retorno a Saldo a Favor y sync en vivo.
+- `src/app/(erp)/crm-cotizaciones/page.jsx` — CRM Mayorista y Garantías 24h (`admin` y `asesor_crm`): cotizador formal (`FO_03`) con envío a WhatsApp y conversión a pedido, más dictamen de garantías 24h (`FO_04`) con evidencia `.webp` y abono en vivo a Saldo a Favor.
+- `src/app/(erp)/surtido-picking/`, `pedidos-web/`, `facturacion-cfdi/`, `cupones-recetas/` — Módulos operativos pendientes / en construcción (`<EnConstruccion />`).
 - `src/app/api/admin/usuarios/route.js` — `GET` / `POST` (invite) / `PATCH` (editar, cambio de correo con confirmación, baja lógica con `ban_duration`, reenvío de verificación) + registro en `tbl_bitacora_auditoria`.
 - `src/app/api/admin/clientes/route.js` — `GET` / `PATCH` para cartera de clientes, expediente CFDI 4.0, movimientos de saldo a favor (`tbl_movimientos_saldo`), suspensión segura y parámetros globales Candy Plus (`tbl_config_clientes`).
+- `src/app/api/admin/entrega-qr/route.js` — `GET` / `PATCH` para bandeja Click & Collect, recepción en sucursal, cobro en mostrador, validación QR/Folio y retorno de no reclamados a Saldo a Favor.
+- `src/app/api/admin/crm/route.js` — `GET` / `POST` / `PATCH` para cotizaciones mayoristas (`tbl_cotizaciones_crm`), conversión a pedido y dictamen de garantías 24h (`tbl_garantias_24h` + abono automático a `tbl_clientes.saldo_a_favor`).
 - `src/app/api/clientes/perfil/route.js` — Expediente cliente, direcciones, facturación CFDI 4.0 y `PUT` de listas/favoritos.
 - `src/app/not-found.jsx` y `src/components/EnConstruccion.jsx` — Pantalla corporativa de mantenimiento/construcción (reemplaza 404).
 - `src/components/erp/` — Componentes reutilizables obligatorios: `ErpIcon.jsx`, `ErpSelect.jsx`, `ErpDatePicker.jsx`, `ErpImageUpload.jsx`, `ErpImageGalleryUpload.jsx`, `ErpSubidaMasivaFotos.jsx`, `ErpImportarExcel.jsx`.
@@ -122,3 +126,15 @@
    - Al modificar una función, flujo o endpoint existente, actualizar su JSDoc y comentarios asociados en el mismo cambio para evitar documentación desactualizada.
    - Si se agrega un nuevo módulo, ruta API o tabla relevante, reflejarlo también en `README.md` y en la sección 3 de este archivo (`AGENTS.md`).
    - **Nunca** escribir contraseñas, llaves API, tokens ni datos sensibles reales dentro de comentarios o documentación.
+
+## 9. Estándar Obligatorio de Sincronización en Tiempo Real (Cero F5)
+**REGLA PERMANENTE PARA TODOS LOS AGENTES:** Cualquier funcionalidad nueva o modificación en **SIGE Candy** que afecte datos visibles en la **Tienda en Línea** (catálogo, precios, descuentos, galería de fotos, stock PEPS, banners, temporadas, **Saldo a Favor**, expediente/estatus del cliente, reglas **Candy Plus**, pedidos o notificaciones) **DEBE implementarse desde el inicio con actualización automática en tiempo real sin necesidad de recargar la página (F5)**.
+
+1. **Doble canal obligatorio (Multidispositivo + Mismo navegador):**
+   - **Supabase Realtime (`postgres_changes`):** suscribir las vistas afectadas de la tienda (`TiendaCandy.jsx`, `MiCuentaPanel.jsx`, `CandyPlusLanding.jsx`) a los cambios de las tablas correspondientes y **verificar siempre** que cada tabla nueva o consultada esté registrada en la publicación `supabase_realtime` (`ALTER PUBLICATION supabase_realtime ADD TABLE public.<tabla>;`).
+   - **`BroadcastChannel` local (`src/lib/ecommerce/notificacionesTienda.js`):** emitir el ping correspondiente desde SIGE Candy (`publicarPingCatalogo`, `publicarPingStock`, `publicarPingCuentaCliente`, `publicarPingReabastecimiento`) para lograr actualización instantánea (< 50 ms) entre pestañas del mismo navegador, complementado con revalidación en `visibilitychange` y `focus`.
+2. **Estabilidad de UI y prevención de condiciones de carrera:**
+   - Agrupar escrituras multi-fila o multi-tabla con **debounce (~180 ms)** y proteger las lecturas asíncronas con una **secuencia monotónica** para descartar respuestas atrasadas.
+   - Las actualizaciones en segundo plano deben ejecutarse en **modo silencioso**: nunca mostrar loaders de pantalla completa, nunca reiniciar el scroll ni sobrescribir campos de formularios que el comprador esté editando.
+3. **Caché de archivos en Storage:**
+   - Al sobrescribir archivos en rutas deterministas de Supabase Storage (`upsert: true`), anexar siempre un parámetro de versión (`?v=<timestamp>`) a la URL guardada para evitar que el navegador o CDN muestre la imagen anterior en caché.
