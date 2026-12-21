@@ -1,0 +1,45 @@
+# Respaldo automático diario de la base de datos de Dulcerías Candy / SIGE Candy
+# Programado a las 03:00 AM hora de Puebla (America/Mexico_City = UTC-6 -> 09:00 UTC).
+# Configurar secretos en GitHub -> Settings -> Secrets and variables -> Actions:
+#   - NEXT_PUBLIC_SUPABASE_URL
+#   - SUPABASE_SERVICE_ROLE_KEY
+
+name: Respaldo Diario BD (03:00 AM Puebla)
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+jobs:
+  respaldo-diario:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependencias mínimas
+        run: npm ci
+
+      - name: Ejecutar respaldo completo con huella SHA-256
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/respaldo-diario-bd.mjs --dir=./backups --retencion=30
+
+      - name: Conservar artefacto de respaldo (30 días)
+        uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-sige-candy-${{ github.run_id }}
+          path: backups/respaldo-sige-candy-*
+          retention-days: 30
+          if-no-files-found: error

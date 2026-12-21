@@ -36,6 +36,9 @@ export const CANAL_SYNC_CATALOGO = 'candy_catalogo_sync';
 /** Canal `BroadcastChannel` del mismo origen para sincronizar al instante Saldo a Favor, perfil, estatus y reglas Candy Plus entre SIGE Candy y la tienda. */
 export const CANAL_SYNC_CUENTA_CLIENTE = 'candy_cuenta_cliente_sync';
 
+/** Canal `BroadcastChannel` del mismo origen para sincronizar al instante cupones, recetas interactivas y plantillas de aguinaldos entre SIGE Candy y la tienda. */
+export const CANAL_SYNC_MARKETING = 'candy_marketing_sync';
+
 /** Clave de `sessionStorage` usada para conservar un aviso durante cambios de ruta inmediatos. */
 export const LLAVE_AVISO_PENDIENTE = 'candy_tienda_aviso_pendiente';
 
@@ -233,6 +236,23 @@ export function publicarPingCuentaCliente(idCliente = null, motivo = 'saldo') {
       motivo,
       ts: Date.now()
     });
+    canal.close();
+  } catch (_) {}
+}
+
+/**
+ * Emite un ping instantáneo por `BroadcastChannel` en el mismo origen cuando SIGE Candy
+ * crea, edita o desactiva cupones, recetas o plantillas de aguinaldos para refrescar
+ * la Tienda en Línea y otras pestañas de SIGE Candy al instante sin F5.
+ *
+ * @param {'cupon'|'receta'|'aguinaldo'|'general'} [origen='general'] Módulo actualizado.
+ * @returns {void}
+ */
+export function publicarPingMarketing(origen = 'general') {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const canal = new BroadcastChannel(CANAL_SYNC_MARKETING);
+    canal.postMessage({ tipo: 'marketing', origen, ts: Date.now() });
     canal.close();
   } catch (_) {}
 }

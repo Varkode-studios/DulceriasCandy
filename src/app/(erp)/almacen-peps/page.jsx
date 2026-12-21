@@ -26,14 +26,18 @@
  * - `tbl_productos` (lectura de catálogo, códigos de barras y `stock_web`).
  */
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { notificarError, notificarExito } from '@/lib/erp/notificaciones';
 import {
+  CANAL_SYNC_CATALOGO,
+  CANAL_SYNC_REABASTECIMIENTO,
   publicarPingReabastecimiento,
   publicarPingStock
 } from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
+import ErpAlerta from '@/components/erp/ErpAlerta';
 
 /**
  * Pantalla de administración de lotes PEPS en la Sucursal 2 Norte.
@@ -44,7 +48,8 @@ import ErpIcon from '@/components/erp/ErpIcon';
  */
 export default function AlmacenPepsPage() {
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
+  const seqCargaRef = useRef(0);
 
   const [lotes, setLotes] = useState([]);
   const [productos, setProductos] = useState([]);
@@ -54,7 +59,7 @@ export default function AlmacenPepsPage() {
   const [busqueda, setBusqueda] = useState('');
   const [mostrarFormLote, setMostrarFormLote] = useState(false);
   const [cargando, setCargando] = useState(true);
-  const [mensaje, setMensaje] = useState(null);
+  const [autorizarMenor90, setAutorizarMenor90] = useState(false);
 
   const [nuevoLote, setNuevoLote] = useState({
     id_producto: '',
@@ -70,38 +75,101 @@ export default function AlmacenPepsPage() {
    * Consulta en paralelo los lotes ordenados por fecha de caducidad más próxima (`tbl_lotes_peps`)
    * y el catálogo de productos (`tbl_productos`) para el selector de recepción de mercancía.
    *
+   * @param {{ silencioso?: boolean }} [opciones] Si es `true`, refresca sin mostrar loader global.
    * @returns {Promise<void>}
    */
-  async function cargarInventarioPeps() {
-    setCargando(true);
-    const [{ data: lotesDB }, { data: prodsDB }] = await Promise.all([
-      supabase
-        .from('tbl_lotes_peps')
-        .select('*, tbl_productos(nombre_dulce, presentacion, stock_web, imagen_url)')
-        .order('fecha_caducidad', { ascending: true }),
-      supabase
-        .from('tbl_productos')
-        .select('id_producto, codigo_barras, nombre_dulce, presentacion, stock_web, imagen_url')
-        .order('nombre_dulce')
-    ]);
+  const cargarInventarioPeps = useCallback(async ({ silencioso = false } = {}) => {
+    const miSeq = ++seqCargaRef.current;
+    if (!silencioso) setCargando(true);
+    try {
+      const [{ data: lotesDB }, { data: prodsDB }] = await Promise.all([
+        supabase
+          .from('tbl_lotes_peps')
+          .select('*, tbl_productos(nombre_dulce, presentacion, stock_web, imagen_url)')
+          .order('fecha_caducidad', { ascending: true }),
+        supabase
+          .from('tbl_productos')
+          .select('id_producto, codigo_barras, nombre_dulce, presentacion, stock_web, imagen_url')
+          .order('nombre_dulce')
+      ]);
 
-    if (lotesDB) setLotes(lotesDB);
-    if (prodsDB) {
-      setProductos(prodsDB);
-      if (!nuevoLote.id_producto && prodsDB.length > 0) {
-        setNuevoLote(prev => ({ ...prev, id_producto: String(prodsDB[0].id_producto) }));
+      if (miSeq !== seqCargaRef.current) return;
+
+      if (lotesDB) setLotes(lotesDB);
+      if (prodsDB) {
+        setProductos(prodsDB);
+        if (prodsDB.length > 0) {
+          setNuevoLote(prev => (prev.id_producto ? prev : { ...prev, id_producto: String(prodsDB[0].id_producto) }));
+        }
+      }
+    } catch (err) {
+      if (!silencioso) {
+        notificarError('Almacén PEPS', err?.message || 'No se pudo sincronizar el inventario PEPS.');
+      }
+    } finally {
+      if (miSeq === seqCargaRef.current) {
+        setCargando(false);
       }
     }
-    setCargando(false);
-  }
+  }, [supabase]);
 
+  // Carga inicial + sincronización en tiempo real (Cero F5: Realtime + BroadcastChannel + foco)
   useEffect(() => {
     const rafCarga = requestAnimationFrame(() => {
       cargarInventarioPeps();
     });
-    return () => cancelAnimationFrame(rafCarga);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+
+    let timerDebounce = null;
+    let canalBroadcast = null;
+    let canalBroadcastCat = null;
+    let ultimoSyncFoco = 0;
+
+    const disparar = (inmediato = false) => {
+      if (timerDebounce) clearTimeout(timerDebounce);
+      timerDebounce = setTimeout(
+        () => cargarInventarioPeps({ silencioso: true }),
+        inmediato ? 80 : 200
+      );
+    };
+
+    const canalRealtime = supabase
+      .channel('sige-almacen-peps-vivo')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_lotes_peps' }, () => disparar())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_productos' }, () => disparar())
+      .subscribe();
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        canalBroadcast = new BroadcastChannel(CANAL_SYNC_REABASTECIMIENTO);
+        canalBroadcast.onmessage = () => disparar(true);
+        canalBroadcastCat = new BroadcastChannel(CANAL_SYNC_CATALOGO);
+        canalBroadcastCat.onmessage = () => disparar(true);
+      }
+    } catch {}
+
+    const alRetomarFoco = () => {
+      if (document.visibilityState !== 'visible') return;
+      const ahora = Date.now();
+      if (ahora - ultimoSyncFoco < 2000) return;
+      ultimoSyncFoco = ahora;
+      disparar(true);
+    };
+
+    document.addEventListener('visibilitychange', alRetomarFoco);
+    window.addEventListener('focus', alRetomarFoco);
+
+    return () => {
+      cancelAnimationFrame(rafCarga);
+      if (timerDebounce) clearTimeout(timerDebounce);
+      document.removeEventListener('visibilitychange', alRetomarFoco);
+      window.removeEventListener('focus', alRetomarFoco);
+      try {
+        canalBroadcast?.close();
+        canalBroadcastCat?.close();
+      } catch {}
+      supabase.removeChannel(canalRealtime);
+    };
+  }, [cargarInventarioPeps, supabase]);
 
   // Salto directo desde el buscador global Ctrl + K (?ver=<lote> o ?buscar=<producto/codigo>)
   useEffect(() => {
@@ -147,20 +215,18 @@ export default function AlmacenPepsPage() {
   }, [cargando, lotes, router]);
 
   /**
-   * Muestra una notificación flotante temporal en la esquina inferior con animación de salida.
+   * Emite la notificación corporativa oficial superior derecha de SIGE Candy.
    *
    * @param {string} texto Mensaje descriptivo de la operación.
    * @param {'exito'|'error'} [tipo='exito'] Variante visual del aviso.
    * @returns {void}
    */
   function notificar(texto, tipo = 'exito') {
-    setMensaje({ texto, tipo, saliendo: false });
-    setTimeout(() => {
-      setMensaje(prev => (prev ? { ...prev, saliendo: true } : null));
-    }, 2900);
-    setTimeout(() => {
-      setMensaje(null);
-    }, 3200);
+    if (tipo === 'error') {
+      notificarError('Almacén PEPS', texto);
+    } else {
+      notificarExito('Almacén PEPS', texto);
+    }
   }
 
   /**
@@ -177,13 +243,16 @@ export default function AlmacenPepsPage() {
   };
 
   /**
-   * Evalúa los días restantes hasta la caducidad de un lote y devuelve su semáforo visual:
-   * - `<= 0` días: Caducado (rojo/naranja).
-   * - `<= 45` días: Prioridad de salida en picking (amarillo/ámbar).
-   * - `> 45` días: Vigente (verde).
+   * Evalúa los días restantes hasta la caducidad de un lote conforme al reporte `RE_02`
+   * (umbrales escalonados de **30, 60 y 90 días**):
+   * - `<= 0` días: Caducado (rojo).
+   * - `1–30` días: Crítico ≤ 30d (rojo).
+   * - `31–60` días: Urgente ≤ 60d (naranja).
+   * - `61–90` días: Preventivo ≤ 90d (ámbar).
+   * - `> 90` días: Óptimo / Vigente (verde).
    *
    * @param {string} fechaCad Fecha en formato `YYYY-MM-DD`.
-   * @returns {{ dias: number, pctVida: number, color: string, etiqueta: string, clase: string }} Metadatos de semáforo PEPS.
+   * @returns {{ dias: number, pctVida: number, color: string, etiqueta: string, clase: string, nivel: string }} Metadatos de semáforo PEPS.
    */
   function evaluarCaducidad(fechaCad) {
     const hoy = new Date();
@@ -192,12 +261,18 @@ export default function AlmacenPepsPage() {
     const pctVida = Math.max(6, Math.min(100, Math.round((dias / 180) * 100)));
 
     if (dias <= 0) {
-      return { dias, pctVida: 100, color: '#F04E23', etiqueta: 'Caducado', clase: 'erp-badge--naranja' };
+      return { dias, pctVida: 100, color: '#B91C1C', etiqueta: 'Caducado', clase: 'erp-badge--naranja', nivel: 'caducado' };
     }
-    if (dias <= 45) {
-      return { dias, pctVida, color: '#F7941D', etiqueta: `Prioridad (${dias}d)`, clase: 'erp-badge--amarillo' };
+    if (dias <= 30) {
+      return { dias, pctVida, color: '#DC2626', etiqueta: `Crítico ≤30d (${dias}d)`, clase: 'erp-badge--naranja', nivel: '30d' };
     }
-    return { dias, pctVida, color: '#00A650', etiqueta: `Vigente (${dias}d)`, clase: 'erp-badge--verde' };
+    if (dias <= 60) {
+      return { dias, pctVida, color: '#D97706', etiqueta: `Urgente ≤60d (${dias}d)`, clase: 'erp-badge--amarillo', nivel: '60d' };
+    }
+    if (dias <= 90) {
+      return { dias, pctVida, color: '#B45309', etiqueta: `Preventivo ≤90d (${dias}d)`, clase: 'erp-badge--amarillo', nivel: '90d' };
+    }
+    return { dias, pctVida, color: '#047857', etiqueta: `Vigente (${dias}d)`, clase: 'erp-badge--verde', nivel: 'optimo' };
   }
 
   // Determina el orden de salida PEPS por producto (qué lote de ese mismo dulce debe salir #1, #2, etc.)
@@ -290,6 +365,18 @@ export default function AlmacenPepsPage() {
       return;
     }
 
+    // Validación estricta RN_01_01: mínimo 90 días naturales de vida útil en recepción
+    const diasVidaNueva = nuevoLote.fecha_caducidad
+      ? evaluarCaducidad(nuevoLote.fecha_caducidad).dias
+      : 0;
+    if (diasVidaNueva < 90 && !autorizarMenor90) {
+      notificar(
+        `El lote tiene solo ${diasVidaNueva} días de vida útil (mínimo 90 días). Recházalo al proveedor o marca la autorización excepcional de Dirección.`,
+        'error'
+      );
+      return;
+    }
+
     const { error } = await supabase.from('tbl_lotes_peps').insert([{
       id_producto: prodSeleccionado.id_producto,
       codigo_barras: prodSeleccionado.codigo_barras,
@@ -317,13 +404,14 @@ export default function AlmacenPepsPage() {
       }
       notificar(`Lote ${nuevoLote.numero_lote.toUpperCase()} registrado · Stock de "${prodSeleccionado.nombre_dulce}" actualizado`);
       setMostrarFormLote(false);
+      setAutorizarMenor90(false);
       setNuevoLote(prev => ({
         ...prev,
         numero_lote: '',
         fecha_caducidad: '',
         cantidad_inicial: ''
       }));
-      cargarInventarioPeps();
+      cargarInventarioPeps({ silencioso: true });
     }
   }
 
@@ -363,7 +451,7 @@ export default function AlmacenPepsPage() {
         });
       }
       notificar(`Cambios guardados · Lote ${lote.numero_lote} (${cantNum} disponibles)`);
-      cargarInventarioPeps();
+      cargarInventarioPeps({ silencioso: true });
     }
   }
 
@@ -388,20 +476,126 @@ export default function AlmacenPepsPage() {
     } else {
       publicarPingStock([lote.id_producto, lote.codigo_barras]);
       notificar(`Lote ${lote.numero_lote} dado de baja por merma · Stock web actualizado`);
-      cargarInventarioPeps();
+      cargarInventarioPeps({ silencioso: true });
     }
   }
 
   const lotesActivos = lotes.filter(l => l.estado === 'Activo_en_Rotacion_PEPS');
   const totalUnidades = lotesActivos.reduce((acc, l) => acc + Number(l.cantidad_disponible || 0), 0);
-  const lotesPorVencer = lotesActivos.filter(l => evaluarCaducidad(l.fecha_caducidad).dias <= 45).length;
+  const lotes30d = lotesActivos.filter(l => evaluarCaducidad(l.fecha_caducidad).dias <= 30);
+  const lotes60d = lotesActivos.filter(l => {
+    const d = evaluarCaducidad(l.fecha_caducidad).dias;
+    return d > 30 && d <= 60;
+  });
+  const lotes90d = lotesActivos.filter(l => {
+    const d = evaluarCaducidad(l.fecha_caducidad).dias;
+    return d > 60 && d <= 90;
+  });
+  const lotesRe02 = lotesActivos.filter(l => evaluarCaducidad(l.fecha_caducidad).dias <= 90);
+  const lotesPorVencer = lotesRe02.length;
   const lotesMerma = lotes.filter(l => l.estado === 'Bloqueado_por_Merma_Dano').length;
+
+  const diasNuevoLote = nuevoLote.fecha_caducidad
+    ? evaluarCaducidad(nuevoLote.fecha_caducidad).dias
+    : null;
+
+  /**
+   * Exporta el Reporte de Caducidades Próximas (`RE_02`: lotes activos con < 90 días ordenados ASC) en CSV.
+   *
+   * @returns {void}
+   */
+  function exportarReporteRe02Csv() {
+    if (lotesRe02.length === 0) {
+      notificar('No hay lotes activos con caducidad menor a 90 días para exportar.', 'error');
+      return;
+    }
+    const cabeceras = [
+      'Prioridad Caducidad',
+      'Lote',
+      'Codigo Barras',
+      'Producto',
+      'Ubicacion Anaquel',
+      'Fecha Caducidad',
+      'Dias Restantes',
+      'Existencia Disponible',
+    ];
+    const filas = lotesRe02.map(l => {
+      const ev = evaluarCaducidad(l.fecha_caducidad);
+      return [
+        ev.etiqueta,
+        l.numero_lote,
+        l.codigo_barras,
+        l.tbl_productos?.nombre_dulce || 'Producto',
+        l.ubicacion_anaquel || '',
+        l.fecha_caducidad,
+        ev.dias,
+        l.cantidad_disponible,
+      ];
+    });
+    const csv = [cabeceras, ...filas]
+      .map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `caducidades_proximas_90d_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notificar(`Reporte de caducidades exportado (${lotesRe02.length} lotes ≤ 90 días).`);
+  }
+
+  /**
+   * Abre versión imprimible / PDF del Reporte de Caducidades Próximas (`RE_02`).
+   *
+   * @returns {void}
+   */
+  function imprimirReporteRe02Pdf() {
+    if (lotesRe02.length === 0) {
+      notificar('No hay lotes con caducidad ≤ 90 días para imprimir.', 'error');
+      return;
+    }
+    const win = window.open('', '_blank', 'width=860,height=920');
+    if (!win) {
+      notificar('Permite ventanas emergentes para imprimir el reporte de caducidades.', 'error');
+      return;
+    }
+    const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const filasHtml = lotesRe02.map(l => {
+      const ev = evaluarCaducidad(l.fecha_caducidad);
+      return `<tr>
+        <td><b>${esc(l.numero_lote)}</b><br/><small>${esc(l.codigo_barras)}</small></td>
+        <td>${esc(l.tbl_productos?.nombre_dulce || 'Producto')}</td>
+        <td>${esc(l.ubicacion_anaquel)}</td>
+        <td><b>${esc(l.fecha_caducidad)}</b></td>
+        <td style="color:${ev.color};font-weight:700;">${esc(ev.etiqueta)}</td>
+        <td style="text-align:right;font-weight:700;">${esc(l.cantidad_disponible)} u.</td>
+      </tr>`;
+    }).join('');
+
+    win.document.open();
+    win.document.write(`<!doctype html><html lang="es-MX"><head><meta charset="utf-8"/><title>Caducidades Próximas · SIGE Candy</title>
+      <style>body{font-family:-apple-system,Segoe UI,Arial,sans-serif;color:#181222;margin:28px;}h1{margin:0;color:#3B0D54;font-size:20px;}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:12.5px;}th{text-align:left;background:#FAF8FC;border-bottom:2px solid #3B0D54;padding:9px 10px;}td{padding:9px 10px;border-bottom:1px solid #ECE7F2;}</style>
+      </head><body>
+      <h1>Reporte de Caducidades Próximas (≤ 90 días) · Sucursal 2 Norte</h1>
+      <p style="font-size:12px;color:#5B5468;">Generado desde SIGE Candy · Críticos ≤30d: <b>${lotes30d.length}</b> · Urgentes 31–60d: <b>${lotes60d.length}</b> · Preventivos 61–90d: <b>${lotes90d.length}</b></p>
+      <table><thead><tr><th>Lote / SKU</th><th>Producto</th><th>Anaquel</th><th>Caducidad</th><th>Semáforo</th><th style="text-align:right">Existencia</th></tr></thead><tbody>${filasHtml}</tbody></table>
+      <script>window.onload=()=>window.print();</script></body></html>`);
+    win.document.close();
+  }
 
   const pasillosUnicos = [...new Set(lotes.map(l => l.ubicacion_anaquel).filter(Boolean))];
 
   const lotesFiltrados = lotes.filter(l => {
+    const dias = evaluarCaducidad(l.fecha_caducidad).dias;
     if (filtroEstado === 'por_vencer') {
-      if (l.estado !== 'Activo_en_Rotacion_PEPS' || evaluarCaducidad(l.fecha_caducidad).dias > 45) return false;
+      if (l.estado !== 'Activo_en_Rotacion_PEPS' || dias > 90) return false;
+    } else if (filtroEstado === 're02_30') {
+      if (l.estado !== 'Activo_en_Rotacion_PEPS' || dias > 30) return false;
+    } else if (filtroEstado === 're02_60') {
+      if (l.estado !== 'Activo_en_Rotacion_PEPS' || dias <= 30 || dias > 60) return false;
+    } else if (filtroEstado === 're02_90') {
+      if (l.estado !== 'Activo_en_Rotacion_PEPS' || dias <= 60 || dias > 90) return false;
     } else if (filtroEstado !== 'todos' && l.estado !== filtroEstado) {
       return false;
     }
@@ -469,13 +663,15 @@ export default function AlmacenPepsPage() {
 
         <div className="erp-kpi" style={{ '--c': '#F7941D' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 600 }}>Salida Prioritaria (≤ 45 días)</span>
+            <span style={{ fontSize: 12, color: 'var(--texto-2)', fontWeight: 600 }}>Caducidad Próxima (≤ 90 días)</span>
             <span className="erp-kpi__ico" style={{ '--c': '#F7941D' }}>
               <ErpIcon name="clock" size={18} />
             </span>
           </div>
           <div className="erp-kpi__valor">{lotesPorVencer}</div>
-          <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>Atención preferente en Picking</span>
+          <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>
+            ≤30d: <b>{lotes30d.length}</b> · 31–60d: <b>{lotes60d.length}</b> · 61–90d: <b>{lotes90d.length}</b>
+          </span>
         </div>
 
         <div className="erp-kpi" style={{ '--c': '#F04E23' }}>
@@ -489,6 +685,59 @@ export default function AlmacenPepsPage() {
           <span style={{ fontSize: 12, color: 'var(--texto-2)' }}>Descontados automáticamente</span>
         </div>
       </div>
+
+      {/* REPORTE PROACTIVO RE_02: CADUCIDADES PRÓXIMAS 30 / 60 / 90 DÍAS */}
+      {lotesRe02.length > 0 && (
+        <div style={{ marginBottom: 16 }}>
+          <ErpAlerta
+            variante={lotes30d.length > 0 ? 'error' : 'alerta'}
+            banner
+            titulo={`Caducidades próximas: ${lotesRe02.length} ${lotesRe02.length === 1 ? 'lote vence' : 'lotes vencen'} en menos de 90 días`}
+            acciones={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setFiltroEstado(prev => (prev === 're02_30' ? 'Activo_en_Rotacion_PEPS' : 're02_30'))}
+                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                >
+                  ≤ 30d ({lotes30d.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFiltroEstado(prev => (prev === 're02_60' ? 'Activo_en_Rotacion_PEPS' : 're02_60'))}
+                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                >
+                  31–60d ({lotes60d.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFiltroEstado(prev => (prev === 're02_90' ? 'Activo_en_Rotacion_PEPS' : 're02_90'))}
+                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                >
+                  61–90d ({lotes90d.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={exportarReporteRe02Csv}
+                  className="erp-btn erp-btn--secundario erp-btn--sm erp-btn--pill"
+                >
+                  <ErpIcon name="download" size={13} />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={imprimirReporteRe02Pdf}
+                  className="erp-btn erp-btn--uva erp-btn--sm erp-btn--pill"
+                >
+                  <span>Imprimir reporte</span>
+                </button>
+              </div>
+            }
+          >
+            Prioriza la salida PEPS de estos lotes en picking o programa promoción en línea antes de su vencimiento.
+          </ErpAlerta>
+        </div>
+      )}
 
       {/* BARRA DE BÚSQUEDA, FILTROS Y BOTÓN CON ANIMACIÓN DE DESPLIEGUE */}
       <div
@@ -655,6 +904,29 @@ export default function AlmacenPepsPage() {
                 </select>
               </div>
             </div>
+
+            {diasNuevoLote !== null && diasNuevoLote < 90 && (
+              <div style={{ marginTop: 14 }}>
+                <ErpAlerta
+                  variante="alerta"
+                  compacto
+                  apilado
+                  titulo={`Caducidad menor a 90 días (${diasNuevoLote} días)`}
+                >
+                  <div style={{ marginBottom: 8 }}>
+                    La mercancía recibida debe contar con al menos <b>90 días naturales</b> de vida útil; de lo contrario, recházala al proveedor.
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 700, color: '#78350F' }}>
+                    <input
+                      type="checkbox"
+                      checked={autorizarMenor90}
+                      onChange={e => setAutorizarMenor90(e.target.checked)}
+                    />
+                    <span>Confirmo autorización excepcional de Dirección para recibir este lote con &lt; 90 días</span>
+                  </label>
+                </ErpAlerta>
+              </div>
+            )}
 
             <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--linea)', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button type="button" onClick={() => setMostrarFormLote(false)} className="erp-btn erp-btn--secundario">
@@ -923,17 +1195,6 @@ export default function AlmacenPepsPage() {
               })}
             </tbody>
           </table>
-        </div>
-      )}
-
-      {/* MENSAJE FLOTANTE INFERIOR DE GUARDADO */}
-      {mensaje && (
-        <div className={`erp-toast erp-toast--${mensaje.tipo} ${mensaje.saliendo ? 'saliendo' : ''}`}>
-          <span className="erp-toast__icon">
-            <ErpIcon name={mensaje.tipo === 'error' ? 'alert' : 'check'} size={14} />
-          </span>
-          <span>{mensaje.texto}</span>
-          <div className="erp-toast__bar" />
         </div>
       )}
     </div>

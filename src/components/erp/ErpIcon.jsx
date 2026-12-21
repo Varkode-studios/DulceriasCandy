@@ -13,7 +13,7 @@
  * Renderiza un ícono SVG por nombre simbólico; si el nombre no coincide, devuelve un círculo neutro.
  *
  * @param {object} props - Propiedades de renderizado del ícono.
- * @param {'home'|'dashboard'|'tag'|'box'|'clipboard'|'qrcode'|'users'|'truck'|'folder'|'building'|'shield'|'plus'|'store'|'logout'|'clock'|'alert'|'check'|'search'|'trash'|'lock'|'mail'|'eye'|'eye-off'|'arrow-right'|'arrow-left'|'refresh'|'external'|'chart'|'megaphone'|'briefcase'|'chevron-down'|'chevron-right'|'chevron-left'|'map-pin'|'headphones'|'star'|'wallet'|'download'|string} props.name - Clave del ícono a dibujar.
+ * @param {'home'|'dashboard'|'tag'|'box'|'clipboard'|'qrcode'|'users'|'truck'|'folder'|'building'|'shield'|'plus'|'store'|'logout'|'clock'|'alert'|'check'|'search'|'trash'|'lock'|'mail'|'eye'|'eye-off'|'arrow-right'|'arrow-left'|'refresh'|'external'|'chart'|'megaphone'|'briefcase'|'chevron-down'|'chevron-right'|'chevron-left'|'map-pin'|'headphones'|'star'|'wallet'|'download'|'camera'|'scan'|'image'|'zap'|'volume'|'volume-x'|'message'|'print'|'calendar'|'list'|string} props.name - Clave del ícono a dibujar.
  * @param {number} [props.size=18] - Ancho y alto en píxeles del SVG.
  * @param {string} [props.className=''] - Clases CSS opcionales aplicadas al elemento `<svg>`.
  * @param {object} [props.style={}] - Estilos en línea adicionales (se mezclan sobre `fill: 'none'` y `flexShrink: 0`).
@@ -338,6 +338,87 @@ export default function ErpIcon({ name, size = 18, className = '', style = {} })
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="7 10 12 15 17 10" />
           <line x1="12" x2="12" y1="15" y2="3" />
+        </svg>
+      );
+    case 'camera':
+      return (
+        <svg {...props}>
+          <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+          <circle cx="12" cy="13" r="3" />
+        </svg>
+      );
+    case 'scan':
+      return (
+        <svg {...props}>
+          <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+          <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+          <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+          <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+          <line x1="7" y1="12" x2="17" y2="12" />
+        </svg>
+      );
+    case 'image':
+      return (
+        <svg {...props}>
+          <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+          <circle cx="9" cy="9" r="2" />
+          <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+        </svg>
+      );
+    case 'zap':
+      return (
+        <svg {...props}>
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </svg>
+      );
+    case 'volume':
+      return (
+        <svg {...props}>
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+        </svg>
+      );
+    case 'volume-x':
+      return (
+        <svg {...props}>
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <line x1="22" x2="16" y1="9" y2="15" />
+          <line x1="16" x2="22" y1="9" y2="15" />
+        </svg>
+      );
+    case 'message':
+      return (
+        <svg {...props}>
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+        </svg>
+      );
+    case 'print':
+      return (
+        <svg {...props}>
+          <polyline points="6 9 6 2 18 2 18 9" />
+          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+          <rect width="12" height="8" x="6" y="14" />
+        </svg>
+      );
+    case 'calendar':
+      return (
+        <svg {...props}>
+          <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
+          <line x1="16" x2="16" y1="2" y2="6" />
+          <line x1="8" x2="8" y1="2" y2="6" />
+          <line x1="3" x2="21" y1="10" y2="10" />
+        </svg>
+      );
+    case 'list':
+      return (
+        <svg {...props}>
+          <line x1="8" x2="21" y1="6" y2="6" />
+          <line x1="8" x2="21" y1="12" y2="12" />
+          <line x1="8" x2="21" y1="18" y2="18" />
+          <line x1="3" x2="3.01" y1="6" y2="6" />
+          <line x1="3" x2="3.01" y1="12" y2="12" />
+          <line x1="3" x2="3.01" y1="18" y2="18" />
         </svg>
       );
     default:

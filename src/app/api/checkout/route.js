@@ -26,6 +26,8 @@
  */
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { enviarCorreoConfirmacionPedido } from '@/lib/email/correoConfirmacionPedido';
+import { evaluarCupon, normalizarCodigoCupon } from '@/lib/cupones';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -185,7 +187,7 @@ async function consultarProductosLineas(supabase, lineas) {
 export async function POST(request) {
   try {
     const body = await request.json().catch(() => ({}));
-    const { cliente, metodo, lineas, tarjeta, usar_saldo } = body || {};
+    const { cliente, metodo, lineas, tarjeta, usar_saldo, cupon_codigo } = body || {};
 
     if (!cliente?.nombre || !cliente?.correo || !cliente?.tel) {
       return NextResponse.json(
@@ -414,12 +416,55 @@ export async function POST(request) {
     const aplicaEnvioGratisBase =
       CONFIG_ENVIO.envioGratisDesde !== null &&
       basePostDescuentos >= CONFIG_ENVIO.envioGratisDesde;
-    const costoEnvio =
+    let costoEnvio =
       cliente.tipo === 'sucursal' || aplicaEnvioGratisPlus || aplicaEnvioGratisBase
         ? 0
         : CONFIG_ENVIO.costoEnvio;
 
-    const totalAntesSaldo = Number((basePostDescuentos + costoEnvio).toFixed(2));
+    // Validación y recálculo autoritativo de cupón promocional en servidor (vigencia 23:59:59 hrs Puebla)
+    let cuponAplicadoDB = null;
+    let cuponCodigoFinal = null;
+    let descuentoCupon = 0;
+
+    const codigoCuponLimpio = normalizarCodigoCupon(cupon_codigo);
+    if (codigoCuponLimpio) {
+      const { data: cuponRow, error: errCupon } = await supabase
+        .from('tbl_cupones')
+        .select('*')
+        .eq('codigo', codigoCuponLimpio)
+        .maybeSingle();
+
+      if (errCupon) {
+        return NextResponse.json(
+          { error: 'No se pudo validar el cupón promocional en este momento.' },
+          { status: 500 }
+        );
+      }
+
+      const evalCupon = evaluarCupon(cuponRow, {
+        baseProductos: basePostDescuentos,
+        costoEnvio,
+        esMiembroPlus: esPlus,
+        tipoEntrega: cliente.tipo === 'sucursal' ? 'sucursal' : 'domicilio',
+      });
+
+      if (!evalCupon.valido) {
+        return NextResponse.json(
+          { error: evalCupon.error || 'El cupón ingresado no es válido.' },
+          { status: 400 }
+        );
+      }
+
+      cuponAplicadoDB = cuponRow;
+      cuponCodigoFinal = cuponRow.codigo;
+      descuentoCupon = evalCupon.descuento_cupon;
+      if (evalCupon.envio_gratis) {
+        costoEnvio = 0;
+      }
+    }
+
+    const baseTrasCupon = Math.max(0, Number((basePostDescuentos - descuentoCupon).toFixed(2)));
+    const totalAntesSaldo = Number((baseTrasCupon + costoEnvio).toFixed(2));
     const saldoAnterior = Math.max(0, Number(clienteDB?.saldo_a_favor || 0));
     const saldoAplicado =
       Boolean(usar_saldo) && saldoAnterior > 0
@@ -468,6 +513,8 @@ export async function POST(request) {
           descuento_mayoreo: Number(descuentoMayoreo.toFixed(2)),
           descuento_plus: descuentoPlus,
           envio_gratis_plus: aplicaEnvioGratisPlus,
+          cupon_codigo: cuponCodigoFinal,
+          descuento_cupon: descuentoCupon,
           saldo_aplicado: saldoAplicado,
           costo_envio: costoEnvio,
           total: aPagar,
@@ -499,6 +546,21 @@ export async function POST(request) {
         { error: 'Tu pedido se creó pero hubo un problema guardando el detalle: ' + errorDetalle.message },
         { status: 500 }
       );
+    }
+
+    // Incrementar contador de usos del cupón promocional aplicado (best-effort no bloqueante)
+    if (cuponAplicadoDB?.id_cupon) {
+      try {
+        await supabase
+          .from('tbl_cupones')
+          .update({
+            usos_actuales: Number(cuponAplicadoDB.usos_actuales || 0) + 1,
+            fecha_actualizacion: new Date().toISOString(),
+          })
+          .eq('id_cupon', cuponAplicadoDB.id_cupon);
+      } catch {
+        // No revertir el pedido si falla la actualización de métricas del cupón.
+      }
     }
 
     // Actualizar expediente del cliente, saldo a favor y evaluar ascenso automático a Candy Plus
@@ -567,6 +629,34 @@ export async function POST(request) {
       ]);
     }
 
+    // Enviar correo electrónico transaccional con Folio Único y Código QR embebido (RN_S10)
+    const origenSitio =
+      request.headers.get('origin') ||
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      'https://dulceriascandy.com';
+    const direccionTexto =
+      cliente.tipo === 'domicilio'
+        ? [cliente.calle, cliente.colonia, cliente.cp ? `C.P. ${cliente.cp}` : '']
+            .filter(Boolean)
+            .join(', ')
+        : '';
+
+    const correoRes = await enviarCorreoConfirmacionPedido({
+      correo: cliente.correo,
+      nombre: cliente.nombre,
+      folio: pedidoCreado.folio,
+      codigoQr: pedidoCreado.codigo_qr,
+      tipoEntrega: cliente.tipo,
+      sucursal: cliente.sucursal || '',
+      direccionTexto,
+      turnoSurtido,
+      metodoFinal,
+      totalPagado: aPagar,
+      saldoAplicado,
+      items: detalleInsertar,
+      urlSitio: origenSitio,
+    });
+
     return NextResponse.json({
       folio: pedidoCreado.folio,
       codigo_qr: pedidoCreado.codigo_qr,
@@ -576,6 +666,9 @@ export async function POST(request) {
       ultimos,
       subioAPlus,
       nuevoSaldo,
+      cupon_codigo: cuponCodigoFinal,
+      descuento_cupon: descuentoCupon,
+      correoEnviado: Boolean(correoRes?.enviado),
     });
   } catch (err) {
     console.error('[API Checkout] Error inesperado:', err);

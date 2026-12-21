@@ -29,12 +29,15 @@
  *   `cambiar_estatus`, `reenviar_verificacion` y `guardar_config_plus`).
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { notificarExito, notificarError } from '@/lib/erp/notificaciones';
-import { publicarPingCuentaCliente } from '@/lib/ecommerce/notificacionesTienda';
+import {
+  CANAL_SYNC_CUENTA_CLIENTE,
+  publicarPingCuentaCliente,
+} from '@/lib/ecommerce/notificacionesTienda';
 import ErpIcon from '@/components/erp/ErpIcon';
 import ErpSelect from '@/components/erp/ErpSelect';
 import ErpAlerta from '@/components/erp/ErpAlerta';
@@ -276,78 +279,165 @@ export default function ClientesAdminPage() {
     return null;
   }, [supabase]);
 
+  const seqCarteraRef = useRef(0);
+
   /**
    * Descarga desde `GET /api/admin/clientes` la cartera completa enriquecida con
    * estadísticas de pedidos, historial de movimientos de saldo, sucursales y reglas Candy Plus.
    *
+   * Soporta modo `silencioso: true` para actualizaciones en tiempo real (Supabase Realtime y
+   * `BroadcastChannel`) sin bloquear pantalla ni sobrescribir formularios en edición, pero
+   * actualizando en vivo la tabla, los KPIs y cualquier drawer abierto (`clienteExpediente`, `clienteSaldo`).
+   *
+   * @param {{ silencioso?: boolean }} [opciones] Modo silencioso para sync en segundo plano.
    * @returns {Promise<void>}
    */
-  const cargarCartera = useCallback(async () => {
-    // Por qué: ceder un microtask evita advertencias de actualización síncrona de estado
-    // cuando la función se invoca desde efectos de inicialización.
-    await Promise.resolve();
-    setCargando(true);
-    setErrorGeneral('');
-
-    try {
-      const authHeaders = await obtenerHeadersAuth();
-      if (!authHeaders) {
-        setErrorGeneral(
-          'No se detectó una sesión corporativa activa en SIGE Candy. Inicia sesión nuevamente.'
-        );
-        setCargando(false);
-        return;
+  const cargarCartera = useCallback(
+    async ({ silencioso = false } = {}) => {
+      const miSeq = ++seqCarteraRef.current;
+      // Por qué: ceder un microtask evita advertencias de actualización síncrona de estado
+      // cuando la función se invoca desde efectos de inicialización.
+      await Promise.resolve();
+      if (!silencioso) {
+        setCargando(true);
+        setErrorGeneral('');
       }
 
-      const res = await fetch('/api/admin/clientes', {
-        headers: authHeaders,
-      });
+      try {
+        const authHeaders = await obtenerHeadersAuth();
+        if (miSeq !== seqCarteraRef.current) return;
+        if (!authHeaders) {
+          if (!silencioso) {
+            setErrorGeneral(
+              'No se detectó una sesión corporativa activa en SIGE Candy. Inicia sesión nuevamente.'
+            );
+            setCargando(false);
+          }
+          return;
+        }
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'No se pudo cargar la cartera de clientes.');
-      }
-
-      setClientes(data.clientes || []);
-      setSucursales(data.sucursales || []);
-      if (data.operador_rol) setOperadorRol(data.operador_rol);
-      if (data.config_plus) {
-        setConfigPlus(data.config_plus);
-        setFormConfigPlus({
-          plus_min_pedidos: Number(data.config_plus.plus_min_pedidos ?? 10),
-          plus_min_monto: Number(data.config_plus.plus_min_monto ?? 5000),
-          plus_envio_gratis: Boolean(data.config_plus.plus_envio_gratis ?? true),
-          plus_envio_gratis_minimo: Number(data.config_plus.plus_envio_gratis_minimo ?? 400),
-          plus_descuento_pct: Number(data.config_plus.plus_descuento_pct ?? 0),
+        const res = await fetch('/api/admin/clientes', {
+          headers: authHeaders,
+          cache: 'no-store',
         });
-      }
-    } catch (err) {
-      setErrorGeneral(err.message);
-      notificarError('Error al cargar cartera', err.message);
-    } finally {
-      setCargando(false);
-    }
-  }, [obtenerHeadersAuth]);
 
+        const data = await res.json();
+        if (miSeq !== seqCarteraRef.current) return;
+        if (!res.ok) {
+          throw new Error(data.error || 'No se pudo cargar la cartera de clientes.');
+        }
+
+        const listaFresh = data.clientes || [];
+        setClientes(listaFresh);
+        setSucursales(data.sucursales || []);
+        if (data.operador_rol) setOperadorRol(data.operador_rol);
+
+        // Mantener sincronizados en vivo los drawers abiertos (Expediente y Saldo a Favor)
+        setClienteExpediente(prev =>
+          prev ? listaFresh.find(c => c.id_cliente === prev.id_cliente) || prev : null
+        );
+        setClienteSaldo(prev =>
+          prev ? listaFresh.find(c => c.id_cliente === prev.id_cliente) || prev : null
+        );
+
+        if (data.config_plus) {
+          setConfigPlus(data.config_plus);
+          if (!silencioso) {
+            setFormConfigPlus({
+              plus_min_pedidos: Number(data.config_plus.plus_min_pedidos ?? 10),
+              plus_min_monto: Number(data.config_plus.plus_min_monto ?? 5000),
+              plus_envio_gratis: Boolean(data.config_plus.plus_envio_gratis ?? true),
+              plus_envio_gratis_minimo: Number(data.config_plus.plus_envio_gratis_minimo ?? 400),
+              plus_descuento_pct: Number(data.config_plus.plus_descuento_pct ?? 0),
+            });
+          }
+        }
+      } catch (err) {
+        if (!silencioso) {
+          setErrorGeneral(err.message);
+          notificarError('Error al cargar cartera', err.message);
+        }
+      } finally {
+        if (miSeq === seqCarteraRef.current) {
+          setCargando(false);
+        }
+      }
+    },
+    [obtenerHeadersAuth]
+  );
+
+  // Carga inicial + sincronización en tiempo real sin F5 (Realtime + BroadcastChannel + foco)
   useEffect(() => {
     const sesionGuardada = localStorage.getItem('candy_erp_sesion');
     if (sesionGuardada) {
       try {
         const parsed = JSON.parse(sesionGuardada);
         if (!['admin', 'asesor_crm'].includes(parsed.rol)) {
-          router.replace('/dashboard');
-          return;
+          router.replace('/inicio');
+          return undefined;
         }
       } catch {
         router.replace('/login');
-        return;
+        return undefined;
       }
     }
+
     const timer = setTimeout(() => {
       cargarCartera();
     }, 0);
-    return () => clearTimeout(timer);
-  }, [cargarCartera, router]);
+
+    let timerDebounce = null;
+    let canalBroadcast = null;
+    let ultimoSyncFoco = 0;
+
+    const dispararRefresco = (inmediato = false) => {
+      if (timerDebounce) clearTimeout(timerDebounce);
+      timerDebounce = setTimeout(
+        () => {
+          timerDebounce = null;
+          cargarCartera({ silencioso: true });
+        },
+        inmediato ? 70 : 180
+      );
+    };
+
+    const canalRealtime = supabase
+      .channel('sige-clientes-admin-vivo')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_movimientos_saldo' }, () => dispararRefresco())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_clientes' }, () => dispararRefresco())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_pedidos' }, () => dispararRefresco())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_config_clientes' }, () => dispararRefresco())
+      .subscribe();
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        canalBroadcast = new BroadcastChannel(CANAL_SYNC_CUENTA_CLIENTE);
+        canalBroadcast.onmessage = () => dispararRefresco(true);
+      }
+    } catch {}
+
+    const alRetomarFoco = () => {
+      if (document.visibilityState !== 'visible') return;
+      const ahora = Date.now();
+      if (ahora - ultimoSyncFoco < 2000) return;
+      ultimoSyncFoco = ahora;
+      dispararRefresco(true);
+    };
+
+    document.addEventListener('visibilitychange', alRetomarFoco);
+    window.addEventListener('focus', alRetomarFoco);
+
+    return () => {
+      clearTimeout(timer);
+      if (timerDebounce) clearTimeout(timerDebounce);
+      document.removeEventListener('visibilitychange', alRetomarFoco);
+      window.removeEventListener('focus', alRetomarFoco);
+      try {
+        canalBroadcast?.close();
+      } catch {}
+      supabase.removeChannel(canalRealtime);
+    };
+  }, [cargarCartera, router, supabase]);
 
   /* ─────────── MÉTRICAS KPI, OPCIONES DE FILTRO Y BÚSQUEDA ─────────── */
 

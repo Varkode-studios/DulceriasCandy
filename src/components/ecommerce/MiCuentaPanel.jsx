@@ -48,6 +48,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import { createClient } from '@/lib/supabase/client';
 import {
   EVENTO_LISTAS_ACTUALIZADAS,
@@ -431,6 +432,7 @@ export default function MiCuentaPanel({
   const [filtroPedidos, setFiltroPedidos] = useState('todo');
   const [pedidoExpandido, setPedidoExpandido] = useState(null);
   const [pedidoQR, setPedidoQR] = useState(null);
+  const [qrDataUrl, setQrDataUrl] = useState('');
   const [cerrandoQR, setCerrandoQR] = useState(false);
   const [reordenModal, setReordenModal] = useState(null);
   const [cerrandoReorden, setCerrandoReorden] = useState(false);
@@ -1695,13 +1697,129 @@ export default function MiCuentaPanel({
   /**
    * Cierra el modal del código QR Click & Collect respetando la duración de su animación de salida (200 ms).
    */
+  // Genera el Código QR localmente (sin depender de APIs externas) al abrir la modal de recolección
+  useEffect(() => {
+    if (!pedidoQR?.codigo_qr) {
+      return undefined;
+    }
+    let cancelado = false;
+    QRCode.toDataURL(pedidoQR.codigo_qr, {
+      width: 280,
+      margin: 1,
+      color: { dark: '#2E1038', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelado) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelado) setQrDataUrl('');
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [pedidoQR]);
+
   function cerrarModalQR() {
     if (cerrandoQR) return;
     setCerrandoQR(true);
     setTimeout(() => {
       setPedidoQR(null);
+      setQrDataUrl('');
       setCerrandoQR(false);
     }, 200);
+  }
+
+  /**
+   * Descarga el Código QR de recolección del pedido como imagen PNG lista para guardar o compartir.
+   *
+   * @param {Object} ped Pedido con `folio` y `codigo_qr`.
+   * @returns {Promise<void>}
+   */
+  async function descargarQrCliente(ped) {
+    try {
+      const dataUrl =
+        qrDataUrl ||
+        (await QRCode.toDataURL(ped.codigo_qr || ped.folio, {
+          width: 420,
+          margin: 2,
+          color: { dark: '#2E1038', light: '#FFFFFF' },
+        }));
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `QR-${ped.folio || 'pedido'}.png`;
+      a.click();
+      notificarTienda({
+        titulo: 'Código QR descargado',
+        mensaje: `Guardado como QR-${ped.folio || 'pedido'}.png`,
+        tipo: 'exito',
+        icono: 'check',
+        duracion: 2800,
+      });
+    } catch {
+      notificarTienda({
+        titulo: 'No se pudo descargar el QR',
+        mensaje: 'Intenta nuevamente o toma captura de pantalla.',
+        tipo: 'error',
+        icono: 'alert',
+        duracion: 3000,
+      });
+    }
+  }
+
+  /**
+   * Abre una versión imprimible / PDF del pase de recolección Click & Collect con el Código QR.
+   *
+   * @param {Object} ped Pedido con `folio`, `codigo_qr` y `sucursal_recoleccion`.
+   * @returns {Promise<void>}
+   */
+  async function imprimirQrCliente(ped) {
+    try {
+      const dataUrl =
+        qrDataUrl ||
+        (await QRCode.toDataURL(ped.codigo_qr || ped.folio, {
+          width: 320,
+          margin: 1,
+          color: { dark: '#2E1038', light: '#FFFFFF' },
+        }));
+      const win = window.open('', '_blank', 'width=640,height=780');
+      if (!win) {
+        notificarTienda({
+          titulo: 'Ventana bloqueada',
+          mensaje: 'Permite ventanas emergentes para imprimir tu pase de recolección.',
+          tipo: 'alerta',
+          icono: 'alert',
+          duracion: 3200,
+        });
+        return;
+      }
+      const esc = (s) =>
+        String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      win.document.open();
+      win.document.write(`<!doctype html><html lang="es-MX"><head><meta charset="utf-8"/>
+        <title>Pase de Recolección ${esc(ped.folio)} · Dulcerías Candy</title>
+        <style>
+          body{font-family:-apple-system,Segoe UI,Arial,sans-serif;color:#181222;margin:28px;text-align:center;}
+          .card{border:2px solid #3B0D54;border-radius:18px;padding:24px;max-width:440px;margin:0 auto;}
+          .brand{font-size:22px;font-weight:900;color:#3B0D54;}.brand span{color:#EC008C;}
+          .qr{margin:16px auto;padding:14px;background:#FAF7FC;border:1px solid #E7DDF0;border-radius:14px;display:inline-block;}
+          .code{font-family:monospace;font-size:15px;font-weight:800;color:#3B0D54;background:#F4EFFA;padding:8px 14px;border-radius:10px;display:inline-block;margin-bottom:12px;}
+          .info{font-size:13px;color:#5B5468;line-height:1.55;}
+        </style></head><body>
+        <div class="card">
+          <div class="brand">Dulcerías <span>Candy</span></div>
+          <div style="font-size:12px;color:#6B627B;margin-top:2px;">Pase de Recolección en Sucursal</div>
+          <h2 style="margin:14px 0 4px;font-size:20px;color:#22182C;">Pedido ${esc(ped.folio)}</h2>
+          <p class="info" style="margin:0 0 8px;">Presenta este código en <b>${esc(ped.sucursal_recoleccion || 'tu sucursal seleccionada')}</b>.</p>
+          <div class="qr"><img src="${dataUrl}" width="220" height="220" alt="QR" style="display:block;" /></div><br/>
+          <div class="code">${esc(ped.codigo_qr)}</div>
+          <p class="info" style="font-size:12px;margin-top:8px;">Si recoge un tercero autorizado, deberá presentar este código QR o folio completo junto con el nombre del titular.</p>
+        </div>
+        <script>window.onload=()=>window.print();</script></body></html>`);
+      win.document.close();
+    } catch {}
   }
 
   const primerNombre = cliente
@@ -5693,7 +5811,7 @@ export default function MiCuentaPanel({
 
             <div style={{ background: '#FAF7FC', border: '1px solid #E7DDF0', borderRadius: 14, padding: 16, display: 'inline-block', marginBottom: 14 }}>
               <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=210x210&data=${encodeURIComponent(pedidoQR.codigo_qr)}`}
+                src={qrDataUrl || `https://api.qrserver.com/v1/create-qr-code/?size=210x210&data=${encodeURIComponent(pedidoQR.codigo_qr)}`}
                 alt={`Código QR ${pedidoQR.codigo_qr}`}
                 width={210}
                 height={210}
@@ -5701,8 +5819,27 @@ export default function MiCuentaPanel({
               />
             </div>
 
-            <div style={{ fontFamily: 'monospace', fontSize: 13.5, fontWeight: 800, color: '#3C1053', background: '#F4EFFA', padding: '8px 12px', borderRadius: 10, marginBottom: 16 }}>
+            <div style={{ fontFamily: 'monospace', fontSize: 13.5, fontWeight: 800, color: '#3C1053', background: '#F4EFFA', padding: '8px 12px', borderRadius: 10, marginBottom: 14 }}>
               {pedidoQR.codigo_qr}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
+              <button
+                type="button"
+                onClick={() => descargarQrCliente(pedidoQR)}
+                className="wmc-btn wmc-btn--uva"
+                style={{ width: '100%', justifyContent: 'center' }}
+              >
+                Descargar QR
+              </button>
+              <button
+                type="button"
+                onClick={() => imprimirQrCliente(pedidoQR)}
+                className="wmc-btn wmc-btn--sec"
+                style={{ width: '100%', justifyContent: 'center' }}
+              >
+                Imprimir pase
+              </button>
             </div>
 
             <button type="button" onClick={cerrarModalQR} className="wmc-btn wmc-btn--rosa" style={{ width: '100%' }}>

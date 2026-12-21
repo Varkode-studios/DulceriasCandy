@@ -14610,6 +14610,522 @@ textarea.erp-input {
   }
 }
 
+/* ═══════════════════════════════════════════════════════════
+   MÓDULOS VENTAS: ESCÁNER QR MULTI-CÁMARA Y CRM / GARANTÍAS 24H
+   ═══════════════════════════════════════════════════════════ */
+
+.erp-user-kpi--clickable {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  min-height: 118px;
+  font-family: inherit;
+  align-items: stretch;
+  justify-content: space-between;
+}
+
+.erp-user-kpi--clickable .erp-user-kpi__head {
+  width: 100%;
+}
+
+.erp-user-kpi--clickable .erp-user-kpi__value {
+  white-space: nowrap;
+}
+
+.erp-user-kpi--active {
+  border-color: rgba(236, 0, 140, 0.42) !important;
+  box-shadow: 0 0 0 3px rgba(236, 0, 140, 0.09), 0 8px 22px rgba(59, 13, 84, 0.08) !important;
+  background: linear-gradient(180deg, #FFFFFF 0%, #FDF8FC 100%);
+}
+
+/* Franja moderna del escáner rápido en /entrega-qr */
+.erp-qr-quickbar {
+  background: linear-gradient(135deg, #FFFFFF 0%, #FBF7FE 60%, #FDF2F8 100%);
+  border: 1px solid #E9DFF2;
+  border-radius: 20px;
+  padding: 18px 20px;
+  box-shadow: 0 4px 18px rgba(36, 11, 48, 0.045);
+  display: grid;
+  gap: 14px;
+}
+
+.erp-qr-quickbar__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.erp-qr-quickbar__lead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.erp-qr-quickbar__ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, #3B0D54 0%, #5B197C 100%);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(59, 13, 84, 0.22);
+}
+
+.erp-qr-quickbar__form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.erp-qr-quickbar__input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 240px;
+}
+
+.erp-qr-quickbar__input {
+  width: 100%;
+  border-radius: 999px !important;
+  background: #FFFFFF !important;
+  border: 1px solid #E2D7EE !important;
+  padding-left: 40px !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.erp-qr-quickbar__input:focus {
+  border-color: rgba(236, 0, 140, 0.5) !important;
+  box-shadow: 0 0 0 3px rgba(236, 0, 140, 0.11) !important;
+}
+
+/* Modal Escáner QR Multi-Dispositivo (<ErpQrScanner />) */
+@keyframes erpQrBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes erpQrModalIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes erpQrLaserMove {
+  0%, 100% { transform: translateY(-76px); opacity: 0.72; }
+  50% { transform: translateY(76px); opacity: 1; }
+}
+
+@keyframes erpQrDotPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+}
+
+.erp-qr-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  /* Por encima del drawer lateral (--erp-z-drawer: 920), por debajo de ErpSelect (--erp-z-popover: 1000) y toasts (1100) */
+  z-index: 960;
+  background: rgba(24, 10, 34, 0.62);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: erpQrBackdropIn 180ms ease forwards;
+}
+
+.erp-qr-modal {
+  width: min(640px, 100%);
+  max-height: calc(100vh - 32px);
+  background: #FFFFFF;
+  border-radius: 24px;
+  border: 1px solid #EAE2F3;
+  box-shadow: 0 26px 70px rgba(24, 10, 34, 0.32);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: erpQrModalIn 220ms var(--erp-ease, cubic-bezier(0.22, 1, 0.36, 1)) forwards;
+}
+
+.erp-qr-modal__head {
+  padding: 18px 22px;
+  border-bottom: 1px solid #F0EAF6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.erp-qr-modal__badge-ico {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, #EC008C 0%, #C2185B 100%);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(236, 0, 140, 0.28);
+}
+
+.erp-qr-modal__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--erp-text, #181222);
+  letter-spacing: -0.015em;
+}
+
+.erp-qr-modal__sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--erp-text-muted, #6B627B);
+}
+
+.erp-qr-modal__toolbar {
+  padding: 12px 22px;
+  background: #FAF8FC;
+  border-bottom: 1px solid #F0EAF6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.erp-qr-modal__body {
+  padding: 18px 22px 22px;
+  overflow-y: auto;
+  display: grid;
+  gap: 14px;
+}
+
+.erp-qr-device-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.erp-qr-device-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.erp-qr-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  min-height: 270px;
+  background: #14091E;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 2px solid #2C1240;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.erp-qr-stage--ok {
+  border-color: #10B981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+}
+
+.erp-qr-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.erp-qr-video--mirror {
+  transform: scaleX(-1);
+}
+
+.erp-qr-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: radial-gradient(circle at center, transparent 36%, rgba(16, 7, 26, 0.45) 100%);
+}
+
+.erp-qr-reticle {
+  position: relative;
+  width: 210px;
+  height: 210px;
+  max-width: 68%;
+  max-height: 76%;
+  display: grid;
+  place-items: center;
+}
+
+.erp-qr-corner {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border: 3.5px solid #EC008C;
+  border-radius: 6px;
+  filter: drop-shadow(0 0 8px rgba(236, 0, 140, 0.55));
+}
+
+.erp-qr-stage--ok .erp-qr-corner {
+  border-color: #10B981;
+  filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.65));
+}
+
+.erp-qr-corner--tl { top: 0; left: 0; border-right: none; border-bottom: none; border-bottom-left-radius: 0; border-top-right-radius: 0; }
+.erp-qr-corner--tr { top: 0; right: 0; border-left: none; border-bottom: none; border-bottom-right-radius: 0; border-top-left-radius: 0; }
+.erp-qr-corner--bl { bottom: 0; left: 0; border-right: none; border-top: none; border-top-left-radius: 0; border-bottom-right-radius: 0; }
+.erp-qr-corner--br { bottom: 0; right: 0; border-left: none; border-top: none; border-top-right-radius: 0; border-bottom-left-radius: 0; }
+
+.erp-qr-laser {
+  width: calc(100% - 18px);
+  height: 2.5px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, #EC008C 22%, #FF6EC7 50%, #EC008C 78%, transparent 100%);
+  box-shadow: 0 0 12px rgba(236, 0, 140, 0.85);
+  animation: erpQrLaserMove 2.1s ease-in-out infinite;
+}
+
+.erp-qr-stage__pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(20, 9, 30, 0.78);
+  backdrop-filter: blur(8px);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.erp-qr-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.erp-qr-dot--live {
+  background: #10B981;
+  animation: erpQrDotPulse 1.5s infinite;
+}
+
+.erp-qr-dot--ok {
+  background: #34D399;
+}
+
+.erp-qr-dot--idle {
+  background: #F59E0B;
+}
+
+.erp-qr-stage__empty {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(145deg, #210B33 0%, #14091E 100%);
+  color: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px;
+}
+
+.erp-qr-stage__empty strong {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.erp-qr-stage__empty span {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.76);
+  max-width: 390px;
+  line-height: 1.45;
+}
+
+.erp-qr-usb-panel {
+  border-radius: 18px;
+  background: linear-gradient(180deg, #FAF8FC 0%, #F5F0FA 100%);
+  border: 1px dashed #D7C8E8;
+  padding: 28px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.erp-qr-usb-panel__ico {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: #FFFFFF;
+  border: 1px solid #E8DEF2;
+  color: #3B0D54;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 18px rgba(59, 13, 84, 0.08);
+}
+
+.erp-qr-usb-panel__title {
+  margin: 2px 0 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--erp-text, #181222);
+}
+
+.erp-qr-usb-panel__desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--erp-text-muted, #6B627B);
+  max-width: 460px;
+  line-height: 1.5;
+}
+
+.erp-qr-usb-panel__input-row {
+  width: 100%;
+  margin-top: 6px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.erp-qr-usb-panel__input {
+  flex: 1;
+  min-width: 220px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  border-radius: 999px !important;
+  background: #FFFFFF !important;
+}
+
+/* Estados vacíos corporativos con ErpAbejitaIcon */
+.erp-empty-bee {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 16px;
+  text-align: center;
+}
+
+.erp-empty-bee__ico {
+  width: 66px;
+  height: 66px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #FAF7FC 0%, #F3ECF9 100%);
+  border: 1px solid #EAE1F4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.erp-empty-bee__ico svg {
+  width: 38px !important;
+  height: 36px !important;
+  flex-shrink: 0;
+}
+
+.erp-empty-bee__title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--erp-text, #181222);
+}
+
+.erp-empty-bee__desc {
+  font-size: 12.5px;
+  color: var(--erp-text-muted, #6B627B);
+  max-width: 420px;
+  line-height: 1.5;
+}
+
+/* Badges de SLA 24h y evidencias en CRM */
+.erp-sla-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.erp-sla-pill--ok {
+  background: #ECFDF5;
+  border: 1px solid #CBEFD9;
+  color: #047857;
+}
+
+.erp-sla-pill--warn {
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #B45309;
+}
+
+.erp-sla-pill--late {
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #B91C1C;
+}
+
+.erp-crm-evidence-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid #E8DEF2;
+  flex-shrink: 0;
+  background: #F6F2FA;
+}
+
+.erp-workbar__top .erp-segmented button {
+  height: 34px;
+  line-height: 1;
+}
+
+.erp-workbar__top .erp-segmented button svg {
+  display: block;
+}
+
+@media (max-width: 720px) {
+  .erp-qr-modal__head,
+  .erp-qr-modal__toolbar,
+  .erp-qr-modal__body {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .erp-qr-stage {
+    aspect-ratio: 4 / 3;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .erp-shell {
     scroll-behavior: auto;
@@ -14660,7 +15176,11 @@ textarea.erp-input {
   .erp-welcome__headline-candy,
   .erp-cmd-backdrop,
   .erp-cmd-modal,
-  .erp-sidebar-tooltip {
+  .erp-sidebar-tooltip,
+  .erp-qr-modal-backdrop,
+  .erp-qr-modal,
+  .erp-qr-laser,
+  .erp-qr-dot--live {
     animation: none !important;
   }
   .erp-welcome__headline-sige,
@@ -14777,5 +15297,281 @@ textarea.erp-input {
   .erp-page-btn:active:not(:disabled),
   .erp-btn-audit-detail:hover .erp-btn-audit-detail__chev {
     transform: none !important;
+  }
+}
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   PLANTILLAS FIJAS DE AGUINALDOS Y RECETAS INTERACTIVAS (TIENDA EN LÍNEA)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.aguinaldo-tpls {
+  margin-bottom: 18px;
+}
+
+.aguinaldo-tpls__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.aguinaldo-tpl {
+  background: #FFFFFF;
+  border: 1.5px solid #EAE0F2;
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.aguinaldo-tpl:hover {
+  border-color: #EC008C;
+  box-shadow: 0 8px 18px rgba(59, 13, 84, 0.08);
+  transform: translateY(-2px);
+}
+
+.aguinaldo-tpl__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.aguinaldo-tpl__top small {
+  font-size: 11px;
+  color: #6B5D7B;
+  font-weight: 600;
+}
+
+.aguinaldo-tpl__badge {
+  background: #FDF2F8;
+  color: #BE185D;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.aguinaldo-tpl strong {
+  font-size: 13.5px;
+  color: #3B0D54;
+  line-height: 1.25;
+}
+
+.aguinaldo-tpl p {
+  margin: 0;
+  font-size: 11.5px;
+  color: #6B5D7B;
+  line-height: 1.35;
+}
+
+.aguinaldo-tpl__meta {
+  font-size: 11.5px;
+  color: #3B0D54;
+  font-weight: 600;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.aguinaldo-tpl__btn {
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 12px;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+/* Sección Recetas Interactivas */
+.recetas-sec {
+  padding: 52px 20px;
+  background: linear-gradient(180deg, #FCF9FE 0%, #FFFFFF 100%);
+  border-top: 1px solid #EFE7F5;
+}
+
+.recetas-sec__in {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.recetas-sec__head {
+  text-align: center;
+  max-width: 680px;
+  margin: 0 auto 30px;
+}
+
+.recetas-sec__pill {
+  display: inline-block;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: #FDF2F8;
+  color: #EC008C;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  margin-bottom: 10px;
+}
+
+.recetas-sec__head h2 {
+  margin: 0 0 8px;
+  font-size: clamp(24px, 3vw, 32px);
+  color: #3B0D54;
+  font-weight: 800;
+}
+
+.recetas-sec__head p {
+  margin: 0;
+  font-size: 14.5px;
+  color: #5D506C;
+  line-height: 1.5;
+}
+
+.recetas-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 20px;
+}
+
+.receta-card {
+  background: #FFFFFF;
+  border: 1.5px solid #ECE3F3;
+  border-radius: 18px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 6px 20px rgba(59, 13, 84, 0.04);
+}
+
+.receta-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.receta-card__cat {
+  background: #F4EEFA;
+  color: #3B0D54;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.receta-card__meta {
+  font-size: 11.5px;
+  color: #6E627B;
+  font-weight: 600;
+}
+
+.receta-card__tit {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: #3B0D54;
+  line-height: 1.25;
+}
+
+.receta-card__desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: #5D506C;
+  line-height: 1.45;
+}
+
+.receta-ings {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  background: #FAF7FC;
+  border: 1px solid #EFE7F5;
+  border-radius: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.receta-ing {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.receta-ing--ok span {
+  color: #1F172A;
+}
+
+.receta-ing--ok strong {
+  color: #3B0D54;
+  white-space: nowrap;
+}
+
+.receta-ing--sust span {
+  color: #065F46;
+}
+
+.receta-ing--sust del {
+  color: #9CA3AF;
+  display: block;
+  font-size: 11.5px;
+}
+
+.receta-ing--sust em {
+  font-style: normal;
+  font-weight: 700;
+  color: #047857;
+}
+
+.receta-ing--sust strong {
+  color: #047857;
+  white-space: nowrap;
+}
+
+.receta-ing--off {
+  color: #9CA3AF;
+}
+
+.receta-ing--off small {
+  color: #B91C1C;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.receta-pasos {
+  font-size: 12.5px;
+  color: #4B3D5C;
+}
+
+.receta-pasos summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #3B0D54;
+  user-select: none;
+}
+
+.receta-pasos ol {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+  line-height: 1.45;
+}
+
+.receta-card__cta {
+  margin-top: auto;
+  width: 100%;
+  justify-content: center;
+}
+
+@media (max-width: 780px) {
+  .aguinaldo-tpls__grid {
+    grid-template-columns: 1fr;
   }
 }

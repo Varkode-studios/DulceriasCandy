@@ -64,12 +64,14 @@ import TiendaToastHost from '@/components/ecommerce/TiendaToastHost';
 import {
   CANAL_SYNC_CATALOGO,
   CANAL_SYNC_CUENTA_CLIENTE,
+  CANAL_SYNC_MARKETING,
   CANAL_SYNC_REABASTECIMIENTO,
   EVENTO_MENSAJES_ACTUALIZADOS,
   limpiarColaToasts,
   notificarMensajesActualizados,
   notificarStockActualizado,
-  notificarTienda
+  notificarTienda,
+  publicarPingCuentaCliente
 } from '@/lib/ecommerce/notificacionesTienda';
 import { calcularRecomendacionesSimilares } from '@/lib/ecommerce/similaresCatalogo';
 import { obtenerEstadoStock } from '@/lib/ecommerce/stockEstado';
@@ -252,6 +254,7 @@ export default function TiendaCandy({ vistaInicial = 'tienda', seccionCuentaInic
   const nextRouterRef = useRef(nextRouter);
   const sincronizarRef = useRef(null);
   const refrescarCuentaClienteRef = useRef(null);
+  const refrescarMarketingRef = useRef(null);
   const actualizarNavRef = useRef(null);
   const timerTransicionCatRef = useRef(null);
   const timerBarraProgresoRef = useRef(null);
@@ -1892,11 +1895,16 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       const chevIzqSvg = `<svg class="accion-vertodo__ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>`;
 
+      const leyendaOfertas = enOferta
+        ? `<span style="width:100%;font-size:12.5px;color:#6B627B;font-weight:600;margin-top:2px;">Exclusivo para compra en línea; no acumulable en tiendas físicas.</span>`
+        : '';
+
       cab.innerHTML = `
-        <div class="cat-cab__izq">
+        <div class="cat-cab__izq" style="flex-wrap:wrap;">
           ${mostrarPunto ? `<span class="cat-cab__dot" style="background:${color}" aria-hidden="true"></span>` : ''}
           <h2 class="cat-cab__titulo">${escapar(titulo)}</h2>
           <span class="cat-cab__n">${txtTotal}</span>
+          ${leyendaOfertas}
         </div>
         ${mostrarVolver ? `<button type="button" class="accion-vertodo accion-vertodo--izq" data-ir-cat="todos">${chevIzqSvg}<span>Ver todos los productos</span></button>` : ''}
       `;
@@ -4057,7 +4065,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           nextRouterRef.current.push(`/#${destino}`);
           return;
         }
-        seccionNavActiva = destino === 'pinata' ? 'pinata' : null;
+        seccionNavActiva = destino === 'pinata' || destino === 'recetas' ? destino : null;
         if (location.hash.startsWith('#/')) location.hash = '#/';
         router({ omitirTransicionVolver: true });
         actualizarEstadoLinksCatnav();
@@ -4477,6 +4485,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         `<button type="button" data-ir-oferta="1">Ofertas</button>` +
         `<button type="button" data-ir-nuevo="1">Novedades</button>` +
         `<button type="button" data-ir-seccion="pinata">Llenar Piñata</button>` +
+        `<button type="button" data-ir-seccion="recetas">Recetas</button>` +
         `<button type="button" data-ir-plus="1">Candy Plus</button>`;
       pintarPieCategorias();
       pintarMenuCategorias();
@@ -4687,6 +4696,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (svgPin) svgPin.toggleAttribute('hidden', b || !pinRota);
       $('#bolsa-img').toggleAttribute('hidden', !b);
       $('#bolsa-cuantas').hidden = !b;
+      const boxPlantillas = $('#aguinaldo-plantillas');
+      if (boxPlantillas) boxPlantillas.hidden = !b || plantillasAguinaldoPublicas.length === 0;
       $('#bolsa-n').value = nBolsas;
       try{ localStorage.setItem(LLAVE_MODO, modo); }catch(_){}
       pintarDulces();
@@ -4734,6 +4745,252 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
      * Vuelca los paquetes calculados de la piñata o los aguinaldos al carrito principal
      * y registra el evento `conversion_pinata` en `tbl_metricas_web`.
      */
+    /* ─────────── RECETAS INTERACTIVAS Y 3 PLANTILLAS DE AGUINALDOS (EN VIVO) ─────────── */
+    let recetasPublicas = [];
+    let plantillasAguinaldoPublicas = [];
+    let seqMarketing = 0;
+
+    /**
+     * Resuelve un producto del catálogo en memoria por `id_producto` o `codigo_barras`.
+     *
+     * @param {number|null} idProd ID numérico en `tbl_productos`.
+     * @param {string|null} cod Código de barras.
+     * @returns {Object|null} Producto en `PRODUCTOS` o `null`.
+     */
+    function buscarProductoLocal(idProd, cod) {
+      const codLimpio = String(cod || '').trim();
+      return (
+        PRODUCTOS.find(
+          (p) =>
+            (idProd && Number(p.id_db) === Number(idProd)) ||
+            (codLimpio && String(p.id) === codLimpio)
+        ) || null
+      );
+    }
+
+    /**
+     * Renderiza las 3 plantillas fijas de aguinaldos dentro del modo "Arma tus aguinaldos".
+     */
+    function pintarPlantillasAguinaldo() {
+      const cont = $('#aguinaldo-plantillas');
+      const grid = $('#aguinaldo-plantillas-grid');
+      if (!cont || !grid) return;
+
+      if (plantillasAguinaldoPublicas.length === 0) {
+        cont.hidden = true;
+        grid.innerHTML = '';
+        return;
+      }
+
+      cont.hidden = !enBolsa();
+      grid.innerHTML = plantillasAguinaldoPublicas
+        .map((pl) => {
+          const totalPzas = (pl.items || []).reduce((acc, i) => acc + Number(i.piezas_por_bolsa || 0), 0);
+          return `
+          <div class="aguinaldo-tpl">
+            <div class="aguinaldo-tpl__top">
+              ${pl.etiqueta_badge ? `<span class="aguinaldo-tpl__badge">${escapar(pl.etiqueta_badge)}</span>` : ''}
+              <small>${pl.bolsas_sugeridas} bolsitas · ~${pl.peso_estimado_gr} g</small>
+            </div>
+            <strong>${escapar(pl.nombre)}</strong>
+            ${pl.subtitulo ? `<p>${escapar(pl.subtitulo)}</p>` : ''}
+            <div class="aguinaldo-tpl__meta">${totalPzas} dulces/bolsa · ${(pl.items || []).length} variedades</div>
+            <button type="button" class="btn btn--secundario aguinaldo-tpl__btn" data-usar-plantilla="${pl.id_plantilla}">
+              Usar esta plantilla
+            </button>
+          </div>`;
+        })
+        .join('');
+    }
+
+    /**
+     * Renderiza la sección pública de Recetas Interactivas con estado de existencias,
+     * sustituto automático ante agotados y botón "Agregar todos los ingredientes al carrito".
+     */
+    function pintarRecetasPublicas() {
+      const sec = $('#recetas');
+      const grid = $('#recetas-grid');
+      if (!sec || !grid) return;
+
+      if (recetasPublicas.length === 0) {
+        sec.hidden = true;
+        grid.innerHTML = '';
+        return;
+      }
+
+      sec.hidden = false;
+      grid.innerHTML = recetasPublicas
+        .map((rec) => {
+          const ings = Array.isArray(rec.ingredientes) ? rec.ingredientes : [];
+          let disponiblesCount = 0;
+          const itemsHtml = ings
+            .map((ing) => {
+              const usarSustituto = !ing.disponible && ing.sustituto_vivo?.disponible;
+              if (ing.disponible || usarSustituto) disponiblesCount += 1;
+
+              if (ing.disponible && ing.producto_vivo) {
+                return `
+                <li class="receta-ing receta-ing--ok">
+                  <span><b>${ing.cantidad}×</b> ${escapar(ing.producto_vivo.nombre)}${ing.nota ? ` <small>(${escapar(ing.nota)})</small>` : ''}</span>
+                  <strong>${dinero(ing.producto_vivo.precio * ing.cantidad)}</strong>
+                </li>`;
+              }
+              if (usarSustituto) {
+                return `
+                <li class="receta-ing receta-ing--sust">
+                  <span>
+                    <del>${escapar(ing.nombre_producto)}</del>
+                    <em>Sustituto disponible:</em> <b>${ing.cantidad}× ${escapar(ing.sustituto_vivo.nombre)}</b>
+                  </span>
+                  <strong>${dinero(ing.sustituto_vivo.precio * ing.cantidad)}</strong>
+                </li>`;
+              }
+              return `
+              <li class="receta-ing receta-ing--off">
+                <span>${ing.cantidad}× ${escapar(ing.nombre_producto)}</span>
+                <small>Agotado temporalmente</small>
+              </li>`;
+            })
+            .join('');
+
+          const pasosHtml = Array.isArray(rec.pasos) && rec.pasos.length > 0
+            ? `<details class="receta-pasos">
+                 <summary>Ver pasos de preparación (${rec.pasos.length})</summary>
+                 <ol>${rec.pasos.map((p) => `<li>${escapar(p)}</li>`).join('')}</ol>
+               </details>`
+            : '';
+
+          return `
+          <article class="receta-card">
+            <div class="receta-card__head">
+              <span class="receta-card__cat">${escapar(rec.categoria || 'Receta Candy')}</span>
+              <span class="receta-card__meta">${rec.tiempo_minutos || 20} min · ${escapar(rec.porciones || '10 porciones')} · ${escapar(rec.dificultad || 'Fácil')}</span>
+            </div>
+            <h3 class="receta-card__tit">${escapar(rec.titulo)}</h3>
+            ${rec.descripcion ? `<p class="receta-card__desc">${escapar(rec.descripcion)}</p>` : ''}
+            <ul class="receta-ings">${itemsHtml}</ul>
+            ${pasosHtml}
+            <button
+              type="button"
+              class="btn btn--primario receta-card__cta"
+              data-receta-carrito="${rec.id_receta}"
+              ${disponiblesCount === 0 ? 'disabled' : ''}
+            >
+              ${disponiblesCount > 0 ? 'Agregar todos los ingredientes al carrito' : 'Ingredientes temporalmente agotados'}
+            </button>
+          </article>`;
+        })
+        .join('');
+    }
+
+    /**
+     * Consulta `GET /api/marketing/publico` sin caché para mantener sincronizadas en vivo
+     * las recetas interactivas y las 3 plantillas fijas de aguinaldos.
+     */
+    async function cargarMarketingPublicoEnVivo() {
+      const miSeq = ++seqMarketing;
+      try {
+        const res = await fetch('/api/marketing/publico', { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (miSeq !== seqMarketing || !res.ok) return;
+        recetasPublicas = Array.isArray(data.recetas) ? data.recetas : [];
+        plantillasAguinaldoPublicas = Array.isArray(data.plantillas) ? data.plantillas : [];
+        pintarPlantillasAguinaldo();
+        pintarRecetasPublicas();
+      } catch {
+        // Reintento automático en el siguiente evento de foco o Realtime.
+      }
+    }
+
+    $('#aguinaldo-plantillas-grid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-usar-plantilla]');
+      if (!btn) return;
+      const pl = plantillasAguinaldoPublicas.find(
+        (x) => String(x.id_plantilla) === String(btn.dataset.usarPlantilla)
+      );
+      if (!pl) return;
+
+      const nuevaBolsa = {};
+      let cargados = 0;
+      for (const it of pl.items || []) {
+        const prodLocal = buscarProductoLocal(it.id_producto, it.codigo_barras);
+        if (prodLocal && Number(prodLocal.stock || 0) > 0) {
+          nuevaBolsa[prodLocal.id] = Number(it.piezas_por_bolsa || 1);
+          cargados += 1;
+        }
+      }
+
+      if (cargados === 0) {
+        notificarTienda({
+          titulo: 'Sin existencias en esta plantilla',
+          mensaje: 'Puedes armar tu bolsita manualmente con los dulces disponibles abajo.',
+          tipo: 'alerta',
+          icono: 'alerta',
+        });
+        return;
+      }
+
+      bolsa = nuevaBolsa;
+      fijarBolsas(pl.bolsas_sugeridas || 25);
+      notificarTienda({
+        titulo: `Plantilla "${pl.nombre}" cargada`,
+        mensaje: `Ajustada para ${pl.bolsas_sugeridas || 25} bolsitas. Puedes modificar cantidades a tu gusto.`,
+        tipo: 'exito',
+        icono: 'pinata',
+      });
+    }, { signal });
+
+    $('#recetas-grid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-receta-carrito]');
+      if (!btn) return;
+      const rec = recetasPublicas.find((r) => String(r.id_receta) === String(btn.dataset.recetaCarrito));
+      if (!rec) return;
+
+      let agregados = 0;
+      let sustituidos = 0;
+      for (const ing of rec.ingredientes || []) {
+        let elegido = null;
+        if (ing.disponible && ing.producto_vivo) {
+          elegido = buscarProductoLocal(ing.producto_vivo.id_producto, ing.producto_vivo.codigo_barras);
+        } else if (!ing.disponible && ing.sustituto_vivo?.disponible) {
+          elegido = buscarProductoLocal(ing.sustituto_vivo.id_producto, ing.sustituto_vivo.codigo_barras);
+          if (elegido) sustituidos += 1;
+        }
+
+        if (elegido) {
+          const cantAdd = Math.max(1, Number(ing.cantidad || 1));
+          const maxStock = Number(elegido.stock || 999);
+          pedido[elegido.id] = Math.min(maxStock, (pedido[elegido.id] || 0) + cantAdd);
+          agregados += 1;
+        }
+      }
+
+      if (agregados === 0) {
+        notificarTienda({
+          titulo: 'Ingredientes sin existencias',
+          mensaje: 'Por el momento los ingredientes de esta receta están agotados.',
+          tipo: 'alerta',
+          icono: 'alerta',
+        });
+        return;
+      }
+
+      guardarPedido();
+      pintarCarrito();
+      notificarTienda({
+        titulo: 'Ingredientes agregados al carrito',
+        mensaje:
+          sustituidos > 0
+            ? `Se añadieron ${agregados} artículos (${sustituidos} con sustituto automático disponible).`
+            : `Se añadieron ${agregados} artículos de "${rec.titulo}".`,
+        tipo: 'exito',
+        icono: 'carrito',
+        accion: { texto: 'Ver carrito', onClick: () => abrirCarrito() },
+      });
+    }, { signal });
+
+    cargarMarketingPublicoEnVivo();
+
     function pinataAlPedido(){
       const paq = paquetes();
       Object.entries(paq).forEach(([id,c])=>{ pedido[id]=(pedido[id]||0)+c; });
@@ -4955,51 +5212,48 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         }
 
         const authUser = data.user;
-        const { data: clienteDB } = await supabase
-          .from('tbl_clientes')
-          .select('*')
-          .eq('id_cliente', authUser.id)
-          .maybeSingle();
+        const accessToken = data.session?.access_token;
 
-        if (clienteDB) {
-          if (clienteDB.activo === false) {
-            await supabase.auth.signOut();
-            throw new Error('Tu cuenta se encuentra desactivada. Escríbenos por WhatsApp para recibir apoyo.');
-          }
-
-          if (clienteDB.direccion_calle || clienteDB.sucursal_preferida) {
-            guardarJSON(LLAVE_ENTREGA, {
-              nombre: clienteDB.nombre_completo,
-              correo: clienteDB.correo,
-              tel: clienteDB.telefono || '',
-              calle: clienteDB.direccion_calle || '',
-              colonia: clienteDB.direccion_colonia || '',
-              cp: clienteDB.direccion_cp || '',
-              ref: clienteDB.direccion_referencias || '',
-              sucursal: clienteDB.sucursal_preferida || ''
+        // Consultar vía API Route autenticada (evita bloqueos RLS en tbl_clientes y trae saldo_a_favor real)
+        if (accessToken) {
+          try {
+            const resPerfil = await fetch('/api/clientes/perfil', {
+              headers: { Authorization: `Bearer ${accessToken}` },
+              cache: 'no-store'
             });
+            const payloadPerfil = await resPerfil.json().catch(() => ({}));
+            if (resPerfil.status === 403 && payloadPerfil?.error) {
+              await supabase.auth.signOut();
+              throw new Error(payloadPerfil.error);
+            }
+            if (resPerfil.ok && payloadPerfil?.cliente) {
+              const clienteDB = payloadPerfil.cliente;
+              if (clienteDB.activo === false) {
+                await supabase.auth.signOut();
+                throw new Error('Tu cuenta se encuentra desactivada. Escríbenos por WhatsApp para recibir apoyo.');
+              }
+              if (clienteDB.direccion_calle || clienteDB.sucursal_preferida) {
+                guardarJSON(LLAVE_ENTREGA, {
+                  nombre: clienteDB.nombre_completo,
+                  correo: clienteDB.correo,
+                  tel: clienteDB.telefono || '',
+                  calle: clienteDB.direccion_calle || '',
+                  colonia: clienteDB.direccion_colonia || '',
+                  cp: clienteDB.direccion_cp || '',
+                  ref: clienteDB.direccion_referencias || '',
+                  sucursal: clienteDB.sucursal_preferida || ''
+                });
+              }
+              return mapearClienteSesion(clienteDB);
+            }
+          } catch (errPerfil) {
+            if (/desactivada/i.test(errPerfil?.message || '')) throw errPerfil;
           }
-          return mapearClienteSesion(clienteDB);
         }
 
         const nombreFallback = authUser.user_metadata?.nombre_completo || correo.split('@')[0];
         const telFallback = authUser.user_metadata?.telefono || '';
-        const { data: nuevoPerfil } = await supabase
-          .from('tbl_clientes')
-          .upsert([{
-            id_cliente: authUser.id,
-            nombre_completo: nombreFallback,
-            correo: authUser.email,
-            telefono: telFallback,
-            tipo_cliente: 'menudeo',
-            es_miembro_plus: false,
-            saldo_a_favor: 0,
-            activo: true
-          }])
-          .select('*')
-          .single();
-
-        return mapearClienteSesion(nuevoPerfil || {
+        return mapearClienteSesion({
           id_cliente: authUser.id,
           nombre_completo: nombreFallback,
           correo: authUser.email,
@@ -5292,6 +5546,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           const ddSaldo = $('#dd-saldo-txt');
           if (ddSaldo) ddSaldo.textContent = dinero(usuario.saldo_a_favor || 0);
           pintarBadgeFavoritosHeader();
+          if (abrir) refrescarCuentaClienteEnVivo();
         } else {
           location.hash = '#/cuenta/inicio';
         }
@@ -5428,6 +5683,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       const ddSaldo = $('#dd-saldo-txt');
       if (ddSaldo) ddSaldo.textContent = dinero(usuario?.saldo_a_favor || 0);
+      const perfilSaldo = $('#perfil-saldo');
+      if (perfilSaldo) perfilSaldo.textContent = dinero(usuario?.saldo_a_favor || 0);
       pintarBadgeFavoritosHeader();
 
       const badgeSaldo = usuario && Number(usuario.saldo_a_favor || 0) > 0
@@ -5872,6 +6129,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
           cliente,
           metodo,
           usar_saldo: Boolean(resumen.usarSaldo),
+          cupon_codigo: resumen.cuponCodigo || null,
           tarjeta,
           lineas: resumen.lineas.map(l => ({
             id: String(l.p.id),
@@ -5937,6 +6195,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         };
         guardarJSON(LLAVE_SESION, usuario);
         pintarCuenta();
+        publicarPingCuentaCliente(usuario.id_cliente, 'saldo');
       }
 
       return {
@@ -5952,17 +6211,122 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     const dlgPago = $('#pago');
     let entregaActual = null;
+    let cuponAplicado = null;
 
     const tipoEntrega = () => ($('input[name="entrega"]:checked', dlgPago) || {}).value || 'domicilio';
     const metodoPago  = () => ($('input[name="metodo"]:checked',  dlgPago) || {}).value || 'tarjeta';
 
     /**
+     * Limpia el cupón promocional aplicado en el modal de checkout y actualiza la UI.
+     */
+    function limpiarCuponCheckout() {
+      cuponAplicado = null;
+      if ($('#p-cupon-input')) {
+        $('#p-cupon-input').value = '';
+        $('#p-cupon-input').disabled = false;
+      }
+      if ($('#p-cupon-aplicar')) $('#p-cupon-aplicar').hidden = false;
+      if ($('#p-cupon-quitar')) $('#p-cupon-quitar').hidden = true;
+      if ($('#p-cupon-msg')) {
+        $('#p-cupon-msg').hidden = true;
+        $('#p-cupon-msg').textContent = '';
+      }
+    }
+
+    /**
+     * Valida el código promocional escrito por el cliente contra `POST /api/marketing/publico`
+     * aplicando vigencia automática hasta las 23:59:59 hrs Puebla y mínimo de compra.
+     */
+    async function aplicarCuponCheckout() {
+      const inp = $('#p-cupon-input');
+      const msgEl = $('#p-cupon-msg');
+      const btnAplicar = $('#p-cupon-aplicar');
+      const codigo = String(inp?.value || '').trim().toUpperCase();
+      if (!codigo) {
+        if (msgEl) {
+          msgEl.hidden = false;
+          msgEl.style.color = '#B91C1C';
+          msgEl.textContent = 'Escribe un código de cupón para validarlo.';
+        }
+        return;
+      }
+
+      const prevCupon = cuponAplicado;
+      cuponAplicado = null;
+      const baseEval = cuentas();
+      if (btnAplicar) btnAplicar.disabled = true;
+
+      try {
+        const res = await fetch('/api/marketing/publico', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigo,
+            subtotal_productos: baseEval.baseTrasPlus,
+            costo_envio: baseEval.envioBase,
+            es_miembro_plus: baseEval.esPlus,
+            tipo_entrega: tipoEntrega(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.valido || !data.cupon) {
+          cuponAplicado = prevCupon;
+          if (msgEl) {
+            msgEl.hidden = false;
+            msgEl.style.color = '#B91C1C';
+            msgEl.textContent = data.error || 'Cupón no válido o expirado.';
+          }
+          pintarResumen();
+          return;
+        }
+
+        cuponAplicado = data.cupon;
+        if (inp) {
+          inp.value = cuponAplicado.codigo;
+          inp.disabled = true;
+        }
+        if ($('#p-cupon-aplicar')) $('#p-cupon-aplicar').hidden = true;
+        if ($('#p-cupon-quitar')) $('#p-cupon-quitar').hidden = false;
+        if (msgEl) {
+          msgEl.hidden = false;
+          msgEl.style.color = '#047857';
+          msgEl.textContent = cuponAplicado.envio_gratis
+            ? `Cupón ${cuponAplicado.codigo} aplicado: envío a domicilio gratis.`
+            : `Cupón ${cuponAplicado.codigo} aplicado (${cuponAplicado.titulo}).`;
+        }
+        pintarResumen();
+        pintarMetodo({ animar: false });
+      } catch {
+        cuponAplicado = prevCupon;
+        if (msgEl) {
+          msgEl.hidden = false;
+          msgEl.style.color = '#B91C1C';
+          msgEl.textContent = 'No pudimos validar tu cupón. Intenta de nuevo.';
+        }
+      } finally {
+        if (btnAplicar) btnAplicar.disabled = false;
+      }
+    }
+
+    $('#p-cupon-aplicar')?.addEventListener('click', () => aplicarCuponCheckout(), { signal });
+    $('#p-cupon-quitar')?.addEventListener('click', () => {
+      limpiarCuponCheckout();
+      pintarResumen();
+      pintarMetodo({ animar: false });
+    }, { signal });
+    $('#p-cupon-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        aplicarCuponCheckout();
+      }
+    }, { signal });
+
+    /**
      * Calcula el desglose financiero final del checkout integrando:
      * subtotal del carrito, descuento -5% por volumen, descuento porcentual Candy Plus,
-     * envío gratis Candy Plus en Puebla (o recolección sin costo en sucursal) y aplicación
-     * opcional de Saldo a Favor disponible (`RN_03_03`).
+     * cupón promocional vigente (`23:59:59 hrs`), envío gratis y Saldo a Favor disponible (`RN_03_03`).
      *
-     * @returns {Object} Resumen consolidado con `aPagar`, `envio`, `descuentoPlus` y `saldoAplicado`.
+     * @returns {Object} Resumen consolidado con `aPagar`, `envio`, `descuentoPlus`, `descuentoCupon` y `saldoAplicado`.
      */
     function cuentas(){
       const t = totales();
@@ -5978,8 +6342,32 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         Boolean(configPlus.plus_envio_gratis) &&
         baseTrasPlus >= Number(configPlus.plus_envio_gratis_minimo || 0);
 
-      const envio = !esDomicilio || aplicaEnvioGratisPlus ? 0 : CONFIG.costoEnvio;
-      const totalAntesSaldo = Number((baseTrasPlus + envio).toFixed(2));
+      const envioBase = !esDomicilio || aplicaEnvioGratisPlus ? 0 : CONFIG.costoEnvio;
+
+      // Recalcular dinámicamente el cupón aplicado si cumple mínimo vigente
+      let descuentoCupon = 0;
+      let envioGratisCupon = false;
+      let cuponCodigo = null;
+
+      if (cuponAplicado && baseTrasPlus >= Number(cuponAplicado.monto_minimo || 0)) {
+        cuponCodigo = cuponAplicado.codigo;
+        if (cuponAplicado.tipo_descuento === 'porcentaje') {
+          descuentoCupon = Number((baseTrasPlus * (Number(cuponAplicado.valor_descuento || 0) / 100)).toFixed(2));
+          if (cuponAplicado.descuento_maximo != null && Number(cuponAplicado.descuento_maximo) > 0) {
+            descuentoCupon = Math.min(descuentoCupon, Number(cuponAplicado.descuento_maximo));
+          }
+          descuentoCupon = Math.min(descuentoCupon, baseTrasPlus);
+        } else if (cuponAplicado.tipo_descuento === 'monto_fijo') {
+          descuentoCupon = Math.min(baseTrasPlus, Number(cuponAplicado.valor_descuento || 0));
+          descuentoCupon = Number(descuentoCupon.toFixed(2));
+        } else if (cuponAplicado.tipo_descuento === 'envio_gratis' && esDomicilio && envioBase > 0) {
+          envioGratisCupon = true;
+        }
+      }
+
+      const envio = envioGratisCupon ? 0 : envioBase;
+      const baseTrasCupon = Number(Math.max(0, baseTrasPlus - descuentoCupon).toFixed(2));
+      const totalAntesSaldo = Number((baseTrasCupon + envio).toFixed(2));
 
       const saldoDisponible = Math.max(0, Number(usuario?.saldo_a_favor || 0));
       const usarSaldo = Boolean($('#p-usar-saldo')?.checked) && saldoDisponible > 0;
@@ -5991,7 +6379,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         esPlus,
         pctPlus,
         descuentoPlus,
+        baseTrasPlus,
         aplicaEnvioGratisPlus,
+        envioBase,
+        cuponCodigo,
+        descuentoCupon,
+        envioGratisCupon,
         envio,
         totalAntesSaldo,
         saldoDisponible,
@@ -6057,6 +6450,12 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         $('#pr-plus').textContent = '−' + dinero(c.descuentoPlus);
       }
 
+      if ($('#pr-fila-cupon')) {
+        $('#pr-fila-cupon').hidden = !(c.descuentoCupon > 0);
+        $('#pr-cupon-lbl').textContent = c.cuponCodigo ? `Cupón ${c.cuponCodigo}` : 'Cupón';
+        $('#pr-cupon').textContent = '−' + dinero(c.descuentoCupon);
+      }
+
       if ($('#pr-fila-saldo')) {
         $('#pr-fila-saldo').hidden = !(c.saldoAplicado > 0);
         $('#pr-saldo').textContent = '−' + dinero(c.saldoAplicado);
@@ -6064,7 +6463,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       $('#pr-envio').textContent = c.envio
         ? dinero(c.envio)
-        : (c.aplicaEnvioGratisPlus ? 'Gratis (Plus)' : 'Gratis');
+        : (c.envioGratisCupon ? `Gratis (${c.cuponCodigo})` : (c.aplicaEnvioGratisPlus ? 'Gratis (Plus)' : 'Gratis'));
       $('#pr-envio').classList.toggle('gratis', !c.envio);
       $('#pr-total').textContent     = dinero(c.aPagar);
       $('#pr-total-sum').textContent = dinero(c.aPagar);
@@ -6333,27 +6732,39 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
       if (usuario.id_cliente) {
         try {
-          const [{ data: cliFresh }] = await Promise.all([
-            supabase
-              .from('tbl_clientes')
-              .select('saldo_a_favor, es_miembro_plus, tipo_cliente, activo')
-              .eq('id_cliente', usuario.id_cliente)
-              .maybeSingle(),
-            cargarConfigPlus()
-          ]);
-          if (cliFresh) {
-            if (cliFresh.activo === false) {
-              avisar('Tu cuenta fue desactivada. Contáctanos por WhatsApp.', '⚠️');
-              return;
+          const { data: sessPago } = await supabase.auth.getSession();
+          const tokenPago = sessPago?.session?.access_token;
+          if (tokenPago) {
+            const resFresh = await fetch('/api/clientes/perfil', {
+              headers: { Authorization: `Bearer ${tokenPago}` },
+              cache: 'no-store'
+            });
+            const dataFresh = await resFresh.json().catch(() => ({}));
+            if (resFresh.ok && dataFresh?.cliente) {
+              const cliFresh = dataFresh.cliente;
+              if (cliFresh.activo === false) {
+                avisar('Tu cuenta fue desactivada. Contáctanos por WhatsApp.', '⚠️');
+                return;
+              }
+              if (dataFresh.configPlus) {
+                configPlus = {
+                  ...configPlus,
+                  plus_min_pedidos: Number(dataFresh.configPlus.plus_min_pedidos ?? 10),
+                  plus_min_monto: Number(dataFresh.configPlus.plus_min_monto ?? 5000),
+                  plus_envio_gratis: Boolean(dataFresh.configPlus.plus_envio_gratis ?? true),
+                  plus_envio_gratis_minimo: Number(dataFresh.configPlus.plus_envio_gratis_minimo ?? 400),
+                  plus_descuento_pct: Number(dataFresh.configPlus.plus_descuento_pct ?? 0)
+                };
+              }
+              usuario = {
+                ...usuario,
+                saldo_a_favor: Number(cliFresh.saldo_a_favor || 0),
+                es_miembro_plus: Boolean(cliFresh.es_miembro_plus),
+                tipo_cliente: cliFresh.tipo_cliente || usuario.tipo_cliente
+              };
+              guardarJSON(LLAVE_SESION, usuario);
+              pintarCuenta();
             }
-            usuario = {
-              ...usuario,
-              saldo_a_favor: Number(cliFresh.saldo_a_favor || 0),
-              es_miembro_plus: Boolean(cliFresh.es_miembro_plus),
-              tipo_cliente: cliFresh.tipo_cliente || usuario.tipo_cliente
-            };
-            guardarJSON(LLAVE_SESION, usuario);
-            pintarCuenta();
           }
         } catch (_) {}
       }
@@ -6367,6 +6778,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         id_cliente: usuario.id_cliente || null
       });
 
+      limpiarCuponCheckout();
       precargar();
       $$('form', dlgPago).forEach(limpiarErrores);
       pintarEntrega({ animar: false });
@@ -6660,7 +7072,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         : `<p><span class="listo__det-badge listo__det-badge--ok" aria-hidden="true">${svgRayoListo}</span><span>Tu pedido entró antes del corte de las <b>4:30 PM</b> y ya está en cola de surtido de hoy.</span></p>`;
 
       $('#listo-detalle').innerHTML = pagoHtml + saldoParcialHtml + plusNuevoHtml + entregaHtml + corteHtml +
-        `<p class="listo__correo">Te mandamos la confirmación a <b>${escapar(ent.correo)}</b>.</p>`;
+        `<p class="listo__correo">Te mandamos la confirmación y comprobante a <b>${escapar(ent.correo)}</b>.</p>` +
+        `<p class="listo__correo" style="margin-top:4px;">¿Requiere factura? <a href="/mi-cuenta?tab=facturas" class="link">Autofactura este pedido (CFDI 4.0)</a>.</p>`;
       $('#listo-ayuda').href = waLink(`¡Hola! 👋 Tengo una duda con mi pedido ${folio}.`);
 
       irPaso(3);
@@ -7078,8 +7491,8 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     /**
      * Revalida en segundo plano `saldo_a_favor`, `es_miembro_plus`, `tipo_cliente` y estatus
-     * del comprador autenticado (y reglas Candy Plus) sin recargar la página; si el modal de
-     * checkout está abierto, recalcula en sitio el recuadro de Saldo a Favor y totales.
+     * del comprador autenticado (y reglas Candy Plus) vía `GET /api/clientes/perfil` sin recargar
+     * la página; si el modal de checkout o el perfil están abiertos, recalcula en sitio el Saldo a Favor.
      *
      * @returns {Promise<void>}
      */
@@ -7088,20 +7501,40 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       if (!usuario?.id_cliente || signal.aborted) return;
       const miSeq = ++seqCuentaCliente;
       try {
-        const [{ data: cliFresh }] = await Promise.all([
-          supabase
-            .from('tbl_clientes')
-            .select('saldo_a_favor, es_miembro_plus, tipo_cliente, activo, nombre_completo, telefono')
-            .eq('id_cliente', usuario.id_cliente)
-            .maybeSingle(),
-          cargarConfigPlus()
-        ]);
-        if (signal.aborted || miSeq !== seqCuentaCliente || !cliFresh) return;
+        const { data: sessVivo } = await supabase.auth.getSession();
+        const tokenVivo = sessVivo?.session?.access_token;
+        if (!tokenVivo || signal.aborted || miSeq !== seqCuentaCliente) return;
 
+        const resVivo = await fetch('/api/clientes/perfil', {
+          headers: { Authorization: `Bearer ${tokenVivo}` },
+          cache: 'no-store'
+        });
+        const dataVivo = await resVivo.json().catch(() => ({}));
+        if (signal.aborted || miSeq !== seqCuentaCliente) return;
+
+        if (resVivo.status === 403) {
+          avisar('Tu cuenta fue desactivada. Contáctanos por WhatsApp.', '⚠️');
+          await ejecutarCerrarSesion(true);
+          return;
+        }
+        if (!resVivo.ok || !dataVivo?.cliente) return;
+
+        const cliFresh = dataVivo.cliente;
         if (cliFresh.activo === false) {
           avisar('Tu cuenta fue desactivada. Contáctanos por WhatsApp.', '⚠️');
-          await cerrarSesion(true);
+          await ejecutarCerrarSesion(true);
           return;
+        }
+
+        if (dataVivo.configPlus) {
+          configPlus = {
+            ...configPlus,
+            plus_min_pedidos: Number(dataVivo.configPlus.plus_min_pedidos ?? 10),
+            plus_min_monto: Number(dataVivo.configPlus.plus_min_monto ?? 5000),
+            plus_envio_gratis: Boolean(dataVivo.configPlus.plus_envio_gratis ?? true),
+            plus_envio_gratis_minimo: Number(dataVivo.configPlus.plus_envio_gratis_minimo ?? 400),
+            plus_descuento_pct: Number(dataVivo.configPlus.plus_descuento_pct ?? 0)
+          };
         }
 
         const saldoPrevio = Number(usuario.saldo_a_favor || 0);
@@ -7144,6 +7577,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
 
     sincronizarRef.current = sincronizarConSupabase;
     refrescarCuentaClienteRef.current = refrescarCuentaClienteEnVivo;
+    refrescarMarketingRef.current = cargarMarketingPublicoEnVivo;
     sincronizarConSupabase();
 
     return () => {
@@ -7202,6 +7636,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       ac.abort();
       sincronizarRef.current = null;
       refrescarCuentaClienteRef.current = null;
+      refrescarMarketingRef.current = null;
     };
   }, [esVistaCandyPlus, esVistaCuenta, esVistaExterna]);
 
@@ -7214,15 +7649,26 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
     const supabase = createClient();
     let timerDebounce = null;
     let timerDebounceCuenta = null;
+    let timerDebounceMarketing = null;
     let canalBroadcast = null;
     let canalBroadcastCuenta = null;
+    let canalBroadcastMarketing = null;
 
     const dispararSync = () => {
       if (timerDebounce) clearTimeout(timerDebounce);
       timerDebounce = setTimeout(() => {
         timerDebounce = null;
         if (sincronizarRef.current) sincronizarRef.current();
+        if (refrescarMarketingRef.current) refrescarMarketingRef.current();
       }, 180);
+    };
+
+    const dispararSyncMarketing = () => {
+      if (timerDebounceMarketing) clearTimeout(timerDebounceMarketing);
+      timerDebounceMarketing = setTimeout(() => {
+        timerDebounceMarketing = null;
+        if (refrescarMarketingRef.current) refrescarMarketingRef.current();
+      }, 120);
     };
 
     const dispararSyncCuenta = (inmediato = false) => {
@@ -7242,7 +7688,10 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_producto_imagenes' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_promociones_banners' }, () => dispararSync())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_temporadas' }, () => dispararSync())
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'tbl_clientes' }, () => dispararSyncCuenta())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_cupones' }, () => dispararSyncMarketing())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_recetas' }, () => dispararSyncMarketing())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_plantillas_aguinaldo' }, () => dispararSyncMarketing())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_clientes' }, () => dispararSyncCuenta())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_movimientos_saldo' }, () => dispararSyncCuenta())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tbl_config_clientes' }, () => dispararSyncCuenta())
       .subscribe((status) => {
@@ -7255,26 +7704,36 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
         canalBroadcast.onmessage = () => dispararSync();
         canalBroadcastCuenta = new BroadcastChannel(CANAL_SYNC_CUENTA_CLIENTE);
         canalBroadcastCuenta.onmessage = () => dispararSyncCuenta(true);
+        canalBroadcastMarketing = new BroadcastChannel(CANAL_SYNC_MARKETING);
+        canalBroadcastMarketing.onmessage = () => dispararSyncMarketing();
       }
     } catch (_) {}
 
     const verificadorVigenciaTimer = setInterval(dispararSync, 30000);
+    let ultimoSyncFoco = 0;
     const alVolverAPestana = () => {
-      if (document.visibilityState === 'visible') {
-        dispararSync();
-        dispararSyncCuenta();
-      }
+      if (document.visibilityState !== 'visible') return;
+      const ahora = Date.now();
+      if (ahora - ultimoSyncFoco < 1500) return;
+      ultimoSyncFoco = ahora;
+      dispararSync();
+      dispararSyncCuenta(true);
+      dispararSyncMarketing();
     };
     document.addEventListener('visibilitychange', alVolverAPestana);
+    window.addEventListener('focus', alVolverAPestana);
 
     return () => {
       if (timerDebounce) clearTimeout(timerDebounce);
       if (timerDebounceCuenta) clearTimeout(timerDebounceCuenta);
+      if (timerDebounceMarketing) clearTimeout(timerDebounceMarketing);
       clearInterval(verificadorVigenciaTimer);
       document.removeEventListener('visibilitychange', alVolverAPestana);
+      window.removeEventListener('focus', alVolverAPestana);
       try {
         canalBroadcast?.close();
         canalBroadcastCuenta?.close();
+        canalBroadcastMarketing?.close();
       } catch (_) {}
       supabase.removeChannel(canalRealtime);
     };
@@ -8243,11 +8702,27 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                 </div>
 
                 <div className="pinata__lado pinata__lado--dulces">
+                  <div className="aguinaldo-tpls" id="aguinaldo-plantillas" hidden>
+                    <p className="etiqueta">Plantillas recomendadas de aguinaldos</p>
+                    <div className="aguinaldo-tpls__grid" id="aguinaldo-plantillas-grid"></div>
+                  </div>
                   <p className="etiqueta" id="dulces-tip">Toca un dulce para echarlo</p>
                   <div className="pinata__dulces-wrap">
                     <div className="dulces" id="dulces"></div>
                   </div>
                 </div>
+              </div>
+            </section>
+
+            {/* ══════════ RECETAS INTERACTIVAS CON CARRITO 1 CLIC ══════════ */}
+            <section className="recetas-sec" id="recetas" aria-labelledby="recetas-titulo" hidden>
+              <div className="recetas-sec__in">
+                <header className="recetas-sec__head">
+                  <span className="recetas-sec__pill">Recetario Dulcerías Candy</span>
+                  <h2 id="recetas-titulo">Ideas y recetas listas para tu mesa de dulces</h2>
+                  <p>Cada receta vincula sus dulces con existencias en vivo y sustituye automáticamente cualquier artículo agotado.</p>
+                </header>
+                <div className="recetas-grid" id="recetas-grid"></div>
               </div>
             </section>
 
@@ -9208,6 +9683,7 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                   <div className="fila"><span>Productos</span><span id="pr-sub"></span></div>
                   <div className="fila fila--off" id="pr-fila-off" hidden><span>Descuento 5%</span><span id="pr-off"></span></div>
                   <div className="fila fila--off" id="pr-fila-plus" hidden><span id="pr-plus-lbl">Descuento Miembro Plus</span><span id="pr-plus"></span></div>
+                  <div className="fila fila--off" id="pr-fila-cupon" hidden><span id="pr-cupon-lbl">Cupón</span><span id="pr-cupon"></span></div>
                   <div className="fila"><span>Envío</span><span id="pr-envio"></span></div>
                   <div className="fila fila--off" id="pr-fila-saldo" hidden><span>Saldo a favor aplicado</span><span id="pr-saldo"></span></div>
                   <div className="fila fila--total"><span>Total</span><span id="pr-total"></span></div>
@@ -9343,6 +9819,63 @@ function avisar(msg, ico = '🍬', subtitulo = '') {
                   <p className="cuenta__aviso" role="alert" hidden></p>
 
                   <div className="pago__entrega-res" id="pago-entrega-res"></div>
+
+                  <div
+                    id="bloque-cupon-pago"
+                    style={{
+                      background: '#FFF8FC',
+                      border: '1px solid #F2CCE0',
+                      borderRadius: 14,
+                      padding: '12px 14px',
+                      marginBottom: 14
+                    }}
+                  >
+                    <label
+                      htmlFor="p-cupon-input"
+                      style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#3B0D54', marginBottom: 8 }}
+                    >
+                      ¿Tienes un cupón promocional?
+                    </label>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        id="p-cupon-input"
+                        type="text"
+                        placeholder="Ej. DULCE15"
+                        style={{
+                          flex: 1,
+                          padding: '9px 12px',
+                          borderRadius: 10,
+                          border: '1px solid #E2D5EA',
+                          fontSize: 13,
+                          fontWeight: 700,
+                          textTransform: 'uppercase',
+                          fontFamily: 'monospace',
+                          background: '#FFFFFF'
+                        }}
+                      />
+                      <button
+                        type="button"
+                        id="p-cupon-aplicar"
+                        className="btn btn--secundario"
+                        style={{ padding: '9px 16px', fontSize: 13, whiteSpace: 'nowrap' }}
+                      >
+                        Aplicar
+                      </button>
+                      <button
+                        type="button"
+                        id="p-cupon-quitar"
+                        className="btn btn--fantasma"
+                        hidden
+                        style={{ padding: '9px 14px', fontSize: 13, color: '#B91C1C', whiteSpace: 'nowrap' }}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                    <p id="p-cupon-msg" hidden style={{ margin: '7px 0 0', fontSize: 12.5, fontWeight: 600 }}></p>
+                    <p style={{ margin: '6px 0 0', fontSize: 11.5, color: '#6E627B' }}>
+                      Exclusivo para compra en línea; no acumulable en tiendas físicas.
+                    </p>
+                  </div>
 
                   <div
                     id="bloque-saldo-favor"

@@ -447,6 +447,279 @@ const FUENTES_BUSQUEDA = [
       });
     },
   },
+  {
+    id: 'entrega_qr',
+    titulo: 'Entrega QR (Click & Collect)',
+    icono: 'qrcode',
+    rolesPermitidos: ['admin', 'cajero_sucursal'],
+    /**
+     * Busca pedidos Click & Collect en `tbl_pedidos` por folio, código QR, cliente o sucursal.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados mapeados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const { data, error } = await supabaseAdmin
+        .from('tbl_pedidos')
+        .select('id_pedido, folio, codigo_qr, cliente_nombre, sucursal_recoleccion, estado_pedido')
+        .eq('tipo_entrega', 'sucursal')
+        .or(
+          `folio.ilike.${patron},codigo_qr.ilike.${patron},cliente_nombre.ilike.${patron},sucursal_recoleccion.ilike.${patron}`
+        )
+        .order('fecha_pedido', { ascending: false })
+        .limit(LIMITE_POR_CATEGORIA);
+
+      if (error || !Array.isArray(data)) return [];
+
+      return data.map(p => ({
+        id: `qr-${p.id_pedido}`,
+        titulo: `${p.folio} · ${p.cliente_nombre || 'Cliente'}`,
+        subtitulo: [p.codigo_qr, p.sucursal_recoleccion].filter(Boolean).join(' · '),
+        badge: p.estado_pedido || 'recibido',
+        icono: 'qrcode',
+        href: `/entrega-qr?ver=${encodeURIComponent(p.id_pedido)}`,
+      }));
+    },
+  },
+  {
+    id: 'cotizaciones_crm',
+    titulo: 'Cotizaciones CRM',
+    icono: 'briefcase',
+    rolesPermitidos: ['admin', 'asesor_crm'],
+    /**
+     * Busca cotizaciones mayoristas en `tbl_cotizaciones_crm` por folio, cliente o WhatsApp.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados mapeados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const { data, error } = await supabaseAdmin
+        .from('tbl_cotizaciones_crm')
+        .select('id_cotizacion, folio_crm, nombre_cliente, telefono_whatsapp, total_cotizado, estatus')
+        .or(
+          `folio_crm.ilike.${patron},nombre_cliente.ilike.${patron},telefono_whatsapp.ilike.${patron}`
+        )
+        .order('fecha_creacion', { ascending: false })
+        .limit(LIMITE_POR_CATEGORIA);
+
+      if (error || !Array.isArray(data)) return [];
+
+      return data.map(c => ({
+        id: `cot-${c.id_cotizacion}`,
+        titulo: `${c.folio_crm} · ${c.nombre_cliente || 'Prospecto'}`,
+        subtitulo: `WA: ${c.telefono_whatsapp || '—'} · $${Number(c.total_cotizado || 0).toFixed(2)}`,
+        badge: c.estatus || 'enviada',
+        icono: 'briefcase',
+        href: `/crm-cotizaciones?tab=cotizaciones&ver=${encodeURIComponent(c.id_cotizacion)}`,
+      }));
+    },
+  },
+  {
+    id: 'garantias_24h',
+    titulo: 'Garantías 24h',
+    icono: 'shield',
+    rolesPermitidos: ['admin', 'asesor_crm'],
+    /**
+     * Busca reportes de garantía en `tbl_garantias_24h` por folio, pedido, cliente o motivo.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados mapeados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const { data, error } = await supabaseAdmin
+        .from('tbl_garantias_24h')
+        .select('id_garantia, folio_garantia, folio_pedido, cliente_nombre, motivo_dano, resolucion')
+        .or(
+          `folio_garantia.ilike.${patron},folio_pedido.ilike.${patron},cliente_nombre.ilike.${patron},motivo_dano.ilike.${patron}`
+        )
+        .order('fecha_reporte', { ascending: false })
+        .limit(LIMITE_POR_CATEGORIA);
+
+      if (error || !Array.isArray(data)) return [];
+
+      return data.map(g => ({
+        id: `gar-${g.id_garantia}`,
+        titulo: `${g.folio_garantia || `GAR-${g.id_garantia}`} · ${g.cliente_nombre || 'Cliente'}`,
+        subtitulo: [g.folio_pedido, g.motivo_dano].filter(Boolean).join(' · '),
+        badge: g.resolucion || 'Pendiente',
+        icono: 'shield',
+        href: `/crm-cotizaciones?tab=garantias&ver=${encodeURIComponent(g.id_garantia)}`,
+      }));
+    },
+  },
+  {
+    id: 'pedidos_web',
+    titulo: 'Pedidos y Pagos Web',
+    icono: 'truck',
+    rolesPermitidos: ['admin', 'asesor_crm'],
+    /**
+     * Busca pedidos web (domicilio y sucursal) en `tbl_pedidos` por folio, cliente, correo o teléfono.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados mapeados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const { data, error } = await supabaseAdmin
+        .from('tbl_pedidos')
+        .select('id_pedido, folio, cliente_nombre, tipo_entrega, estado_pedido, estado_pago, total, saldo_aplicado')
+        .or(
+          `folio.ilike.${patron},cliente_nombre.ilike.${patron},cliente_correo.ilike.${patron},cliente_telefono.ilike.${patron}`
+        )
+        .order('fecha_pedido', { ascending: false })
+        .limit(LIMITE_POR_CATEGORIA);
+
+      if (error || !Array.isArray(data)) return [];
+
+      return data.map(p => {
+        const monto = Number(p.total || 0) + Number(p.saldo_aplicado || 0);
+        return {
+          id: `ped-${p.id_pedido}`,
+          titulo: `${p.folio} · ${p.cliente_nombre || 'Cliente'}`,
+          subtitulo: `${p.tipo_entrega === 'sucursal' ? 'Click & Collect' : 'Domicilio'} · $${monto.toFixed(2)} MXN`,
+          badge: p.estado_pago === 'pagado' ? p.estado_pedido || 'pagado' : 'Pago pend.',
+          icono: 'truck',
+          href: `/pedidos-web?ver=${encodeURIComponent(p.id_pedido)}`,
+        };
+      });
+    },
+  },
+  {
+    id: 'facturas_cfdi',
+    titulo: 'Facturación CFDI 4.0',
+    icono: 'wallet',
+    rolesPermitidos: ['admin', 'asesor_crm'],
+    /**
+     * Busca comprobantes CFDI 4.0 en `tbl_facturas_clientes` por UUID, pedido, RFC o razón social.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados mapeados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const { data, error } = await supabaseAdmin
+        .from('tbl_facturas_clientes')
+        .select('id_factura, folio_fiscal, folio_pedido, rfc, razon_social, total, estatus')
+        .or(
+          `folio_fiscal.ilike.${patron},folio_pedido.ilike.${patron},rfc.ilike.${patron},razon_social.ilike.${patron}`
+        )
+        .order('fecha_emision', { ascending: false })
+        .limit(LIMITE_POR_CATEGORIA);
+
+      if (error || !Array.isArray(data)) return [];
+
+      return data.map(f => ({
+        id: `cfdi-${f.id_factura}`,
+        titulo: `${f.rfc} · ${f.razon_social}`,
+        subtitulo: `Pedido ${f.folio_pedido} · $${Number(f.total || 0).toFixed(2)} MXN`,
+        badge: f.estatus === 'cancelada' ? 'Cancelada' : 'CFDI 4.0',
+        icono: 'wallet',
+        href: `/facturacion-cfdi?ver=${encodeURIComponent(f.id_factura)}`,
+      }));
+    },
+  },
+  {
+    id: 'surtido_picking',
+    titulo: 'Surtido y Corte 4:30 PM',
+    icono: 'clipboard',
+    rolesPermitidos: ['admin', 'almacen_2norte'],
+    /**
+     * Busca órdenes activas de almacén (`recibido`, `en_surtido`, `listo_recoger`) en `tbl_pedidos`
+     * por folio, cliente o sucursal de destino para saltar directo a la mesa de empaque PEPS.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados mapeados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const { data, error } = await supabaseAdmin
+        .from('tbl_pedidos')
+        .select('id_pedido, folio, cliente_nombre, tipo_entrega, sucursal_recoleccion, estado_pedido, turno_surtido')
+        .in('estado_pedido', ['recibido', 'en_surtido', 'listo_recoger'])
+        .or(`folio.ilike.${patron},cliente_nombre.ilike.${patron},sucursal_recoleccion.ilike.${patron}`)
+        .order('fecha_pedido', { ascending: false })
+        .limit(LIMITE_POR_CATEGORIA);
+
+      if (error || !Array.isArray(data)) return [];
+
+      return data.map(p => ({
+        id: `surt-${p.id_pedido}`,
+        titulo: `${p.folio} · ${p.cliente_nombre || 'Cliente'}`,
+        subtitulo: `${p.tipo_entrega === 'sucursal' ? p.sucursal_recoleccion || 'Click & Collect' : 'Envío a domicilio'} · ${p.turno_surtido === 'siguiente_dia' ? 'Turno siguiente' : 'Corte hoy'}`,
+        badge:
+          p.estado_pedido === 'listo_recoger'
+            ? 'Empacado'
+            : p.estado_pedido === 'en_surtido'
+              ? 'En empaque'
+              : 'Por surtir',
+        icono: 'clipboard',
+        href: `/surtido-picking?ver=${encodeURIComponent(p.id_pedido)}`,
+      }));
+    },
+  },
+  {
+    id: 'cupones_recetas',
+    titulo: 'Cupones y Recetas',
+    icono: 'star',
+    rolesPermitidos: ['admin', 'marketing'],
+    /**
+     * Busca cupones promocionales (`tbl_cupones`) y recetas interactivas (`tbl_recetas`)
+     * para saltar directamente al editor correspondiente en `/cupones-recetas`.
+     *
+     * @param {import('@supabase/supabase-js').SupabaseClient} supabaseAdmin Cliente Service Role.
+     * @param {string} q Término sanitizado.
+     * @returns {Promise<Array<object>>} Resultados combinados para la paleta.
+     */
+    async buscar(supabaseAdmin, q) {
+      const patron = `%${q}%`;
+      const [cupRes, recRes] = await Promise.all([
+        supabaseAdmin
+          .from('tbl_cupones')
+          .select('id_cupon, codigo, titulo, tipo_descuento, valor_descuento, fecha_fin, activo')
+          .or(`codigo.ilike.${patron},titulo.ilike.${patron}`)
+          .order('fecha_creacion', { ascending: false })
+          .limit(3),
+        supabaseAdmin
+          .from('tbl_recetas')
+          .select('id_receta, titulo, categoria, activo')
+          .or(`titulo.ilike.${patron},categoria.ilike.${patron}`)
+          .order('fecha_creacion', { ascending: false })
+          .limit(3),
+      ]);
+
+      const salida = [];
+      for (const c of cupRes.data || []) {
+        salida.push({
+          id: `cup-${c.id_cupon}`,
+          titulo: `Cupón ${c.codigo} · ${c.titulo}`,
+          subtitulo: `Vigencia hasta ${c.fecha_fin} (23:59:59 hrs)`,
+          badge: c.activo === false ? 'Pausado' : 'Cupón',
+          icono: 'tag',
+          href: `/cupones-recetas?ver=${encodeURIComponent(`cupon-${c.id_cupon}`)}`,
+        });
+      }
+      for (const r of recRes.data || []) {
+        salida.push({
+          id: `rec-${r.id_receta}`,
+          titulo: r.titulo,
+          subtitulo: r.categoria || 'Receta interactiva',
+          badge: r.activo === false ? 'Oculta' : 'Receta',
+          icono: 'star',
+          href: `/cupones-recetas?ver=${encodeURIComponent(`receta-${r.id_receta}`)}`,
+        });
+      }
+      return salida.slice(0, LIMITE_POR_CATEGORIA);
+    },
+  },
 ];
 
 /* ─────────── MANEJADOR HTTP GET ─────────── */
